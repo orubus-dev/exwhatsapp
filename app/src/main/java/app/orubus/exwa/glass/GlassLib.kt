@@ -5,7 +5,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteAnimation
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -134,7 +134,7 @@ fun Modifier.blurScreen(enabled: Boolean, radius: Dp = 14.dp): Modifier =
 @Composable
 fun Modifier.liquidSheen(enabled: Boolean = true, tint: Color = Color.White): Modifier {
     if (!enabled) return this
-    val anim = rememberInfiniteAnimation(label = "exwa-glass-sheen")
+    val anim = rememberInfiniteTransition(label = "exwa-glass-sheen")
     val sweep by anim.animateFloat(
         initialValue = -0.6f,
         targetValue = 1.6f,
