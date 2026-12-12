@@ -3,6 +3,8 @@ package app.orubus.exwa
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import app.orubus.exwa.engine.ExEngineService
+import app.orubus.exwa.ota.OtaManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -11,7 +13,7 @@ class ExwaApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        ota.OtaManager.init(this)
+        OtaManager.init(this)
         createChannels()
     }
 
@@ -19,7 +21,7 @@ class ExwaApp : Application(), ImageLoaderFactory {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(
             NotificationChannel(
-                engine.ExEngineService.CH_ENGINE,
+                ExEngineService.CH_ENGINE,
                 "exwa engine",
                 NotificationManager.IMPORTANCE_MIN
             ).apply { description = "Keeps exwa linked and running on-device" }

@@ -46,6 +46,7 @@ import app.orubus.exwa.data.Chat
 import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.Json
 import app.orubus.exwa.data.TimeFmt
+import org.json.JSONObject
 import app.orubus.exwa.ui.components.Avatar
 import app.orubus.exwa.ui.components.EmptyState
 import app.orubus.exwa.ui.components.ExwaTopBar

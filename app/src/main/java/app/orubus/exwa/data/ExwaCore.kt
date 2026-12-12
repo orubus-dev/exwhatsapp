@@ -25,5 +25,7 @@ object ExwaCore {
 
     fun start(configJson: String): Int = nativeStart(configJson)
 
+    fun stop() = nativeStop()
+
     fun request(json: String): String = nativeRequest(json)
 }
