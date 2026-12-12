@@ -2,7 +2,7 @@
   "version": "0.1.0",
   "code": 1,
   "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.0.apk",
-  "sha256": "",
+  "sha256": "3e77b22c2eeae79022b05039204e956f6923d83c39b67da91a13f54505abc753",
   "notes": "first release: liquid glass UI, rust core, pairing-code link, anti-delete, view-once keeper, no blue ticks, ghost last seen, status quality + length bypass, stickers with sound, OTA updates",
   "minCode": 1
 }
