@@ -13,7 +13,9 @@ import app.orubus.exwa.MainActivity
 import app.orubus.exwa.R
 import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.ExwaCore
+import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.data.ExwaSocket
+import app.orubus.exwa.notify.NotificationEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,6 +57,8 @@ class ExEngineService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // the notification engine rides the same process + socket feed
+        NotificationEngine.start(this, ExwaPrefs(this))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

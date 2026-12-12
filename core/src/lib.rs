@@ -1,13 +1,16 @@
 //! exwa-core — the on-device WhatsApp multidevice engine.
 //!
 //! Everything runs locally inside the app process: the Noise transport to
-//! WhatsApp edge servers, the protobuf message layer, the SQLite session
-//! store, the privacy pipeline (anti-delete / view-once / no-blue-ticks /
-//! ghost last seen), the status quality + length bypass and the local
-//! socket API server the Kotlin UI (and any future bridge) talks to.
+//! WhatsApp edge servers, the binary-node + protobuf layers, the pairing-code
+//! linking flow, the SQLite session store, the privacy pipeline (anti-delete /
+//! view-once / no-blue-ticks / ghost last seen), the status quality + length
+//! bypass and the local socket API server the Kotlin UI talks to.
 
 pub mod api;
+pub mod codec;
+pub mod creds;
 pub mod crypto;
+pub mod dict;
 pub mod ffi;
 pub mod noise;
 pub mod proto;
@@ -17,6 +20,7 @@ pub mod store;
 
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::mpsc;
 
 pub struct EngineConfig {
     pub db_path: String,
@@ -36,12 +40,12 @@ impl EngineConfig {
             media_path: v
                 .get("mediaPath")
                 .and_then(|x| x.as_str())
-                .unwrap_or("/data/local/tmp/exwa-media")
+                .unwrap_or("exwa-media")
                 .to_string(),
             logs_path: v
                 .get("logsPath")
                 .and_then(|x| x.as_str())
-                .unwrap_or("/data/local/tmp/exwa-logs")
+                .unwrap_or("exwa-logs")
                 .to_string(),
         }
     }
@@ -50,12 +54,12 @@ impl EngineConfig {
 pub struct Shared {
     pub config: EngineConfig,
     pub db: Mutex<store::Store>,
-    pub session: Mutex<Option<noise::TransportKeys>>,
-    pub identity: Mutex<Option<Vec<u8>>>,
     pub privacy: std::sync::RwLock<PrivacyFlags>,
     pub events: tokio::sync::broadcast::Sender<String>,
     pub connected: AtomicBool,
     pub api_port: AtomicU16,
+    /// Live session command channel — None whenever the transport is down.
+    pub session_api: Mutex<Option<mpsc::UnboundedSender<session::Cmd>>>,
 }
 
 impl Shared {
@@ -97,6 +101,9 @@ static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 /// Start the engine: open the store, spawn the API server and the session
 /// manager. Returns the local API port (0 on failure).
 pub fn start(cfg: EngineConfig) -> i32 {
+    // rustls needs an explicit crypto provider — install once (ring)
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let runtime = RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -108,39 +115,31 @@ pub fn start(cfg: EngineConfig) -> i32 {
     let (events_tx, _events_rx) = tokio::sync::broadcast::channel::<String>(1024);
 
     let db = store::Store::open(&cfg.db_path).expect("open session store");
-    let identity: Option<Vec<u8>> = db.load_identity().ok();
-    let privacy = db
-        .load_privacy()
-        .ok()
-        .unwrap_or_default();
+    let privacy = db.load_privacy().ok().unwrap_or_default();
 
     let shared = Arc::new(Shared {
         config: cfg,
         db: Mutex::new(db),
-        session: Mutex::new(None),
-        identity: Mutex::new(identity),
         privacy: std::sync::RwLock::new(privacy),
         events: events_tx,
         connected: AtomicBool::new(false),
         api_port: AtomicU16::new(0),
+        session_api: Mutex::new(None),
     });
 
     // restore privacy overrides persisted from the UI
     {
         let flags = *shared.privacy.read().unwrap();
-        shared
-            .db
-            .lock()
-            .unwrap()
-            .save_privacy(&flags)
-            .ok();
+        shared.db.lock().unwrap().save_privacy(&flags).ok();
     }
 
     set_shared(Arc::clone(&shared));
 
     let port = runtime.block_on(async {
         // local API server (UI + bridges)
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
         shared.api_port.store(port, Ordering::SeqCst);
 
@@ -170,9 +169,7 @@ pub fn request(json: &str) -> String {
         let shared = match SHARED.get() {
             Some(s) => Arc::clone(s),
             None => {
-                // engine not started yet; still answer ping minimally
-                return serde_json::json!({ "ok": false, "error": "engine not started" })
-                    .to_string();
+                return serde_json::json!({ "ok": false, "error": "Starting" }).to_string();
             }
         };
         api::route(Arc::clone(&shared), json).await.to_string()
@@ -192,4 +189,12 @@ pub fn version() -> &'static str {
 
 pub fn set_shared(shared: Arc<Shared>) {
     let _ = SHARED.set(shared);
+}
+
+/// Test/live-probe access to the active engine state.
+pub fn shared_for_test() -> Arc<Shared> {
+    SHARED
+        .get()
+        .cloned()
+        .expect("engine not started — call start() first")
 }

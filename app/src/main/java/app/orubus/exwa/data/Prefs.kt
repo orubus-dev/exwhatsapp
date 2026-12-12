@@ -20,6 +20,9 @@ class ExwaPrefs(private val context: Context) {
         val phone = stringPreferencesKey("phone")
         val accent = stringPreferencesKey("accent")
         val darkMode = stringPreferencesKey("dark_mode") // system | dark | light
+        val uiMode = stringPreferencesKey("ui_mode")    // glass | material
+        val wizardDone = booleanPreferencesKey("wizard_done")
+        val countryIso = stringPreferencesKey("country_iso")
         val antiDelete = booleanPreferencesKey("anti_delete")
         val viewOnce = booleanPreferencesKey("view_once")
         val hideReceipts = booleanPreferencesKey("hide_receipts")
@@ -32,6 +35,9 @@ class ExwaPrefs(private val context: Context) {
     val phone: Flow<String> = context.dataStore.data.map { it[K.phone] ?: "" }
     val accent: Flow<String> = context.dataStore.data.map { it[K.accent] ?: "moon" }
     val darkMode: Flow<String> = context.dataStore.data.map { it[K.darkMode] ?: "dark" }
+    val uiMode: Flow<String> = context.dataStore.data.map { it[K.uiMode] ?: "glass" }
+    val wizardDone: Flow<Boolean> = context.dataStore.data.map { it[K.wizardDone] ?: false }
+    val countryIso: Flow<String> = context.dataStore.data.map { it[K.countryIso] ?: "NG" }
 
     val antiDelete: Flow<Boolean> = context.dataStore.data.map { it[K.antiDelete] ?: true }
     val viewOnce: Flow<Boolean> = context.dataStore.data.map { it[K.viewOnce] ?: true }
@@ -49,6 +55,9 @@ class ExwaPrefs(private val context: Context) {
 
     suspend fun setAccent(v: String) { context.dataStore.edit { it[K.accent] = v } }
     suspend fun setDarkMode(v: String) { context.dataStore.edit { it[K.darkMode] = v } }
+    suspend fun setUiMode(v: String) { context.dataStore.edit { it[K.uiMode] = v } }
+    suspend fun setWizardDone() { context.dataStore.edit { it[K.wizardDone] = true } }
+    suspend fun setCountryIso(v: String) { context.dataStore.edit { it[K.countryIso] = v } }
 
     suspend fun setPrivacy(antiDelete: Boolean? = null, viewOnce: Boolean? = null,
                            hideReceipts: Boolean? = null, ghostLastSeen: Boolean? = null,

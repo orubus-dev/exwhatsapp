@@ -87,6 +87,14 @@ pub fn sha256(data: &[u8]) -> Vec<u8> {
     Sha256::digest(data).to_vec()
 }
 
+/// Concatenate-and-hash step of the WA noise handshake: SHA256(chain || data).
+pub fn sha256_chain(chain: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(chain.len() + data.len());
+    buf.extend_from_slice(chain);
+    buf.extend_from_slice(data);
+    Sha256::digest(&buf).to_vec()
+}
+
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     use hmac::{Hmac, Mac};
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("hmac key");
@@ -100,6 +108,126 @@ pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], len: usize) -> Vec<u8> 
     let mut out = vec![0u8; len];
     hk.expand(info, &mut out).expect("hkdf expand");
     out
+}
+
+/// HKDF-SHA256 with an EMPTY info string (used by the pairing adv secret).
+pub fn hkdf_sha256_noinfo(ikm: &[u8], salt: &[u8], len: usize) -> Vec<u8> {
+    let hk = hkdf::Hkdf::<Sha256>::new(Some(salt), ikm);
+    let mut out = vec![0u8; len];
+    hk.expand(&[], &mut out).expect("hkdf expand");
+    out
+}
+
+/// PBKDF2-HMAC-SHA256 — used for the pairing-code key (2<<16 iterations).
+pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32, out_len: usize) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let mut out = Vec::with_capacity(out_len);
+    let mut block_index: u32 = 1;
+    while out.len() < out_len {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(password).expect("hmac key");
+        mac.update(salt);
+        mac.update(&block_index.to_be_bytes());
+        let mut u = mac.finalize().into_bytes();
+        let mut t = u.clone();
+        for _ in 1..iterations {
+            let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(password).expect("hmac key");
+            mac.update(&u);
+            u = mac.finalize().into_bytes();
+            for (a, b) in t.iter_mut().zip(u.iter()) {
+                *a ^= b;
+            }
+        }
+        out.extend_from_slice(&t);
+        block_index += 1;
+    }
+    out.truncate(out_len);
+    out
+}
+
+/// AES-256-CTR (pairing key wrap/unwrap).
+pub fn aes256_ctr(key: &[u8; 32], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
+    use aes::cipher::{KeyIvInit, StreamCipher};
+    type Ctr = ctr::Ctr64BE<aes::Aes256>;
+    let mut cipher = Ctr::new(key.into(), iv.into());
+    let mut out = data.to_vec();
+    cipher.apply_keystream(&mut out);
+    out
+}
+
+/// AES-256-GCM seal with an explicit 12-byte IV, tag appended (WA wire format).
+pub fn gcm_seal(key: &[u8; 32], iv: &[u8; 12], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let cipher = Aes256Gcm::new(key.into());
+    cipher
+        .encrypt(
+            aes_gcm::Nonce::from_slice(iv),
+            Payload { msg: plaintext, aad },
+        )
+        .map_err(|_| CryptoError::Failure)
+}
+
+/// AES-256-GCM open with an explicit 12-byte IV, tag suffixed (WA wire format).
+pub fn gcm_open(key: &[u8; 32], iv: &[u8; 12], data: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    if data.len() < 16 {
+        return Err(CryptoError::Failure);
+    }
+    let cipher = Aes256Gcm::new(key.into());
+    cipher
+        .decrypt(
+            aes_gcm::Nonce::from_slice(iv),
+            Payload { msg: data, aad },
+        )
+        .map_err(|_| CryptoError::Failure)
+}
+
+/// ed25519 verify over a 64-byte signature (WA cert chain + ADV signatures).
+pub fn ed25519_verify(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    if public.len() != 32 || signature.len() != 64 {
+        return false;
+    }
+    let ok: [u8; 32] = match public.try_into() {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    let sig: [u8; 64] = match signature.try_into() {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    match ed25519_dalek::VerifyingKey::from_bytes(&ok) {
+        Ok(vk) => {
+            use ed25519_dalek::Verifier;
+            vk.verify(message, &ed25519_dalek::Signature::from_bytes(&sig)).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Crockford base32 (pairing codes): 5 bytes -> 8 chars.
+pub const CROCKFORD: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTVWXYZ";
+
+pub fn bytes_to_crockford(bytes: &[u8]) -> String {
+    let mut value: u32 = 0;
+    let mut bits: i32 = 0;
+    let mut out = Vec::new();
+    for &b in bytes {
+        value = (value << 8) | (b as u32 & 0xff);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(CROCKFORD[((value >> bits) & 31) as usize]);
+        }
+    }
+    if bits > 0 {
+        out.push(CROCKFORD[((value << (5 - bits)) & 31) as usize]);
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+pub fn sign_ed25519(seed: &[u8; 32], message: &[u8]) -> ([u8; 64], [u8; 32]) {
+    use ed25519_dalek::Signer;
+    let sk = ed25519_dalek::SigningKey::from_bytes(seed);
+    let sig = sk.sign(message).to_bytes();
+    let pub_bytes = sk.verifying_key().to_bytes();
+    (sig, pub_bytes)
 }
 
 pub fn aes_gcm_encrypt(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {

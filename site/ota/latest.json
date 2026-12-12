@@ -1,8 +1,8 @@
 {
-  "version": "0.1.0",
-  "code": 1,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.0.apk",
-  "sha256": "3e77b22c2eeae79022b05039204e956f6923d83c39b67da91a13f54505abc753",
-  "notes": "first release: liquid glass UI, rust core, pairing-code link, anti-delete, view-once keeper, no blue ticks, ghost last seen, status quality + length bypass, stickers with sound, OTA updates",
+  "version": "0.1.1",
+  "code": 2,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.1.apk",
+  "sha256": "",
+  "notes": "real WhatsApp linking (on-device noise transport + pairing codes), setup wizard (Material UI / Liquid Glass), liquid glass graphics library, iOS-style country picker login, notification engine, personalized brand screen, v0.1.1",
   "minCode": 1
 }

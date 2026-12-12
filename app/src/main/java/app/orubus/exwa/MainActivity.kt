@@ -44,13 +44,16 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.engine.ExEngineService
-import app.orubus.exwa.ui.glass.glassPanel
+import app.orubus.exwa.glass.ExwaGlass
+import app.orubus.exwa.glass.glassPanel
+import app.orubus.exwa.notify.NotificationEngine
 import app.orubus.exwa.ui.screens.BrandScreen
 import app.orubus.exwa.ui.screens.ChatScreen
 import app.orubus.exwa.ui.screens.ChatsScreen
 import app.orubus.exwa.ui.screens.CommunitiesScreen
 import app.orubus.exwa.ui.screens.CallsScreen
 import app.orubus.exwa.ui.screens.PairScreen
+import app.orubus.exwa.ui.screens.SetupWizardScreen
 import app.orubus.exwa.ui.screens.UpdatesScreen
 import app.orubus.exwa.ui.screens.YouScreen
 import app.orubus.exwa.ui.theme.Accent
@@ -65,20 +68,28 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val prefs = ExwaPrefs(this)
+        NotificationEngine.start(this, prefs)
         setContent {
             val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "moon")
             val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
             val linked by prefs.linked.collectAsStateWithLifecycle(initialValue = false)
+            val wizardDone by prefs.wizardDone.collectAsStateWithLifecycle(initialValue = true)
+            val uiMode by prefs.uiMode.collectAsStateWithLifecycle(initialValue = "glass")
 
             ExwaTheme(accent = Accent.byId(accentId), darkMode = darkMode) {
-                Root(linked = linked, prefs = prefs)
+                Root(
+                    linked = linked,
+                    wizardDone = wizardDone,
+                    uiMode = uiMode,
+                    prefs = prefs
+                )
             }
         }
     }
 }
 
 @Composable
-private fun Root(linked: Boolean, prefs: ExwaPrefs) {
+private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: ExwaPrefs) {
     var showBrand by remember { mutableStateOf(true) }
     val ctx = LocalContext.current
 
@@ -89,24 +100,26 @@ private fun Root(linked: Boolean, prefs: ExwaPrefs) {
                 ctx, Intent(ctx, ExEngineService::class.java)
             )
         }
-        delay(1600)
+        delay(1400)
         showBrand = false
     }
 
     when {
         showBrand -> BrandScreen()
+        !wizardDone -> SetupWizardScreen(prefs = prefs, onDone = { /* recomposed via prefs */ })
         !linked -> PairScreen(prefs = prefs)
-        else -> MainNav(prefs = prefs)
+        else -> MainNav(prefs = prefs, uiMode = uiMode)
     }
 }
 
 @Composable
-private fun MainNav(prefs: ExwaPrefs) {
+private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     var current by remember { mutableStateOf(0) }
     var openChatId by remember { mutableStateOf<String?>(null) }
 
     val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "moon")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
+    val glass = uiMode != "material"
 
     val tabs = listOf(
         TabSpec("Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline),
@@ -132,18 +145,20 @@ private fun MainNav(prefs: ExwaPrefs) {
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             if (!inChat) {
-                Box(
+                val barShape = if (glass) RoundedCornerShape(ExwaGlass.radiusSheet)
+                               else RoundedCornerShape(0.dp)
+                val barModifier = if (glass) {
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
+                        .glassPanel(barShape, dark = darkMode != "light")
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+                Box(barModifier) {
                     NavigationBar(
                         containerColor = Color.Transparent,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier.glassPanel(
-                            RoundedCornerShape(28.dp),
-                            dark = darkMode != "light"
-                        )
+                        tonalElevation = 0.dp
                     ) {
                         tabs.forEachIndexed { i, tab ->
                             NavigationBarItem(

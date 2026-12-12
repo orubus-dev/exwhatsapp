@@ -4,7 +4,7 @@
 Rust core and a liquid-glass Kotlin UI. The WhatsApp multidevice session runs
 **entirely on-device** — no cloud relay, no server copy of your session.
 
-**v0.1.0** · made by Orubus, not Meta.
+**v0.1.1** · made by Orubus, not Meta.
 
 - Download site: https://exwas.pages.dev (strictly a download page, not a frontend)
 - Bot console: https://exwasbot.pages.dev (provisioning)

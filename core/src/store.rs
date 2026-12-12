@@ -285,7 +285,6 @@ impl From<&MessageRow> for proto::WebMessageInfo {
                 ..Default::default()
             }),
             timestamp: Some(m.ts.max(0) as u64),
-            status: Some(m.status.clone()),
         }
     }
 }

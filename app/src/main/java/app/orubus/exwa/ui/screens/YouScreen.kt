@@ -40,7 +40,9 @@ import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.ota.OtaManager
 import app.orubus.exwa.ui.components.Avatar
 import app.orubus.exwa.ui.components.ExwaTopBar
-import app.orubus.exwa.ui.glass.glassPanel
+import app.orubus.exwa.glass.ExwaGlass
+import app.orubus.exwa.glass.GlassChip
+import app.orubus.exwa.glass.glassPanel
 import app.orubus.exwa.ui.theme.Accent
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -59,6 +61,7 @@ fun YouScreen(prefs: ExwaPrefs) {
     val stickerSound by prefs.stickerSound.collectAsStateWithLifecycle(initialValue = true)
     val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "moon")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
+    val uiMode by prefs.uiMode.collectAsStateWithLifecycle(initialValue = "glass")
 
     var engineInfo by remember { mutableStateOf("starting…") }
     var otaStatus by remember { mutableStateOf("") }
@@ -168,6 +171,20 @@ fun YouScreen(prefs: ExwaPrefs) {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("glass" to "Liquid Glass", "material" to "Material UI").forEach { (id, label) ->
+                    GlassChip(
+                        label = label,
+                        selected = uiMode == id,
+                        onClick = { scope.launch { prefs.setUiMode(id) } }
+                    )
+                }
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -236,7 +253,7 @@ fun YouScreen(prefs: ExwaPrefs) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "exwa 0.1.0",
+                        "exwa 0.1.1",
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onBackground
@@ -280,7 +297,7 @@ fun YouScreen(prefs: ExwaPrefs) {
             Section("About")
             Column(Modifier.padding(horizontal = 18.dp)) {
                 Text(
-                    "exwa 0.1.0 · liquid glass",
+                    "exwa 0.1.1",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

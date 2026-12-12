@@ -1,0 +1,150 @@
+package app.orubus.exwa.notify
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import androidx.core.app.NotificationCompat
+import app.orubus.exwa.MainActivity
+import app.orubus.exwa.R
+import app.orubus.exwa.data.CoreBus
+import app.orubus.exwa.data.ExwaPrefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The exwa notification engine.
+ *
+ * Listens to the core socket feed and pastes every needed notification into
+ * the Android system — like WhatsApp does: the moment data is on, the engine
+ * connects, the session receives the latest traffic and each event is
+ * mirrored to a system notification. A rolling id ledger guarantees anything
+ * WhatsApp already pushed never shows twice.
+ */
+object NotificationEngine {
+
+    const val CH_SYSTEM = "system"
+
+    private const val LEDGER_KEY = "notified_ids"
+    private const val LEDGER_MAX = 250
+
+    private var scope: CoroutineScope? = null
+    private var ledger: SharedPreferences? = null
+    private val postedIds = ArrayDeque<String>()
+
+    fun start(context: Context, prefs: ExwaPrefs) {
+        if (scope != null) return
+        val ctx = context.applicationContext
+        ledger = ctx.getSharedPreferences("exwa_notify", Context.MODE_PRIVATE)
+        postedIds.addAll(loadLedger())
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope = s
+        s.launch {
+            CoreBus.events.collect { ev -> handle(ev, ctx, prefs) }
+        }
+    }
+
+    fun stop() {
+        scope?.cancel()
+        scope = null
+    }
+
+    private fun handle(ev: JSONObject, ctx: Context, prefs: ExwaPrefs) {
+        val event = ev.optString("event")
+        val data = ev.optJSONObject("data") ?: JSONObject()
+        when (event) {
+            "pair.code" -> {
+                val code = data.optString("code", "")
+                val phone = data.optString("phone", "")
+                if (code.isNotBlank()) {
+                    post(
+                        ctx,
+                        id = "pair-code-$code",
+                        title = "Linking code",
+                        text = formatCode(code) + (if (phone.isNotBlank()) " · +$phone" else ""),
+                        channel = CH_SYSTEM
+                    )
+                }
+            }
+            "pair.linked" -> {
+                val jid = data.optString("jid", "")
+                post(
+                    ctx,
+                    id = "pair-linked",
+                    title = "exwa",
+                    text = "Linked" + (if (jid.isNotBlank()) " · +${jid.substringBefore('@')}" else ""),
+                    channel = CH_SYSTEM
+                )
+            }
+            "message.raw" -> {
+                val id = data.optString("id")
+                val from = data.optString("from", "")
+                if (id.isNotBlank() && id !in postedIds) {
+                    remember(id)
+                    val who = from.substringBefore('@').ifBlank { "unknown" }
+                    post(
+                        ctx,
+                        id = "msg-$id",
+                        title = "exwa",
+                        text = "New activity · +$who",
+                        channel = "messages"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun formatCode(code: String): String = code.chunked(4).joinToString("-")
+
+    private fun remember(id: String) {
+        postedIds.add(id)
+        while (postedIds.size > LEDGER_MAX) {
+            postedIds.removeFirstOrNull()
+        }
+        val arr = JSONArray()
+        postedIds.forEach { arr.put(it) }
+        ledger?.edit()?.putString(LEDGER_KEY, arr.toString())?.apply()
+    }
+
+    private fun loadLedger(): List<String> = runCatching {
+        val raw = ledger?.getString(LEDGER_KEY, null)
+        if (raw.isNullOrBlank()) emptyList()
+        else {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it, null) }
+        }
+    }.getOrDefault(emptyList())
+
+    fun post(
+        ctx: Context,
+        id: String,
+        title: String,
+        text: String,
+        channel: String,
+        ongoing: Boolean = false
+    ) {
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val notification: Notification = NotificationCompat.Builder(ctx, channel)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    ctx, id.hashCode(),
+                    Intent(ctx, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            )
+            .build()
+        runCatching { nm.notify(id, 2, notification) }
+    }
+}

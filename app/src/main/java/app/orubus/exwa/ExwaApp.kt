@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import app.orubus.exwa.engine.ExEngineService
+import app.orubus.exwa.notify.NotificationEngine
 import app.orubus.exwa.ota.OtaManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -32,6 +33,13 @@ class ExwaApp : Application(), ImageLoaderFactory {
                 "Messages",
                 NotificationManager.IMPORTANCE_HIGH
             )
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(
+                NotificationEngine.CH_SYSTEM,
+                "exwa system",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { description = "Linking codes and account status" }
         )
         nm.createNotificationChannel(
             NotificationChannel(
