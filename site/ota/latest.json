@@ -2,7 +2,7 @@
   "version": "0.1.2",
   "code": 3,
   "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.2.apk",
-  "sha256": "",
+  "sha256": "62b628ba71b095a36edefa04c91c0655e957be3a68bfc953ace4241f33b37713",
   "notes": "pairing that actually links: libsignal-exact cert verification, live handshake against the WhatsApp edge, instant spinner on tap, copyable code, engine ready-gating, no more freezes",
   "minCode": 1
 }
