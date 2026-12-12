@@ -163,8 +163,8 @@ pub fn verify_server_cert(cert_bytes: &[u8], server_static: &[u8; 32]) -> Result
     let i_parsed = crate::proto::CertDetails::decode(i_details.as_slice())
         .map_err(|e| format!("cert: intermediate decode: {e}"))?;
 
-    // intermediate signed by the pinned WhatsApp root
-    if !crypto::ed25519_verify(WA_ROOT_PUB, &i_details, &i_sig) {
+    // intermediate signed by the pinned WhatsApp root (libsignal DJB scheme)
+    if !crypto::djb_verify(WA_ROOT_PUB, &i_details, &i_sig) {
         return Err("cert: intermediate signature invalid".into());
     }
     if i_parsed.issuer_serial.unwrap_or(u32::MAX) != 0 {
@@ -182,7 +182,7 @@ pub fn verify_server_cert(cert_bytes: &[u8], server_static: &[u8; 32]) -> Result
         .as_ref()
         .and_then(|k| k.clone().try_into().ok())
         .ok_or("cert: intermediate key")?;
-    if !crypto::ed25519_verify(&i_key, &l_details, &l_sig) {
+    if !crypto::djb_verify(&i_key, &l_details, &l_sig) {
         return Err("cert: leaf signature invalid".into());
     }
     if l_parsed.issuer_serial.unwrap_or(u32::MAX) != i_parsed.serial.unwrap_or(u32::MAX) {

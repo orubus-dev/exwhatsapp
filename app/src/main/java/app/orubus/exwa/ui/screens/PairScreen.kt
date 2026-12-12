@@ -23,8 +23,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -38,7 +41,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,44 +57,73 @@ import app.orubus.exwa.data.CountryData
 import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.ExwaCore
 import app.orubus.exwa.data.ExwaPrefs
+import app.orubus.exwa.engine.ExEngineService
 import app.orubus.exwa.glass.ExwaGlass
 import app.orubus.exwa.glass.GlassButton
 import app.orubus.exwa.glass.glassPanel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** Honest, one-word error copy — premium lowkey. */
 private fun shortError(raw: String): String = when {
     raw.contains("core socket", true) -> "Warming up"
+    raw.contains("not running", true) -> "Warming up"
     raw.contains("Offline", true) -> "Offline"
-    raw.contains("engine", true) -> "Warming up"
     raw.contains("Timed out", true) || raw.contains("timeout", true) -> "Timed out"
     raw.contains("refused", true) || raw.contains("not-authorized", true) -> "Code refused"
-    raw.contains("rate-overlimit", true) || raw.contains("Wait", true) -> "Slow down"
+    raw.contains("rate-overlimit", true) || raw.contains("Wait a moment", true) -> "Slow down"
     raw.contains("Bad number", true) -> "Bad number"
-    raw.contains("Closed", true) -> "Reconnecting"
+    raw.contains("Closed", true) || raw.contains("closed", true) -> "Reconnecting"
     else -> "Try again"
 }
+
+/** Live engine readiness — polled through the core socket, never on main. */
+private suspend fun engineReady(): Boolean = runCatching {
+    withContext(Dispatchers.IO) {
+        CoreBus.request("ping").optBoolean("connected")
+    }
+}.getOrDefault(false)
 
 /**
  * Login, WhatsApp-style: pick your country, type your number (no country
  * code), get a code, paste it into WhatsApp "Link a device". Linked.
+ *
+ * The button flips to a spinner the instant it's tapped — the pairing
+ * request rides Dispatchers.IO and waits for the engine to be live first,
+ * so a warming engine shows progress instead of freezing or lying "Offline".
  */
 @Composable
 fun PairScreen(prefs: ExwaPrefs) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+
     var showPicker by remember { mutableStateOf(false) }
     var country by remember { mutableStateOf(CountryData.byIso("NG") ?: CountryData.all.first()) }
     var national by remember { mutableStateOf("") }
     var code by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableStateOf(0) }
+    var ready by remember { mutableStateOf(false) }
 
     val savedIso by prefs.countryIso.collectAsStateWithLifecycle(initialValue = "NG")
     LaunchedEffect(savedIso) {
         CountryData.byIso(savedIso)?.let { country = it }
+    }
+
+    // engine readiness: poll while the screen is up (socket path, IO only)
+    LaunchedEffect(Unit) {
+        ExEngineService.start(ctx)
+        while (isActive) {
+            ready = engineReady()
+            delay(if (ready) 3_000 else 1_200)
+        }
     }
 
     LaunchedEffect(code) {
@@ -183,18 +217,31 @@ fun PairScreen(prefs: ExwaPrefs) {
                 }
                 Spacer(Modifier.height(16.dp))
                 GlassButton(
-                    label = if (busy) "One moment" else "Get linking code",
+                    label = "Get linking code",
+                    busy = busy,
                     onClick = {
                         busy = true
                         error = null
                         scope.launch {
-                            val full = "+${country.dial}${national}"
                             try {
-                                val res = pairRequest(full)
-                                if (res.optBoolean("ok")) {
-                                    code = res.optJSONObject("result")?.optString("code")
+                                // spinner is already up; give the engine a moment
+                                // to go live before the first real request
+                                var waited = 0
+                                while (!engineReady() && waited < 25_000) {
+                                    delay(250)
+                                    waited += 250
+                                }
+                                if (waited >= 25_000) {
+                                    error = "Warming up"
                                 } else {
-                                    error = shortError(res.optString("error", ""))
+                                    ready = true
+                                    val full = "+${country.dial}${national}"
+                                    val res = withContext(Dispatchers.IO) { pairRequest(full) }
+                                    if (res.optBoolean("ok")) {
+                                        code = res.optJSONObject("result")?.optString("code")
+                                    } else {
+                                        error = shortError(res.optString("error", ""))
+                                    }
                                 }
                             } catch (t: Throwable) {
                                 error = shortError(t.message ?: "")
@@ -202,7 +249,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                             busy = false
                         }
                     },
-                    enabled = national.length >= 7 && !busy
+                    enabled = national.length >= 7
                 )
             } else {
                 Text(
@@ -211,14 +258,41 @@ fun PairScreen(prefs: ExwaPrefs) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    code!!.chunked(4).joinToString("-"),
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = FontFamily.Monospace,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        code!!.chunked(4).joinToString("-"),
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(code!!))
+                            copied = true
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            if (copied) Icons.Filled.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = if (copied) "copied" else "copy code",
+                            tint = if (copied) MaterialTheme.colorScheme.primary
+                                   else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (copied) {
+                    Text(
+                        "Copied",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 Text(
                     "WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead",
@@ -231,19 +305,20 @@ fun PairScreen(prefs: ExwaPrefs) {
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Entered it? You're done.",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
             }
 
             error?.let {
                 Spacer(Modifier.height(10.dp))
                 Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
             }
+        }
+    }
+
+    // a copied code resets its feedback after a beat
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_600)
+            copied = false
         }
     }
 
@@ -261,9 +336,10 @@ fun PairScreen(prefs: ExwaPrefs) {
  * Request a real linking code. Primary path: the live core socket.
  * Fallback: direct JNI into the core — the engine may still be warming up
  * when the socket hasn't attached yet, but the core answers either way.
+ * BOTH paths block; callers must keep this off the main thread.
  */
-private suspend fun pairRequest(phone: String): JSONObject {
-    return try {
+private suspend fun pairRequest(phone: String): JSONObject = withContext(Dispatchers.IO) {
+    try {
         CoreBus.request("pair.request", JSONObject().put("phone", phone))
     } catch (t: Throwable) {
         runCatching {

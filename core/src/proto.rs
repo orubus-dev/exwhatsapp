@@ -316,6 +316,8 @@ pub struct Node {
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeContent {
     None,
+    /// Text content — token/packed/jid encoded like Baileys' JS strings.
+    Str(String),
     Bytes(Vec<u8>),
     Children(Vec<Node>),
 }
@@ -329,6 +331,29 @@ impl Node {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             content: NodeContent::None,
+        }
+    }
+
+    /// Compact one-line attr summary for diagnostics.
+    pub fn attr_str_summary(&self) -> String {
+        self.attrs
+            .iter()
+            .map(|(k, v)| format!("{k}={v}", ))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Compact one-line child-tag summary for diagnostics.
+    pub fn child_tags_summary(&self) -> String {
+        match &self.content {
+            NodeContent::None => "-".into(),
+            NodeContent::Str(v) => format!("{}ch", v.len()),
+            NodeContent::Bytes(b) => format!("{}B", b.len()),
+            NodeContent::Children(c) => c
+                .iter()
+                .map(|n| n.tag.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
         }
     }
 
@@ -374,6 +399,7 @@ impl Node {
         let head = format!("{pad}<{} {attrs}>", self.tag);
         match &self.content {
             NodeContent::None => head,
+            NodeContent::Str(v) => format!("{head} {v}"),
             NodeContent::Bytes(b) => format!("{head} [{} bytes]", b.len()),
             NodeContent::Children(children) => {
                 let mut s = head;

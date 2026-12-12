@@ -7,7 +7,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::Aes256Gcm;
 use rand::rngs::OsRng;
 use rand::RngCore;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
@@ -179,7 +179,99 @@ pub fn gcm_open(key: &[u8; 32], iv: &[u8; 12], data: &[u8], aad: &[u8]) -> Resul
         .map_err(|_| CryptoError::Failure)
 }
 
-/// ed25519 verify over a 64-byte signature (WA cert chain + ADV signatures).
+/// libsignal DJB signature verify — the scheme WhatsApp uses for the noise
+/// certificate chain. A Curve25519 (montgomery u) public key is converted to
+/// its edwards form (ed_y = (u-1)/(u+1)), the edwards sign bit moves in from
+/// signature[63], and the rest is standard Ed25519 over the message.
+/// Reference: libsignal-protocol-go ecc/SignCurve25519.go verify().
+pub fn djb_verify(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    if public.len() != 32 || signature.len() != 64 {
+        return false;
+    }
+    let mut pk = [0u8; 32];
+    pk.copy_from_slice(public);
+    let mut sig = [0u8; 64];
+    sig.copy_from_slice(signature);
+    pk[31] &= 0x7f;
+
+    // Rebuild the edwards public key from the montgomery u: the birational
+    // map y = (u-1)/(u+1) happens inside to_edwards, and the x-parity bit
+    // comes in from signature[63]. Identical to the libsignal verifier.
+    let sign = (sig[63] & 0x80) >> 7;
+    let mont = curve25519_dalek::montgomery::MontgomeryPoint(pk);
+    let a_point = match mont.to_edwards(sign) {
+        Some(p) => p,
+        None => return false,
+    };
+    let a_ed = a_point.compress().to_bytes();
+    sig[63] &= 0x7f;
+
+    match ed25519_dalek::VerifyingKey::from_bytes(&a_ed) {
+        Ok(vk) => {
+            use ed25519_dalek::Verifier;
+            vk.verify(message, &ed25519_dalek::Signature::from_bytes(&sig)).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+/// libsignal DJB sign — TEST ONLY, mirrors the reference signer so the
+/// verifier can be self-tested without a live WhatsApp cert. Signer clamps
+/// the curve25519 scalar, derives the edwards base point, embeds the edwards
+/// sign bit into signature[63] and returns the montgomery u as public key.
+pub fn djb_sign(private: &[u8; 32], message: &[u8]) -> ([u8; 64], [u8; 32]) {
+    use curve25519_dalek::edwards::EdwardsPoint;
+    use curve25519_dalek::scalar::Scalar;
+    use sha2::Digest as _;
+
+    let mut clamped = *private;
+    clamped[0] &= 248;
+    clamped[31] &= 63;
+    clamped[31] |= 64;
+    let a = Scalar::from_bytes_mod_order(clamped);
+    let a_point = EdwardsPoint::mul_base(&a);
+    let a_ed = a_point.compress().to_bytes();
+    let mont_pub = a_point.to_montgomery().to_bytes();
+
+    let diversifier: [u8; 32] = [
+        0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+    let mut r = [0u8; 64];
+    r.copy_from_slice(
+        Sha512::new()
+            .chain_update(diversifier)
+            .chain_update(private)
+            .chain_update(message)
+            .finalize()
+            .as_slice(),
+    );
+    let r_scalar = Scalar::from_bytes_mod_order_wide(&r);
+    let r_point = EdwardsPoint::mul_base(&r_scalar);
+    let encoded_r = r_point.compress().to_bytes();
+
+    let mut h = [0u8; 64];
+    h.copy_from_slice(
+        Sha512::new()
+            .chain_update(encoded_r)
+            .chain_update(a_ed)
+            .chain_update(message)
+            .finalize()
+            .as_slice(),
+    );
+    let s = Scalar::from_bytes_mod_order_wide(&h) * a + r_scalar;
+
+    let mut sig = [0u8; 64];
+    sig[..32].copy_from_slice(&encoded_r);
+    sig[32..].copy_from_slice(&s.to_bytes());
+    sig[63] |= a_ed[31] & 0x80;
+    (sig, mont_pub)
+}
+
+/// ed25519 verify over a 64-byte signature (WA identity keys only — the cert
+/// chain uses djb_verify).
 pub fn ed25519_verify(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
     if public.len() != 32 || signature.len() != 64 {
         return false;
@@ -334,5 +426,57 @@ mod tests {
         let (out, used) = unframe(&f).unwrap();
         assert_eq!(out, data);
         assert_eq!(used, f.len());
+    }
+
+    /// The libsignal DJB scheme (used by WA cert chains): mont u -> edwards
+    /// conversion + ed25519 must roundtrip through the reference signer shape.
+    #[test]
+    fn djb_signature_roundtrip() {
+        let secret: [u8; 32] = random_bytes(32).try_into().unwrap();
+        let msg = b"intermediate details payload";
+        let (sig, mont_pub) = djb_sign(&secret, msg);
+        assert!(djb_verify(&mont_pub, msg, &sig), "valid signature must verify");
+        let mut bad = sig;
+        bad[40] ^= 0x40;
+        assert!(!djb_verify(&mont_pub, msg, &bad), "tampered signature must fail");
+        let mut other = mont_pub;
+        other[3] ^= 1;
+        assert!(!djb_verify(&other, msg, &sig), "wrong key must fail");
+    }
+
+    /// djb_verify must REJECT plain ed25519 signatures (the schemes differ).
+    #[test]
+    fn djb_verify_rejects_plain_ed25519() {
+        let (sig, pub_bytes) = sign_ed25519(&random_bytes(32).try_into().unwrap(), b"msg");
+        assert!(!djb_verify(&pub_bytes, b"msg", &sig));
+    }
+}
+
+#[cfg(test)]
+mod tests2 {
+    use super::*;
+
+    /// Cross-validated against Node: pbkdf2Sync('ABCD2345', salt 0x11*32,
+    /// 131072, 32, 'sha256') + aes-256-ctr — the exact pairing-code KDF.
+    #[test]
+    fn pairing_kdf_matches_node() {
+        let code = b"ABCD2345";
+        let salt = [0x11u8; 32];
+        let iv = [0x22u8; 16];
+        let pubk = [0x33u8; 32];
+        let key = pbkdf2_sha256(code, &salt, 131072, 32);
+        assert_eq!(
+            hex::encode(&key),
+            "9c8dc882f2e97ed7857ab317c56d464b4e381f75e0935f9f8a0a11c9e3cad4e2",
+            "PBKDF2-HMAC-SHA256 must match Node pbkdf2Sync"
+        );
+        let mut k32 = [0u8; 32];
+        k32.copy_from_slice(&key);
+        let ct = aes256_ctr(&k32, &iv, &pubk);
+        assert_eq!(
+            hex::encode(&ct),
+            "d41851f26d18de71feaf9542deab60ec505001c7b7bfdebcfa0df0069be8a9f8",
+            "AES-256-CTR must match Node aes-256-ctr"
+        );
     }
 }

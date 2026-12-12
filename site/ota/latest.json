@@ -1,8 +1,8 @@
 {
-  "version": "0.1.1",
-  "code": 2,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.1.apk",
-  "sha256": "af70bd0950644066d4e44eb209a652e97522c5277b914d949e6777dae45d6daf",
-  "notes": "real WhatsApp linking (on-device noise transport + pairing codes), setup wizard (Material UI / Liquid Glass), liquid glass graphics library, iOS-style country picker login, notification engine, personalized brand screen, v0.1.1",
+  "version": "0.1.2",
+  "code": 3,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.2.apk",
+  "sha256": "",
+  "notes": "pairing that actually links: libsignal-exact cert verification, live handshake against the WhatsApp edge, instant spinner on tap, copyable code, engine ready-gating, no more freezes",
   "minCode": 1
 }

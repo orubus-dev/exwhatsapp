@@ -22,13 +22,13 @@ fn live_pairing() {
     // give the session manager a moment to perform the handshake
     std::thread::sleep(std::time::Duration::from_secs(6));
 
-    let phone = "15550000001";
+    let phone = std::env::var("EXWA_PROBE_PHONE").unwrap_or_else(|_| "15550000001".into());
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let shared = exwa_core::shared_for_test();
-    let result = rt.block_on(session::request_pairing_code(&shared, phone));
+    let result = rt.block_on(session::request_pairing_code(&shared, &phone));
     match &result {
         Ok(v) => println!("PAIRING CODE: {}", v),
         Err(e) => println!("PAIRING ERROR: {e}"),

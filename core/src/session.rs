@@ -17,7 +17,7 @@ use crate::proto::{
 };
 use crate::Shared;
 use futures_util::{SinkExt, StreamExt};
-use log::{info, warn};
+use log::{debug, info, warn};
 use prost::Message as _;
 use serde_json::json;
 use std::collections::HashMap;
@@ -37,6 +37,7 @@ pub const USER_AGENT: &str =
 pub const WA_VERSION: [u32; 3] = [2, 3000, 1057620564];
 const KEEPALIVE_SECS: u64 = 30;
 const PBKDF2_ITERS: u32 = 2 << 16; // 131072 — the exact WhatsApp pairing KDF
+static TAG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -53,6 +54,9 @@ pub enum Cmd {
     IsLinked {
         reply: oneshot::Sender<bool>,
     },
+    /// A pairing attempt failed — clear the stale pairing creds so the next
+    /// handshake goes out as registration, not login.
+    PairReset,
 }
 
 pub async fn run(shared: Arc<Shared>) {
@@ -151,7 +155,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                 if let Ok(det) = crate::proto::CertDetails::decode(d.as_slice()) {
                     log::info!("cert probe: serial={:?} issuer={:?} key_len={:?}", det.serial, det.issuer_serial, det.key.as_ref().map(|k| k.len()));
                 }
-                let ok = crypto::ed25519_verify(crate::noise::WA_ROOT_PUB, d, sg);
+                let ok = crypto::djb_verify(crate::noise::WA_ROOT_PUB, d, sg);
                 log::info!("cert probe: ed25519 verify = {}", ok);
             }
         }
@@ -193,7 +197,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Cmd>();
     {
         let mut guard = shared.session_api.lock().unwrap();
-        *guard = Some(cmd_tx);
+        *guard = Some(cmd_tx.clone());
     }
 
     let mut pending: HashMap<String, oneshot::Sender<Result<proto::Node, String>>> = HashMap::new();
@@ -238,11 +242,50 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                         let _ = reply.send(creds.registered);
                     }
                     Some(Cmd::PairRequest { phone, reply }) => {
-                        let res = pairing_code_request(shared, &mut creds, &mut io, &mut transport, &mut pending, &phone).await;
-                        if let Ok(code) = &res {
-                            shared.emit("pair.code", json!({ "phone": phone, "code": code }));
+                        // IMPORTANT: never await the hello reply inside this
+                        // select arm — that suspends the whole session loop
+                        // (no keepalive answers, no frame reads) and the edge
+                        // kills the stream mid-pairing. Send the hello, park
+                        // the pending waiter, and let a spawned task await it.
+                        match pairing_hello_prepare(shared, &mut creds, &phone) {
+                            Ok((code, tag, node)) => {
+                                match send_node(&mut io, &mut transport, &node).await {
+                                    Ok(()) => {
+                                        debug!("pairing hello sent (tag={tag})");
+                                        let (tx, rx) = oneshot::channel();
+                                        pending.insert(tag, tx);
+                                        let shared2 = Arc::clone(shared);
+                                        let cmd_tx2 = cmd_tx.clone();
+                                        tokio::spawn(async move {
+                                            let res = match tokio::time::timeout(std::time::Duration::from_secs(50), rx).await {
+                                                Ok(Ok(Ok(_))) => Ok(code),
+                                                Ok(Ok(Err(e))) => Err(e),
+                                                Ok(Err(_)) => Err("Closed".into()),
+                                                Err(_) => Err("Timed out".into()),
+                                            };
+                                            if let Ok(c) = &res {
+                                                shared2.emit("pair.code", json!({ "phone": phone, "code": c }));
+                                            } else {
+                                                // a refused pairing leaves stale creds.me behind — reset like Baileys
+                                                let _ = cmd_tx2.send(Cmd::PairReset);
+                                            }
+                                            let _ = reply.send(res);
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = reply.send(Err(e));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let _ = reply.send(Err(e));
+                            }
                         }
-                        let _ = reply.send(res);
+                    }
+                    Some(Cmd::PairReset) => {
+                        creds.pairing_code = None;
+                        creds.me = None;
+                        save_creds(shared, &creds);
                     }
                     None => {
                         result = Err("api channel closed".into());
@@ -254,7 +297,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                 let tag = next_tag(&mut tag_epoch, &tag_prefix);
                 let mut ping = proto::Node::new("iq", vec![
                     ("id", tag.as_str()),
-                    ("to", "s.whatsapp.net"),
+                    ("to", "@s.whatsapp.net"),
                     ("type", "get"),
                     ("xmlns", "w:p"),
                 ]);
@@ -389,6 +432,7 @@ async fn handle_node(
     tag_prefix: &str,
     node: &proto::Node,
 ) -> Result<(), String> {
+    debug!("CB node: {} attrs={} children={}", node.tag, node.attr_str_summary(), node.child_tags_summary());
     match node.tag.as_str() {
         "iq" => handle_iq(shared, creds, io, transport, pending, tag_epoch, tag_prefix, node).await,
         "success" => {
@@ -398,7 +442,7 @@ async fn handle_node(
             *tag_epoch += 1;
             let tag = format!("{tag_prefix}pa{}", *tag_epoch);
             let mut active = proto::Node::new("iq", vec![
-                ("to", "s.whatsapp.net"),
+                ("to", "@s.whatsapp.net"),
                 ("type", "set"),
                 ("id", tag.as_str()),
                 ("xmlns", "passive"),
@@ -463,10 +507,28 @@ async fn handle_iq(
 
     match iq_type {
         "result" | "error" => {
+            if iq_type == "error" {
+                let err_node = node.child("error");
+                let ecode = err_node.and_then(|e| e.attr("code")).unwrap_or("");
+                let etext = err_node.and_then(|e| e.attr("text")).unwrap_or("");
+                if ecode != "" || etext != "" {
+                    info!("iq error detail: code={ecode} text={etext}");
+                }
+            }
             if let Some(tx) = pending.remove(&id) {
                 if iq_type == "error" {
-                    let code = node.attr("error-code").unwrap_or("");
-                    let text = node.attr("error-text").unwrap_or("");
+                    // the error rides the <error code="..." text="..."/> child
+                    let err_node = node.child("error");
+                    let code = err_node
+                        .and_then(|e| e.attr("code"))
+                        .unwrap_or(node.attr("error-code").unwrap_or(""));
+                    let text = err_node
+                        .and_then(|e| e.attr("text"))
+                        .unwrap_or(node.attr("error-text").unwrap_or(""));
+                    info!(
+                        "iq error reply: code={} text={} children={}",
+                        code, text, node.child_tags_summary()
+                    );
                     let _ = tx.send(Err(short_iq_error(code, text)));
                 } else {
                     let _ = tx.send(Ok(node.clone()));
@@ -480,7 +542,7 @@ async fn handle_iq(
             }
             if node.child("ping").is_some() {
                 let mut pong = proto::Node::new("iq", vec![
-                    ("to", "s.whatsapp.net"),
+                    ("to", "@s.whatsapp.net"),
                     ("type", "result"),
                     ("id", id.as_str()),
                 ]);
@@ -551,14 +613,13 @@ fn generate_pairing_key(creds: &Creds, code: &str) -> Vec<u8> {
     out
 }
 
-async fn pairing_code_request(
+/// Build the companion_hello pairing request. SYNC — must not await inside
+/// the session select loop. Returns (code, tag, ready-to-send node).
+fn pairing_hello_prepare(
     shared: &Arc<Shared>,
     creds: &mut Creds,
-    io: &mut SessionIo,
-    transport: &mut Transport,
-    pending: &mut HashMap<String, oneshot::Sender<Result<proto::Node, String>>>,
     phone: &str,
-) -> Result<String, String> {
+) -> Result<(String, String, proto::Node), String> {
     let phone = phone.replace(['+', ' ', '-', '(', ')'], "");
     if phone.len() < 7 || !phone.chars().all(|c| c.is_ascii_digit()) {
         return Err("Bad number".into());
@@ -583,48 +644,23 @@ async fn pairing_code_request(
     reg.content = proto::NodeContent::Children(vec![
         child_bytes("link_code_pairing_wrapped_companion_ephemeral_pub", &wrapped),
         child_bytes("companion_server_auth_key_pub", &noise_pub),
-        child_bytes("companion_platform_id", b"1"),
-        child_bytes("companion_platform_display", b"exwa (Android)"),
-        child_bytes("link_code_pairing_nonce", b"0"),
+        // these three are JS strings on Baileys' wire (token-encoded) —
+        // buffers decode to the wrong type server-side and 400 the stream
+        child_str("companion_platform_id", "1"),
+        child_str("companion_platform_display", "Chrome (Android)"),
+        child_str("link_code_pairing_nonce", "0"),
     ]);
-    let tag = {
-        let n = crypto::random_bytes(8);
-        format!(
-            "{}pc{}",
-            tag_suffix(),
-            u64::from_be_bytes(n[..8].try_into().unwrap_or([0; 8]))
-        )
-    };
+    // Baileys-identical message tag: prefix + monotonic seq (the epoch form
+    // the edge expects on md iqs)
+    let tag = format!("{}{}", tag_suffix(), TAG_SEQ.fetch_add(1, Ordering::SeqCst) + 1);
     let mut iq = proto::Node::new("iq", vec![
-        ("to", "s.whatsapp.net"),
+        ("to", "@s.whatsapp.net"),
         ("type", "set"),
         ("id", tag.as_str()),
         ("xmlns", "md"),
     ]);
     iq.content = proto::NodeContent::Children(vec![reg]);
-
-    // companion_hello is a real RPC: insert the waiter BEFORE sending, then
-    // await the id-matched result/error reply
-    let (tx, rx) = oneshot::channel();
-    pending.insert(tag.clone(), tx);
-    let encoded = encode_node(&iq);
-    let ct = transport.encrypt(&encoded);
-    send_frame(io, &ct).await?;
-    match tokio::time::timeout(std::time::Duration::from_secs(25), rx).await {
-        Ok(Ok(Ok(_))) => Ok(code),
-        Ok(Ok(Err(e))) => {
-            // a refused pairing leaves stale creds.me behind — reset like Baileys
-            creds.pairing_code = None;
-            creds.me = None;
-            save_creds(shared, creds);
-            Err(e)
-        }
-        Ok(Err(_)) => Err("Closed".into()),
-        Err(_) => {
-            pending.remove(&tag);
-            Err("Timed out".into())
-        }
-    }
+    Ok((code, tag, iq))
 }
 
 /// The server answered the companion_hello IQ — wire its reply into the
@@ -724,7 +760,7 @@ async fn configure_pairing(
     pair_device_sign.content =
         proto::NodeContent::Children(vec![device_identity_reply]);
     let mut reply = proto::Node::new("iq", vec![
-        ("to", "s.whatsapp.net"),
+        ("to", "@s.whatsapp.net"),
         ("type", "result"),
         ("id", msg_id.as_str()),
     ]);
@@ -827,7 +863,7 @@ async fn companion_finish(
         child_bytes("link_code_pairing_ref", &_ref),
     ]);
     let mut iq = proto::Node::new("iq", vec![
-        ("to", "s.whatsapp.net"),
+        ("to", "@s.whatsapp.net"),
         ("type", "set"),
         ("id", tag.as_str()),
         ("xmlns", "md"),
@@ -888,7 +924,7 @@ async fn upload_prekeys(
         format!("{tag_prefix}pk{}", *tag_epoch)
     };
     let mut iq = proto::Node::new("iq", vec![
-        ("to", "s.whatsapp.net"),
+        ("to", "@s.whatsapp.net"),
         ("type", "set"),
         ("id", tag.as_str()),
         ("xmlns", "encrypt"),
@@ -1019,6 +1055,14 @@ fn tag_suffix() -> String {
     )
 }
 
+fn child_str(tag: &str, value: &str) -> proto::Node {
+    proto::Node {
+        tag: tag.to_string(),
+        attrs: vec![],
+        content: proto::NodeContent::Str(value.to_string()),
+    }
+}
+
 fn child_bytes(tag: &str, data: &[u8]) -> proto::Node {
     let mut n = proto::Node::new(tag, vec![]);
     n.content = proto::NodeContent::Bytes(data.to_vec());
@@ -1135,7 +1179,7 @@ pub async fn request_pairing_code(
         reply: reply_tx,
     })
     .map_err(|_| "Offline")?;
-    let code = tokio::time::timeout(std::time::Duration::from_secs(40), reply_rx)
+    let code = tokio::time::timeout(std::time::Duration::from_secs(60), reply_rx)
         .await
         .map_err(|_| "Timed out".to_string())?
         .map_err(|_| "Closed".to_string())??;

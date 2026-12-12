@@ -131,6 +131,6 @@ class ExwaSocket(val port: Int) {
         pending[id] = deferred
         val socket = ws ?: throw IllegalStateException("core socket not connected")
         socket.send(payload.toString())
-        return withTimeout(20_000) { deferred.await() }
+        return withTimeout(60_000) { deferred.await() }
     }
 }

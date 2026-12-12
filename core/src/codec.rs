@@ -184,6 +184,7 @@ impl Encoder {
         }
         match &node.content {
             NodeContent::None => {}
+            NodeContent::Str(v) => self.write_string(v),
             NodeContent::Bytes(b) => {
                 self.write_byte_length(b.len());
                 self.buf.extend_from_slice(b);
@@ -221,7 +222,9 @@ fn parse_jid(s: &str) -> Option<(String, String, Option<u8>, u8)> {
         },
         None => (user_device.to_string(), None),
     };
-    if user.is_empty() || !user.chars().all(|c| c.is_ascii_digit()) {
+    // empty user is valid — Baileys 7.2.1's S_WHATSAPP_NET is '@s.whatsapp.net'
+    // and the edge requires the JID_PAIR form for the md handler
+    if !user.is_empty() && !user.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
     let domain = match server {
@@ -558,5 +561,55 @@ mod tests {
         for c in code.chars() {
             assert!("123456789ABCDEFGHJKLMNPQRSTVWXYZ".contains(c));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests2 {
+    use super::*;
+
+    /// Byte-parity fixture: encode the pairing hello exactly like Baileys does
+    /// (hex dumped from baileys-6.7.24 encodeBinaryNode) and require an exact
+    /// match — this is the wire format the edge validates.
+    #[test]
+    fn pairing_hello_bytes_match_baileys() {
+        let wrapped = vec![0xAAu8; 80];
+        let noise_pub = vec![0xBBu8; 32];
+        let mut reg = Node::new("link_code_companion_reg", vec![
+            ("jid", "2348092773002@s.whatsapp.net"),
+            ("stage", "companion_hello"),
+            ("should_show_push_notification", "true"),
+        ]);
+        reg.content = NodeContent::Children(vec![
+            Node { tag: "link_code_pairing_wrapped_companion_ephemeral_pub".into(), attrs: vec![], content: NodeContent::Bytes(wrapped) },
+            Node { tag: "companion_server_auth_key_pub".into(), attrs: vec![], content: NodeContent::Bytes(noise_pub) },
+            Node { tag: "companion_platform_id".into(), attrs: vec![], content: NodeContent::Str("1".into()) },
+            Node { tag: "companion_platform_display".into(), attrs: vec![], content: NodeContent::Str("exwa (Android)".into()) },
+            Node { tag: "link_code_pairing_nonce".into(), attrs: vec![], content: NodeContent::Str("0".into()) },
+        ]);
+        let iq = Node {
+            tag: "iq".into(),
+            attrs: vec![
+                ("to".into(), "s.whatsapp.net".into()),
+                ("type".into(), "set".into()),
+                ("id".into(), "4982.55872-1".into()),
+                ("xmlns".into(), "md".into()),
+            ],
+            content: NodeContent::Children(vec![reg]),
+        };
+        let out = encode_node(&iq);
+        let baileys = "00f80a191103045a08ff064982b55872a116fc026d64f801f808fc176c696e6b5f636f64655f636f6d70616e696f6e5f7265670cfaff872348092773002f03ec8bfc0f636f6d70616e696f6e5f68656c6c6ffc1d73686f756c645f73686f775f707573685f6e6f74696669636174696f6e9bf805f802fc316c696e6b5f636f64655f70616972696e675f777261707065645f636f6d70616e696f6e5f657068656d6572616c5f707562fc50aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaf802fc1d636f6d70616e696f6e5f7365727665725f617574685f6b65795f707562fc20bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbf802fc15636f6d70616e696f6e5f706c6174666f726d5f696455f802fc1a636f6d70616e696f6e5f706c6174666f726d5f646973706c6179fc0e657877612028416e64726f696429f802fc176c696e6b5f636f64655f70616972696e675f6e6f6e63652d";
+        let got = hex::encode(&out);
+        println!("exwa   : {got}");
+        println!("baileys: {baileys}");
+        if got != baileys {
+            for (i, (a, b)) in got.chars().zip(baileys.chars()).enumerate() {
+                if a != b {
+                    println!("first diff at byte {} (hex idx {i}): got {} want {}", i / 2, a, b);
+                    break;
+                }
+            }
+        }
+        assert_eq!(got, baileys, "wire bytes must match Baileys exactly");
     }
 }
