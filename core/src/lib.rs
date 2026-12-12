@@ -1,0 +1,195 @@
+//! exwa-core — the on-device WhatsApp multidevice engine.
+//!
+//! Everything runs locally inside the app process: the Noise transport to
+//! WhatsApp edge servers, the protobuf message layer, the SQLite session
+//! store, the privacy pipeline (anti-delete / view-once / no-blue-ticks /
+//! ghost last seen), the status quality + length bypass and the local
+//! socket API server the Kotlin UI (and any future bridge) talks to.
+
+pub mod api;
+pub mod crypto;
+pub mod ffi;
+pub mod noise;
+pub mod proto;
+pub mod session;
+pub mod status;
+pub mod store;
+
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub struct EngineConfig {
+    pub db_path: String,
+    pub media_path: String,
+    pub logs_path: String,
+}
+
+impl EngineConfig {
+    pub fn from_json(s: &str) -> Self {
+        let v: serde_json::Value = serde_json::from_str(s).unwrap_or_default();
+        EngineConfig {
+            db_path: v
+                .get("dbPath")
+                .and_then(|x| x.as_str())
+                .unwrap_or("exwa.db")
+                .to_string(),
+            media_path: v
+                .get("mediaPath")
+                .and_then(|x| x.as_str())
+                .unwrap_or("/data/local/tmp/exwa-media")
+                .to_string(),
+            logs_path: v
+                .get("logsPath")
+                .and_then(|x| x.as_str())
+                .unwrap_or("/data/local/tmp/exwa-logs")
+                .to_string(),
+        }
+    }
+}
+
+pub struct Shared {
+    pub config: EngineConfig,
+    pub db: Mutex<store::Store>,
+    pub session: Mutex<Option<noise::TransportKeys>>,
+    pub identity: Mutex<Option<Vec<u8>>>,
+    pub privacy: std::sync::RwLock<PrivacyFlags>,
+    pub events: tokio::sync::broadcast::Sender<String>,
+    pub connected: AtomicBool,
+    pub api_port: AtomicU16,
+}
+
+impl Shared {
+    pub fn emit(&self, event: &str, data: serde_json::Value) {
+        let frame = serde_json::json!({
+            "event": event,
+            "data": data,
+        });
+        let _ = self.events.send(frame.to_string());
+    }
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PrivacyFlags {
+    pub anti_delete: bool,
+    pub view_once: bool,
+    pub hide_read_receipts: bool,
+    pub ghost_last_seen: bool,
+    pub status_bypass: bool,
+    pub sticker_sound: bool,
+}
+
+impl Default for PrivacyFlags {
+    fn default() -> Self {
+        PrivacyFlags {
+            anti_delete: true,
+            view_once: true,
+            hide_read_receipts: true,
+            ghost_last_seen: true,
+            status_bypass: true,
+            sticker_sound: true,
+        }
+    }
+}
+
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+
+/// Start the engine: open the store, spawn the API server and the session
+/// manager. Returns the local API port (0 on failure).
+pub fn start(cfg: EngineConfig) -> i32 {
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .expect("tokio runtime")
+    });
+
+    let (events_tx, _events_rx) = tokio::sync::broadcast::channel::<String>(1024);
+
+    let db = store::Store::open(&cfg.db_path).expect("open session store");
+    let identity: Option<Vec<u8>> = db.load_identity().ok();
+    let privacy = db
+        .load_privacy()
+        .ok()
+        .unwrap_or_default();
+
+    let shared = Arc::new(Shared {
+        config: cfg,
+        db: Mutex::new(db),
+        session: Mutex::new(None),
+        identity: Mutex::new(identity),
+        privacy: std::sync::RwLock::new(privacy),
+        events: events_tx,
+        connected: AtomicBool::new(false),
+        api_port: AtomicU16::new(0),
+    });
+
+    // restore privacy overrides persisted from the UI
+    {
+        let flags = *shared.privacy.read().unwrap();
+        shared
+            .db
+            .lock()
+            .unwrap()
+            .save_privacy(&flags)
+            .ok();
+    }
+
+    set_shared(Arc::clone(&shared));
+
+    let port = runtime.block_on(async {
+        // local API server (UI + bridges)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+        shared.api_port.store(port, Ordering::SeqCst);
+
+        tokio::spawn(api::run(Arc::clone(&shared), listener));
+        // WhatsApp session manager (connect / pair / receive loop)
+        tokio::spawn(session::run(Arc::clone(&shared)));
+        port
+    });
+
+    if port > 0 {
+        i32::from(port)
+    } else {
+        -1
+    }
+}
+
+/// Synchronous one-shot request routed straight into the API router.
+pub fn request(json: &str) -> String {
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .expect("tokio runtime")
+    });
+    runtime.block_on(async {
+        let shared = match SHARED.get() {
+            Some(s) => Arc::clone(s),
+            None => {
+                // engine not started yet; still answer ping minimally
+                return serde_json::json!({ "ok": false, "error": "engine not started" })
+                    .to_string();
+            }
+        };
+        api::route(Arc::clone(&shared), json).await.to_string()
+    })
+}
+
+pub fn stop() {
+    if let Some(s) = SHARED.get() {
+        s.connected.store(false, Ordering::SeqCst);
+        s.emit("engine.stopped", serde_json::json!({}));
+    }
+}
+
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+pub fn set_shared(shared: Arc<Shared>) {
+    let _ = SHARED.set(shared);
+}

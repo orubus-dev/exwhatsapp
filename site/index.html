@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>exwa — download the app</title>
+<link rel="icon" href="logo192.png">
+<style>
+  :root { color-scheme: dark; }
+  * { margin:0; padding:0; box-sizing:border-box; font-family: -apple-system, "SF Pro Display", "Segoe UI", Roboto, sans-serif; }
+  body {
+    min-height:100vh;
+    background: radial-gradient(1200px 600px at 20% -10%, #1a2432 0%, #0A0D12 55%);
+    color:#E7EDF5;
+    display:flex; align-items:center; justify-content:center;
+    padding:32px;
+  }
+  .card {
+    width:100%; max-width:460px;
+    border-radius:28px;
+    background: linear-gradient(180deg, rgba(255,255,255,.10), rgba(255,255,255,.05));
+    border:1px solid rgba(255,255,255,.18);
+    box-shadow: 0 24px 60px rgba(0,0,0,.5);
+    padding:36px 30px;
+    backdrop-filter: blur(18px);
+  }
+  .logo { width:96px; height:96px; border-radius:24px; display:block; margin:0 auto 18px; }
+  h1 { text-align:center; font-size:28px; letter-spacing:.5px; }
+  .wordmark { text-align:center; font-size:15px; color:#8FA3BC; margin-top:4px; }
+  .tag { text-align:center; font-size:12px; color:#93A1B5; margin-top:6px; }
+  .dl {
+    display:block; width:100%; margin:26px auto 10px;
+    padding:15px 18px; border-radius:18px; border:1px solid rgba(255,255,255,.25);
+    background: linear-gradient(180deg, #C9D6E3, #8FA3BC);
+    color:#0A0D12; font-weight:700; font-size:16px; text-align:center;
+    text-decoration:none; transition: transform .15s ease;
+  }
+  .dl:hover { transform: translateY(-2px); }
+  .sha { font-size:11px; color:#7d8ba0; word-break:break-all; text-align:center; margin-top:6px; }
+  ol { margin:22px 0 8px 20px; font-size:13.5px; color:#B9C6D6; line-height:1.85; }
+  .foot { text-align:center; font-size:11.5px; color:#6d7c90; margin-top:26px; line-height:1.7; }
+  .pill {
+    display:inline-block; padding:4px 12px; border-radius:999px;
+    background:rgba(201,214,227,.12); border:1px solid rgba(201,214,227,.25);
+    font-size:11px; color:#C9D6E3; margin:10px auto 0; text-align:center;
+  }
+  .center { text-align:center; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <img class="logo" src="logo512.png" alt="exwa logo">
+    <h1>exwa</h1>
+    <div class="wordmark">v0.1.0 · liquid glass · android</div>
+    <div class="center"><span class="pill">rust core · kotlin ui · on-device engine · OTA</span></div>
+
+    <a class="dl" href="https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.0.apk" id="dl">Download exwa 0.1.0 (APK)</a>
+    <div class="sha">sha256: <span id="sha">see the release page for the checksum</span></div>
+
+    <ol>
+      <li>Download the APK from this page.</li>
+      <li>Open it — allow "install unknown apps" once.</li>
+      <li>Enter your phone number, get a linking code.</li>
+      <li>In WhatsApp: Settings → Linked devices → Link with phone number instead.</li>
+      <li>Type the code. exwa is now your WhatsApp client.</li>
+    </ol>
+
+    <p class="tag">Pairing is code-based, runs on-device, no cloud copy of your session.</p>
+
+    <p class="foot">
+      exwa is an independent client by Orubus.<br>
+      Not affiliated with, endorsed by, or made by Meta.<br>
+      <a style="color:#8FA3BC" href="ota/latest.json">OTA manifest</a> · <a style="color:#8FA3BC" href="https://github.com/orubus-dev/exwhatsapp">source</a>
+    </p>
+  </main>
+</body>
+</html>

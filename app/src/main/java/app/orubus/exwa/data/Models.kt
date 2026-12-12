@@ -1,0 +1,103 @@
+package app.orubus.exwa.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Chat(
+    val id: String,
+    val name: String,
+    val lastMessage: String,
+    val ts: Long,
+    val unread: Int,
+    val muted: Boolean = false,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val isGroup: Boolean = false
+)
+
+data class Message(
+    val id: String,
+    val chatId: String,
+    val fromMe: Boolean,
+    val ts: Long,
+    val body: String,
+    val kind: String = "text", // text | image | audio | sticker | system
+    val deleted: Boolean = false,
+    val viewOnce: Boolean = false,
+    val status: String = "sent" // sent | delivered | read
+)
+
+data class CallLog(
+    val id: String,
+    val name: String,
+    val kind: String, // voice | video | missed
+    val ts: Long,
+    val outgoing: Boolean
+)
+
+object Json {
+
+    fun chats(arr: JSONArray): List<Chat> = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            add(
+                Chat(
+                    id = o.optString("id"),
+                    name = o.optString("name", o.optString("id")),
+                    lastMessage = o.optString("lastMessage"),
+                    ts = o.optLong("ts"),
+                    unread = o.optInt("unread"),
+                    muted = o.optBoolean("muted"),
+                    pinned = o.optBoolean("pinned"),
+                    archived = o.optBoolean("archived"),
+                    isGroup = o.optString("id").endsWith("@g.us")
+                )
+            )
+        }
+    }
+
+    fun messages(arr: JSONArray): List<Message> = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            add(
+                Message(
+                    id = o.optString("id"),
+                    chatId = o.optString("chatId"),
+                    fromMe = o.optBoolean("fromMe"),
+                    ts = o.optLong("ts"),
+                    body = o.optString("body"),
+                    kind = o.optString("kind", "text"),
+                    deleted = o.optBoolean("deleted"),
+                    viewOnce = o.optBoolean("viewOnce"),
+                    status = o.optString("status", "sent")
+                )
+            )
+        }
+    }
+
+    fun eventToMessage(data: JSONObject): Message = Message(
+        id = data.optString("id"),
+        chatId = data.optString("chatId", data.optString("from")),
+        fromMe = data.optBoolean("fromMe"),
+        ts = data.optLong("ts", System.currentTimeMillis()),
+        body = data.optString("body"),
+        kind = data.optString("kind", "text"),
+        deleted = data.optBoolean("deleted"),
+        viewOnce = data.optBoolean("viewOnce"),
+        status = data.optString("status", "sent")
+    )
+}
+
+object TimeFmt {
+    fun short(ts: Long): String {
+        if (ts <= 0) return ""
+        val now = System.currentTimeMillis()
+        val diff = now - ts
+        val oneDay = 24L * 60 * 60 * 1000
+        return when {
+            diff < oneDay -> android.text.format.DateFormat.format("HH:mm", ts).toString()
+            diff < 7 * oneDay -> android.text.format.DateFormat.format("EEE", ts).toString()
+            else -> android.text.format.DateFormat.format("dd/MM/yy", ts).toString()
+        }
+    }
+}

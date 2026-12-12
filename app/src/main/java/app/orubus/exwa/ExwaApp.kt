@@ -1,0 +1,53 @@
+package app.orubus.exwa
+
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+
+class ExwaApp : Application(), ImageLoaderFactory {
+
+    override fun onCreate() {
+        super.onCreate()
+        ota.OtaManager.init(this)
+        createChannels()
+    }
+
+    private fun createChannels() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        nm.createNotificationChannel(
+            NotificationChannel(
+                engine.ExEngineService.CH_ENGINE,
+                "exwa engine",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply { description = "Keeps exwa linked and running on-device" }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(
+                "messages",
+                "Messages",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(
+                "ota",
+                "App updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+        )
+    }
+
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(256L * 1024 * 1024)
+                    .build()
+            }
+            .crossfade(true)
+            .build()
+}

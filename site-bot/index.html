@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>exwabot — bot console</title>
+<link rel="icon" href="logo256.png">
+<style>
+  :root { color-scheme: dark; }
+  * { margin:0; padding:0; box-sizing:border-box; font-family: -apple-system, "SF Pro Display", "Segoe UI", Roboto, sans-serif; }
+  body {
+    min-height:100vh; padding:32px;
+    background: radial-gradient(1100px 560px at 80% -10%, #161b2e 0%, #0A0D12 55%);
+    color:#E7EDF5;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .card {
+    width:100%; max-width:520px; border-radius:28px;
+    background: linear-gradient(180deg, rgba(255,255,255,.10), rgba(255,255,255,.05));
+    border:1px solid rgba(255,255,255,.18);
+    box-shadow: 0 24px 60px rgba(0,0,0,.5);
+    padding:38px 32px; backdrop-filter: blur(18px); text-align:center;
+  }
+  .logo { width:84px; height:84px; border-radius:22px; margin-bottom:16px; }
+  h1 { font-size:26px; }
+  p  { color:#93A1B5; font-size:14px; line-height:1.8; margin-top:12px; }
+  .status {
+    display:inline-block; margin-top:18px; padding:6px 16px; border-radius:999px;
+    background:rgba(139,156,255,.14); border:1px solid rgba(139,156,255,.35);
+    color:#8B9CFF; font-size:12.5px; font-weight:600;
+  }
+  ul { text-align:left; margin:20px 0 0 22px; color:#B9C6D6; font-size:13.5px; line-height:1.9; }
+  .foot { margin-top:26px; font-size:11.5px; color:#6d7c90; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <img class="logo" src="logo256.png" alt="exwabot logo">
+    <h1>exwabot</h1>
+    <p>The bot console lives here: link your WhatsApp Business number,
+       chat the bot to configure your account (games, anime menu, image
+       generation, stickers, AFK, ban menu and more) — all through natural
+       language.</p>
+    <span class="status">status: provisioning — bot runtime spins up next</span>
+    <ul>
+      <li>WhatsApp Business number = the main bot chat line</li>
+      <li>/admin — add admin numbers, users configure their own bot by chatting it</li>
+      <li>AI config routed through duck.ai — "I want to create a game where..."</li>
+      <li>Status pipeline: background removal, songs, shipping + tic-tac-toe, anime menu, waifu, image generation, slap/kiss, AFK, ban</li>
+    </ul>
+    <p class="foot">exwabot · made by Orubus · app.orubus.exwa family</p>
+  </main>
+</body>
+</html>

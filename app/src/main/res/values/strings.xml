@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">exwa</string>
+    <string name="tagline">made by Orubus, not Meta</string>
+    <string name="engine_notification_title">exwa engine running</string>
+    <string name="engine_notification_text">Your chats stay linked on-device. Tap to open.</string>
+</resources>

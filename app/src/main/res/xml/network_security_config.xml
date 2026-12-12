@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- exwa talks TLS to WhatsApp edge + localhost socket API only -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">whatsapp.com</domain>
+        <domain includeSubdomains="true">whatsapp.net</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>
