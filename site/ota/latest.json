@@ -2,7 +2,7 @@
   "version": "0.1.4",
   "code": 5,
   "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.4.apk",
-  "sha256": "",
+  "sha256": "1682236ee8b383cfb87c3a82b4382d09560e22c6d344fae3d7ecc9bb23ac6d13",
   "notes": "login rebuilt: monochrome ink/paper duotone with a wavy accent demarcation, country bar up top, number field below, blurple accents (Discord-referenced, no random colors); input field impossible to miss; glass engine captures the backdrop at 0.35x so no more app-not-responding; monochrome raptor-bubble mark on the login and the launcher; pairing + background link flow untouched and verified",
   "minCode": 1
 }
