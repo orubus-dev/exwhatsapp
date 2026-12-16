@@ -112,7 +112,13 @@ class ExEngineService : Service() {
                 // retry the native start: a transient failure on cold boot
                 // (store lock, fs lag) must never leave the app dead
                 var port = -1
-                repeat(3) { attempt ->
+                if (!ExwaCore.available) {
+                    // the device refused to load libexwa_core.so — say so and
+                    // stop instead of retrying into the void
+                    app.orubus.exwa.engine.CrashNet.log(
+                        "engine.start: native core UNAVAILABLE — ${ExwaCore.loadErrorText}"
+                    )
+                } else repeat(3) { attempt ->
                     val t0 = android.os.SystemClock.elapsedRealtime()
                     port = runCatching { ExwaCore.start(configJson(waVersion)) }.getOrElse { -1 }
                     app.orubus.exwa.engine.CrashNet.log(
@@ -124,11 +130,15 @@ class ExEngineService : Service() {
                 }
 
                 if (port > 0) {
+                    // publish the port — every other process (the UI) finds
+                    // the engine through this file
+                    CoreBus.writeEnginePort(this@ExEngineService, port)
                     val socket = ExwaSocket(port)
                     CoreBus.attach(socket)
                     _state.value = EngineState.RUNNING
                     reconcileLinkedState()
                 } else {
+                    CoreBus.writeEnginePort(this@ExEngineService, 0)
                     // allow the next service start to retry — the UI status
                     // loop calls start() again when it sees ERROR
                     started = false
@@ -236,6 +246,7 @@ class ExEngineService : Service() {
         }
         PairGuard.end()
         runCatching { ExwaCore.stop() }
+        CoreBus.writeEnginePort(this, 0)
         CoreBus.detach()
         scope.cancel()
         started = false

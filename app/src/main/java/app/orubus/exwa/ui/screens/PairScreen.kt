@@ -65,12 +65,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.orubus.exwa.R
+import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.Country
 import app.orubus.exwa.data.CountryData
-import app.orubus.exwa.data.CoreBus
-import app.orubus.exwa.data.ExwaCore
 import app.orubus.exwa.data.ExwaPrefs
-import app.orubus.exwa.engine.EngineState
 import app.orubus.exwa.engine.ExEngineService
 import app.orubus.exwa.ui.components.flowingWave
 import app.orubus.exwa.ui.components.rememberWavePhase
@@ -119,50 +117,26 @@ private fun retryable(raw: String): Boolean {
 }
 
 /**
- * TRUE engine readiness — the core ANSWERS, by whatever path works.
+ * TRUE engine readiness — the core ANSWERS, through the socket.
  *
- * Two paths, tried in order:
- *   1. the live core socket (normal operation)
- *   2. a direct JNI round-trip into the core
- *
- * The second path is what makes the login bulletproof: even if the socket
- * can never come up, the UI still knows the engine itself is alive and the
- * pairing request can still go straight into the core.
+ * The socket is the ONLY path: the UI process never touches the native
+ * library (it runs in its own :engine process — a native crash there must
+ * never take the app down). If the socket is down, the engine is starting
+ * or dead, and the UI says exactly that while the service self-heals.
  */
 private suspend fun engineAlive(): Boolean {
-    // 1) socket
-    val viaSocket = runCatching {
-        withContext(Dispatchers.IO) { CoreBus.request("ping").optBoolean("ok", true) }
-    }.getOrDefault(false)
-    if (viaSocket) return true
-    // 2) direct JNI — never depends on the socket
     return runCatching {
-        withContext(Dispatchers.IO) {
-            val res = ExwaCore.request(
-                """{"id":"ui-alive","method":"ping","params":{}}"""
-            )
-            JSONObject(res).optBoolean("ok", false)
-        }
+        withContext(Dispatchers.IO) { CoreBus.request("ping").optBoolean("ok", true) }
     }.getOrDefault(false)
 }
 
 /**
  * Full ping snapshot: transport + registration for the status pill.
- * Socket first, direct JNI as the fallback — one response shape either way.
+ * Socket only — null when the engine is unreachable.
  */
 private suspend fun pingSnapshot(): JSONObject? {
-    val viaSocket = runCatching {
-        withContext(Dispatchers.IO) { CoreBus.request("ping") }
-    }.getOrNull()
-    if (viaSocket != null) return viaSocket
     return runCatching {
-        withContext(Dispatchers.IO) {
-            JSONObject(
-                ExwaCore.request(
-                    """{"id":"ui-snap","method":"ping","params":{}}"""
-                )
-            )
-        }
+        withContext(Dispatchers.IO) { CoreBus.request("ping") }
     }.getOrNull()
 }
 
@@ -215,8 +189,6 @@ fun PairScreen(prefs: ExwaPrefs) {
     // the flowing demarcation — drifting phase, two superposed sines
     val phase = rememberWavePhase()
 
-    val engineState by ExEngineService.state.collectAsStateWithLifecycle()
-
     val savedIso by prefs.countryIso.collectAsStateWithLifecycle(initialValue = "NG")
     LaunchedEffect(savedIso) {
         CountryData.byIso(savedIso)?.let { country = it }
@@ -257,7 +229,10 @@ fun PairScreen(prefs: ExwaPrefs) {
     // ---- engine service + live status ------------------------------------
     LaunchedEffect(Unit) {
         ExEngineService.start(ctx)
+        var pingFailures = 0
         while (isActive) {
+            // keep this process's socket pointed at the live engine
+            CoreBus.ensureEngineSocket()
             val snap = pingSnapshot()
             val alive = snap?.optBoolean("ok", true) == true
             val transport = snap?.optBoolean("connected", false) == true
@@ -267,12 +242,14 @@ fun PairScreen(prefs: ExwaPrefs) {
                 registered -> "Linked"
                 code != null -> "Waiting for WhatsApp to confirm…"
                 transport && alive -> "Ready — get your code"
-                engineState == EngineState.ERROR -> "Engine error — restarting"
                 alive -> "Reaching WhatsApp"
                 else -> "Starting engine"
             }
             if (registered) prefs.setLinked(true, "+${country.dial}${national}")
-            if (engineState == EngineState.ERROR) ExEngineService.start(ctx) // self-heal
+            // self-heal: two unanswered cycles in a row -> nudge the service
+            // (the engine runs in its own process and restarts cleanly)
+            if (snap == null) pingFailures++ else pingFailures = 0
+            if (pingFailures >= 2) ExEngineService.start(ctx)
             delay(if (registered) 5_000 else 1_500)
         }
     }
@@ -891,25 +868,13 @@ private fun requestWithRetry(
 }
 
 /**
- * Request a real linking code. Primary path: the live core socket.
- * Fallback: direct JNI into the core. BOTH paths block; callers keep this
- * off the main thread.
+ * Request a real linking code. ONE path only: the live core socket — the
+ * UI process never calls into the native library (the core lives in its
+ * own :engine process, where a native crash cannot kill the app). Callers
+ * keep this off the main thread.
  */
 private suspend fun pairRequest(phone: String): JSONObject = withContext(Dispatchers.IO) {
-    try {
-        CoreBus.request("pair.request", JSONObject().put("phone", phone))
-    } catch (t: Throwable) {
-        runCatching {
-            val res = ExwaCore.request(
-                JSONObject()
-                    .put("id", "ui-pair")
-                    .put("method", "pair.request")
-                    .put("params", JSONObject().put("phone", phone))
-                    .toString()
-            )
-            JSONObject(res)
-        }.getOrElse { throw t }
-    }
+    CoreBus.request("pair.request", JSONObject().put("phone", phone))
 }
 
 // ---------------------------------------------------------------------------

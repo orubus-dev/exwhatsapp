@@ -1,20 +1,40 @@
 package app.orubus.exwa.data
 
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 
 /**
- * App-wide handle on the core socket. The engine service owns the socket
- * instance; the UI and features talk to the core through this bus.
+ * App-wide handle on the core socket. The engine core runs in its OWN
+ * process (`:engine`) — the UI process must never load the native library,
+ * because a native signal death in the core would otherwise take the whole
+ * app down with it ("exwa keeps stopping", forever, with nothing the UI
+ * could do about it). Each process owns its own [ExwaSocket] connection to
+ * the core's local server, which accepts multiple clients.
+ *
+ * How the UI finds the engine: the engine process writes the port it opened
+ * into `files/engine_port` (atomic tmp+rename). [ensureEngineSocket] reads
+ * that file on demand and (re)attaches whenever the port changes.
  */
 object CoreBus {
 
     @Volatile
     private var attached: ExwaSocket? = null
 
+    @Volatile
+    private var appCtx: Context? = null
+
     private val _idleEvents = MutableSharedFlow<JSONObject>(extraBufferCapacity = 8)
     val idleEvents: SharedFlow<JSONObject> = _idleEvents
+
+    /** Called once from Application.onCreate in every process. */
+    fun init(ctx: Context) {
+        appCtx = ctx.applicationContext
+    }
 
     fun attach(socket: ExwaSocket) {
         attached = socket
@@ -33,10 +53,54 @@ object CoreBus {
     val events: SharedFlow<JSONObject>
         get() = attached?.events ?: idleEvents
 
+    /**
+     * Make sure this process holds a socket to the live engine: read the
+     * port file the engine keeps fresh and attach when it is new. Cheap,
+     * idempotent, safe to call every status cycle.
+     */
+    suspend fun ensureEngineSocket() {
+        val ctx = appCtx ?: return
+        val port = withContext(Dispatchers.IO) { readEnginePort(ctx) }
+        if (port <= 0) {
+            // engine down (or starting) — drop a dead socket so `connected`
+            // tells the truth; events fall back to the idle flow
+            if (attached != null && attached?.isConnected != true) detach()
+            return
+        }
+        val cur = attached
+        if (cur != null && cur.port == port) return
+        detach()
+        attach(ExwaSocket(port))
+    }
+
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {
-        val s = attached ?: throw IllegalStateException("ex engine not running")
+        if (attached == null) ensureEngineSocket()
+        val s = attached ?: throw IllegalStateException("core socket not connected")
         return s.request(method, params)
     }
 
     fun apiPort(): Int = attached?.port ?: -1
+
+    // ---- the engine port file (engine process writes, UI process reads) --
+    const val PORT_FILE = "engine_port"
+
+    fun readEnginePort(ctx: Context): Int = runCatching {
+        val f = File(ctx.filesDir, PORT_FILE)
+        val raw = if (f.exists()) f.readText().trim() else ""
+        raw.toIntOrNull() ?: -1
+    }.getOrDefault(-1)
+
+    /** The engine process publishes the port it opened. Atomic. */
+    fun writeEnginePort(ctx: Context, port: Int) {
+        runCatching {
+            val dir = ctx.filesDir
+            val tmp = File(dir, "$PORT_FILE.tmp")
+            tmp.writeText(port.toString())
+            val dst = File(dir, PORT_FILE)
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
 }

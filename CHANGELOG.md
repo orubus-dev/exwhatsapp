@@ -5,6 +5,47 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.1.6.2 — the two-identity survival patch (patch)
+
+**No new features. The app now survives anything the phone can do to it.**
+
+Why every version died the same way even after the 0.1.6.1 fix: the
+WhatsApp core is native code, and a native signal death (a wedged GPU
+stack running the glass shaders, or the core itself hitting a sick
+storage/socket state) never reaches any Java exception handler — the
+process simply dies, the dialog loops forever, and neither crash logs nor
+safe mode can ever see it. This patch removes that class entirely.
+
+- Fixed: the engine now runs in its own process. A crash inside the
+  WhatsApp core — no matter how violent — can only ever take down the
+  invisible engine process; the app you see keeps running, shows an honest
+  "Starting engine" status, and nudges the engine back to life. "exwa
+  keeps stopping" cannot happen from the core anymore, on any version of
+  anything.
+- Fixed: the UI process no longer touches the native library at all. All
+  pairing/status traffic goes through the local socket; the engine
+  publishes its port through a handshake file both processes can see.
+- Fixed: the graphics library (Orubus UI v0.1.3) degrades instead of
+  dying — the first AGSL shader failure flips the engine into the classic
+  drawn-frost tier for every panel, forever, rather than crashing frames.
+- New: recovery mode gained "Continue without glass (Material look)" —
+  one tap restarts exwa with the entire graphics engine switched off, for
+  devices whose GPU stack needs time to heal. Everything else works the
+  same; switch back in You → Appearance.
+- New: the crash net now detects unclean process deaths (the native-signal
+  class that used to be invisible) via a heartbeat file, and counts them
+  into safe mode like ordinary crashes — and reports them in the copyable
+  diagnostic.
+- New: two identities ship with this release. `exwa` keeps the original
+  package `app.orubus.exwa` (in-place update, OTA). `exwa2` installs as
+  `app.orubus.whatsapp` — a completely fresh package identity for devices
+  whose per-package state went sick: no shared storage, no shared
+  permissions, no shared battery rules, nothing. Same code, same fix, new
+  name on the launcher.
+- Hardened: the native core now links with a 16KB max page size, so it
+  loads on 16KB-page kernels as well as classic 4KB ones (a device class
+  where `dlopen` used to fail before the app could even start).
+
 ## 0.1.6.1 — the all-versions startup fix (patch)
 
 **No new features. One class of bug, killed at the root.**

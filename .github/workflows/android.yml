@@ -45,6 +45,12 @@ jobs:
 
       - name: Build Rust core for Android ABIs
         working-directory: core
+        env:
+          # 16KB-page devices (newer kernels) refuse .so files whose ELF
+          # load segments assume 4KB pages — dlopen fails and the engine
+          # can never start. Link with a 16KB max page size so one binary
+          # loads everywhere.
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           cargo ndk \
             -t arm64-v8a \
@@ -64,20 +70,23 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build signed release APK
+      - name: Build signed release APKs (both identities)
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle :app:assembleRelease --no-daemon
+        run: gradle :app:assembleExwaRelease :app:assembleWhatsappRelease --no-daemon
 
       - name: Collect artifacts
         run: |
           VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
           mkdir -p dist
-          cp app/build/outputs/apk/release/*.apk "dist/exwa-${VERSION}.apk"
+          cp app/build/outputs/apk/exwa/release/*.apk "dist/exwa-${VERSION}.apk"
+          cp app/build/outputs/apk/whatsapp/release/*.apk "dist/exwa2-${VERSION}.apk"
           sha256sum "dist/exwa-${VERSION}.apk" | awk '{print $1}' > "dist/exwa-${VERSION}.apk.sha256"
+          sha256sum "dist/exwa2-${VERSION}.apk" | awk '{print $1}' > "dist/exwa2-${VERSION}.apk.sha256"
           echo "APK_NAME=exwa-${VERSION}.apk" >> "$GITHUB_ENV"
+          echo "APK2_NAME=exwa2-${VERSION}.apk" >> "$GITHUB_ENV"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -92,4 +101,6 @@ jobs:
           files: |
             dist/${{ env.APK_NAME }}
             dist/${{ env.APK_NAME }}.sha256
+            dist/${{ env.APK2_NAME }}
+            dist/${{ env.APK2_NAME }}.sha256
           generate_release_notes: true

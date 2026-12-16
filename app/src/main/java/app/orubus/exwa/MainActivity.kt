@@ -86,13 +86,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val prefs = ExwaPrefs(this)
-        NotificationEngine.start(this, prefs)
         setContent {
             if (CrashNet.safeMode) {
                 // two launches in a row died before the main thread even
                 // answered — skip every engine, every theme, every flow and
                 // open the plain recovery screen instead. From here the user
-                // can copy the diagnostics report or reset exwa completely.
+                // can copy the diagnostics report, switch to the no-glass
+                // Material look, or reset exwa completely.
                 app.orubus.exwa.ui.screens.RecoveryScreen()
                 return@setContent
             }
@@ -131,13 +131,16 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
     }
 
     // the glass engine of the whole app — every glassPanel below refracts
-    // the real backdrop through the Orubus UI library
-    OrubusGlassRoot(modifier = Modifier.fillMaxSize()) {
-        when {
-            showBrand -> BrandScreen()
-            !wizardDone -> SetupWizardScreen(prefs = prefs, onDone = { /* recomposed via prefs */ })
-            !linked -> PairScreen(prefs = prefs)
-            else -> MainNav(prefs = prefs, uiMode = uiMode)
+    // the real backdrop through the Orubus UI library. ONLY in glass mode:
+    // Material mode runs with zero graphics-engine code, so a device whose
+    // GPU/shader stack went sick always has a fully working escape hatch.
+    if (uiMode == "glass") {
+        OrubusGlassRoot(modifier = Modifier.fillMaxSize()) {
+            RootContent(linked, wizardDone, showBrand, uiMode, prefs)
+        }
+    } else {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+            RootContent(linked, wizardDone, showBrand, uiMode, prefs)
         }
     }
 
@@ -147,6 +150,16 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
     val celebrated by prefs.celebrated.collectAsStateWithLifecycle(initialValue = true)
     if (linked && !celebrated) {
         LinkCelebration(onDone = { rememberCelebrated(prefs) })
+    }
+}
+
+@Composable
+private fun RootContent(linked: Boolean, wizardDone: Boolean, showBrand: Boolean, uiMode: String, prefs: ExwaPrefs) {
+    when {
+        showBrand -> BrandScreen()
+        !wizardDone -> SetupWizardScreen(prefs = prefs, onDone = { /* recomposed via prefs */ })
+        !linked -> PairScreen(prefs = prefs)
+        else -> MainNav(prefs = prefs, uiMode = uiMode)
     }
 }
 

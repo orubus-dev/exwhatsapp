@@ -16,6 +16,9 @@ class ExwaApp : Application(), ImageLoaderFactory {
         super.onCreate()
         // FIRST — before anything in this process can die unseen
         app.orubus.exwa.engine.CrashNet.install(this)
+        // socket bus: every process registers so the UI can find the engine
+        // through the port file (the engine runs in its own :engine process)
+        app.orubus.exwa.data.CoreBus.init(this)
         OtaManager.init(this)
         createChannels()
         // exwa images / exwa documents / exwa videos — created on first start,

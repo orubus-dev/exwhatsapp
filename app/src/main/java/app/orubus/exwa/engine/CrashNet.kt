@@ -39,6 +39,9 @@ object CrashNet {
     private const val PREFS = "exwa_crashnet"
     private const val KEY_STREAK = "streak"
     private const val SAFE_MODE_STREAK = 2
+    private const val HEARTBEAT = "crashnet_alive"
+    private const val HEARTBEAT_MAX_AGE_MS = 60_000L
+    private const val HEARTBEAT_WRITE_EVERY_MS = 30_000L
 
     @Volatile
     private var appCtx: Context? = null
@@ -62,6 +65,27 @@ object CrashNet {
         appCtx = ctx.applicationContext
         logFile = File(ctx.filesDir, FILE)
         streakPrefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        // ---- unclean-death detection ----------------------------------
+        // A native signal (SIGSEGV/SIGABRT in the GPU stack or the core)
+        // never reaches the Java exception handler — the process just dies
+        // and the dialog loops forever with nothing logged. The heartbeat
+        // file catches it: if the previous process was alive seconds before
+        // this launch and is now gone, it died uncleanly.
+        runCatching {
+            val beat = File(ctx.filesDir, HEARTBEAT)
+            if (beat.exists()) {
+                val age = System.currentTimeMillis() - beat.lastModified()
+                if (age < HEARTBEAT_MAX_AGE_MS) {
+                    log("UNCLEAN DEATH — previous process died ${age / 1000}s after its last " +
+                        "heartbeat (native signal or hard kill)")
+                    bumpStreak()
+                }
+            }
+            // fresh heartbeat for this run
+            beat.setLastModified(System.currentTimeMillis())
+            if (!beat.exists()) beat.writeText("")
+        }
 
         // streak from the previous run(s) — did we already die back-to-back?
         val streak = runCatching { streakPrefs?.getInt(KEY_STREAK, 0) ?: 0 }.getOrDefault(0)
@@ -96,7 +120,16 @@ object CrashNet {
                     }
                     Thread.sleep(20_000)
                 } else {
-                    // main is alive — a healthy launch happened at some point
+                    // main is alive — a healthy launch happened at some point;
+                    // refresh the heartbeat (throttled) and clear the streak
+                    runCatching {
+                        val beat = File(appCtx?.filesDir ?: return@runCatching, HEARTBEAT)
+                        val now = System.currentTimeMillis()
+                        if (!beat.exists() || now - beat.lastModified() > HEARTBEAT_WRITE_EVERY_MS) {
+                            beat.setLastModified(now)
+                            if (!beat.exists()) beat.writeText("")
+                        }
+                    }
                     val current = runCatching { streakPrefs?.getInt(KEY_STREAK, 0) ?: 0 }.getOrDefault(0)
                     if (current > 0) markAlive()
                 }
@@ -108,8 +141,6 @@ object CrashNet {
     fun markAlive() {
         runCatching {
             streakPrefs?.edit()?.putInt(KEY_STREAK, 0)?.apply()
-            appCtx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                ?.edit()?.putInt(KEY_STREAK, 0)?.apply()
         }
     }
 
@@ -173,6 +204,7 @@ object CrashNet {
         kill(File(files, "exwa.db-shm"))
         kill(File(files, "logs"))                      // engine logs
         kill(File(files, FILE))                        // the crash log itself
+        kill(File(files, HEARTBEAT))                   // the heartbeat marker
         runCatching {
             // SharedPreferences xml lives next to filesDir: <data>/shared_prefs/<name>.xml
             kill(File(ctx.filesDir.parentFile, "shared_prefs/${PREFS}.xml"))

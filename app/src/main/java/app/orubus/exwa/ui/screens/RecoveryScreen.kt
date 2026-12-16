@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.orubus.exwa.R
+import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.engine.CrashNet
 import kotlin.concurrent.thread
 
@@ -138,6 +139,57 @@ fun RecoveryScreen() {
             }
 
             Spacer(Modifier.height(26.dp))
+
+            // ---- continue without glass ----------------------------------
+            // The escape hatch for a device whose GPU/shader stack went
+            // sick: restart into the plain Material look — zero graphics-
+            // engine code, zero AGSL, zero backdrop capture. Everything
+            // else works exactly the same.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF5865F2))
+                    .clickable(enabled = !resetting) {
+                        resetting = true
+                        thread {
+                            runCatching {
+                                kotlinx.coroutines.runBlocking {
+                                    ExwaPrefs(ctx).setUiMode("material")
+                                }
+                            }
+                            CrashNet.markAlive()
+                            runCatching {
+                                Toast.makeText(ctx, "Material look set — reopening exwa", Toast.LENGTH_LONG).show()
+                            }
+                            Thread.sleep(900)
+                            runCatching { Process.killProcess(Process.myPid()) }
+                            runCatching { kotlin.system.exitProcess(0) }
+                        }
+                    }
+                    .padding(vertical = 15.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "Continue without glass (Material look)",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = paper
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "exwa restarts in the flat Material style — no glass engine at " +
+                    "all. You can switch back in You → Appearance once the phone " +
+                    "is behaving.",
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = muted,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(18.dp))
 
             // ---- reset ----------------------------------------------------
             Box(

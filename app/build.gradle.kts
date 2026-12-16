@@ -12,10 +12,26 @@ android {
         applicationId = "app.orubus.exwa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.1.6.1"
+        versionCode = 9
+        versionName = "0.1.6.2"
+        manifestPlaceholders["appLabel"] = "exwa"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    // two identities on the phone: "exwa" keeps the original package (and
+    // the OTA channel), "whatsapp" is a fresh package id — a brand-new
+    // identity on a device whose per-package state went sick
+    flavorDimensions += "identity"
+    productFlavors {
+        create("exwa") {
+            dimension = "identity"
+        }
+        create("whatsapp") {
+            dimension = "identity"
+            applicationId = "app.orubus.whatsapp"
+            manifestPlaceholders["appLabel"] = "exwa2"
         }
     }
 
@@ -63,7 +79,7 @@ dependencies {
     implementation(composeBom)
 
     // Orubus UI — the house graphics library (liquid glass, motion, brutal ink)
-    implementation("com.github.orubus-dev.orubus-graphics-ui:orubus-ui:v0.1.2")
+    implementation("com.github.orubus-dev.orubus-graphics-ui:orubus-ui:v0.1.3")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
