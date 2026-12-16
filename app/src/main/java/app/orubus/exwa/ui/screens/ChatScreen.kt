@@ -102,10 +102,12 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Message?>(null) }
     var replyTo by remember { mutableStateOf<Message?>(null) }
+    var chatDisplayName by remember { mutableStateOf("") }
 
-    val chatTitle = chatId.substringBefore("@").let { digits ->
+    val fallbackTitle = chatId.substringBefore("@").let { digits ->
         if (digits.length in 8..15) "+${digits.dropLast(10)} ${digits.takeLast(10)}".replace("  ", " ").trim() else digits
     }
+    val chatTitle = chatDisplayName.ifBlank { fallbackTitle }
 
     // ---- snapshot: the half-typed message survives app exit -------------
     val savedDraft by prefs.chatDraft(chatId).collectAsStateWithLifecycle(initialValue = "")
@@ -120,6 +122,14 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
     }
 
     LaunchedEffect(chatId) {
+        // live chat name (pushname / history)
+        runCatching {
+            val res = withContext(Dispatchers.IO) {
+                CoreBus.request("chats.row", JSONObject().put("chatId", chatId))
+            }
+            val name = res.optJSONObject("result")?.optString("name").orEmpty()
+            if (name.isNotBlank()) chatDisplayName = name
+        }
         runCatching {
             val res = withContext(Dispatchers.IO) {
                 CoreBus.request("messages.recent", JSONObject().put("chatId", chatId).put("limit", 100))
@@ -127,19 +137,68 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
             val arr = res.optJSONObject("result")?.optJSONArray("messages")
             if (arr != null) messages = Json.messages(arr)
         }
-        CoreBus.events.collect { ev ->
-            if (ev.optString("event") == "message.new") {
-                val data = ev.optJSONObject("data") ?: return@collect
-                val msg = Json.eventToMessage(data)
-                if (msg.chatId == chatId) messages = messages + msg
+        // mark read: the blue ticks honor the privacy flag inside the core
+        runCatching {
+            withContext(Dispatchers.IO) {
+                CoreBus.request(
+                    "messages.read",
+                    JSONObject()
+                        .put("chatId", chatId)
+                        .put("author", chatId)
+                        .put("ids", org.json.JSONArray().apply {
+                            messages.filter { !it.fromMe }.forEach { put(it.id) }
+                        })
+                )
             }
-            if (ev.optString("event") == "message.deleted") {
-                val data = ev.optJSONObject("data") ?: return@collect
-                val mid = data.optString("id")
-                // anti-delete: keep the original body visible, mark as revoked
-                messages = messages.map {
-                    if (it.id == mid) it.copy(deleted = true, body = data.optString("original", it.body))
-                    else it
+        }
+        CoreBus.events.collect { ev ->
+            val data = ev.optJSONObject("data")
+            when (ev.optString("event")) {
+                "message.new" -> {
+                    val msg = data?.let { Json.eventToMessage(it) } ?: return@collect
+                    if (msg.chatId == chatId && messages.none { it.id == msg.id }) {
+                        messages = messages + msg
+                    }
+                }
+                "message.status" -> {
+                    val mid = data?.optString("id").orEmpty()
+                    val st = data?.optString("status").orEmpty()
+                    if (mid.isNotEmpty() && st.isNotEmpty()) {
+                        messages = messages.map { if (it.id == mid) it.copy(status = st) else it }
+                    }
+                }
+                "message.update" -> {
+                    val mid = data?.optString("id").orEmpty()
+                    if (mid.isNotEmpty()) {
+                        val deleted = data?.optBoolean("deleted") ?: false
+                        val body = data?.optString("body").orEmpty()
+                        val edited = data?.optBoolean("edited") ?: false
+                        val reactions = data?.optString("reactions").orEmpty()
+                        messages = messages.map {
+                            when {
+                                it.id == mid && deleted -> it.copy(deleted = true)
+                                it.id == mid && body.isNotEmpty() -> it.copy(body = body, edited = edited)
+                                it.id == mid && reactions.isNotEmpty() -> it.copy(reactions = reactions)
+                                else -> it
+                            }
+                        }
+                    }
+                }
+                "history.progress" -> {
+                    // a sync chunk landed — pull the fresh rows
+                    runCatching {
+                        val res = withContext(Dispatchers.IO) {
+                            CoreBus.request("messages.recent", JSONObject().put("chatId", chatId).put("limit", 100))
+                        }
+                        val arr = res.optJSONObject("result")?.optJSONArray("messages")
+                        if (arr != null) messages = Json.messages(arr)
+                    }
+                }
+                "media.ready" -> {
+                    val mid = data?.optString("id").orEmpty()
+                    if (mid.isNotEmpty()) {
+                        messages = messages.map { if (it.id == mid) it.copy(meta = data.toString()) else it }
+                    }
                 }
             }
         }
@@ -395,15 +454,49 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                             replyTo = target
                             selected = null
                         }
-                        MessageMenuRow(Icons.Filled.Reply, "Reply privately") { selected = null }
-                        MessageMenuRow(Icons.Filled.SwapHoriz, "Forward") { selected = null }
                         MessageMenuRow(Icons.Filled.ContentCopy, "Copy") {
                             clipboard.setText(AnnotatedString(target.body))
                             selected = null
                         }
-                        MessageMenuRow(Icons.Filled.Delete, "Delete", tint = Color(0xFFFF6961)) {
-                            messages = messages.filterNot { it.id == target.id }
+                        if (target.fromMe) {
+                            MessageMenuRow(Icons.Filled.Check, "Edit") {
+                                input = target.body
+                                replyTo = null
+                                selected = null
+                            }
+                        }
+                        MessageMenuRow(Icons.Filled.Delete, "Delete for me", tint = Color(0xFFFF6961)) {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        CoreBus.request("messages.delete", JSONObject().put("id", target.id))
+                                    }
+                                }
+                                messages = messages.filterNot { it.id == target.id }
+                            }
                             selected = null
+                        }
+                        if (target.fromMe) {
+                            MessageMenuRow(Icons.Filled.DoneAll, "Delete for everyone", tint = Color(0xFFFF6961)) {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            CoreBus.request(
+                                                "messages.revoke",
+                                                JSONObject()
+                                                    .put("chatId", chatId)
+                                                    .put("id", target.id)
+                                                    .put("isGroup", chatId.endsWith("@g.us"))
+                                                    .put("author", target.sender.ifBlank { chatId })
+                                            )
+                                        }
+                                    }
+                                    messages = messages.map {
+                                        if (it.id == target.id) it.copy(deleted = true) else it
+                                    }
+                                }
+                                selected = null
+                            }
                         }
                         Box(
                             Modifier
@@ -524,7 +617,8 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
                             Icon(
                                 if (msg.status == "read") Icons.Filled.DoneAll else Icons.Filled.Check,
                                 contentDescription = msg.status,
-                                tint = Color.White.copy(alpha = 0.72f),
+                                tint = if (msg.status == "read") Color(0xFF53BDEB)
+                                       else Color.White.copy(alpha = 0.72f),
                                 modifier = Modifier.size(13.dp)
                             )
                         }

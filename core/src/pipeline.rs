@@ -1,0 +1,411 @@
+//! The live message pipeline: stanza decode → signal decrypt → protobuf
+//! unwrap → store → UI events → receipts. Also the history-sync blob
+//! downloader, media fetch and the outbound path (X3DH initiator).
+
+use crate::proto::{self, Node, NodeContent};
+use prost::Message as _;
+use crate::signal;
+use serde_json::json;
+
+pub const MEDIA_HOST: &str = "https://mmg.whatsapp.net";
+
+// ---------------- stanza decode ----------------
+
+#[derive(Debug, Clone)]
+pub struct MsgRef {
+    pub chat_id: String,
+    pub author: String,
+    pub from_me: bool,
+    pub is_group: bool,
+    pub is_status: bool,
+}
+
+fn jid_user(jid: &str) -> &str {
+    jid.split('@').next().unwrap_or(jid)
+}
+
+fn same_user(a: &str, b: &str) -> bool {
+    jid_user(a) == jid_user(b)
+}
+
+/// Port of baileys decodeMessageNode — chat/author/from-me resolution
+/// across pn, lid, group, broadcast and status addressing.
+pub fn decode_message_node(node: &Node, me_jid: &str) -> Option<MsgRef> {
+    let msg_id = node.attr("id").unwrap_or("");
+    if msg_id.is_empty() {
+        return None;
+    }
+    let from = node.attr("from").unwrap_or("");
+    if from.is_empty() {
+        return None;
+    }
+    let participant = node.attr("participant").unwrap_or("");
+    let recipient = node.attr("recipient").unwrap_or("");
+    let is_group = from.ends_with("@g.us");
+    let is_broadcast = from.ends_with("@broadcast") && from != "status@broadcast";
+    let is_status = from == "status@broadcast";
+
+    if is_group || is_broadcast {
+        let author = participant.to_string();
+        if author.is_empty() {
+            return None;
+        }
+        let from_me = !me_jid.is_empty() && same_user(&author, me_jid);
+        return Some(MsgRef {
+            chat_id: from.to_string(),
+            author,
+            from_me,
+            is_group: true,
+            is_status: false,
+        });
+    }
+
+    if is_status {
+        let author = participant.to_string();
+        let from_me = !me_jid.is_empty() && !author.is_empty() && same_user(&author, me_jid);
+        if author.is_empty() || from_me {
+            return None; // own status echo — nothing to show
+        }
+        return Some(MsgRef {
+            chat_id: "status@broadcast".to_string(),
+            author,
+            from_me: false,
+            is_group: false,
+            is_status: true,
+        });
+    }
+
+    // 1:1 (pn or lid addressing)
+    let from_me = !me_jid.is_empty() && same_user(from, me_jid);
+    if from_me && !recipient.is_empty() {
+        return Some(MsgRef {
+            chat_id: recipient.to_string(),
+            author: from.to_string(),
+            from_me: true,
+            is_group: false,
+            is_status: false,
+        });
+    }
+    Some(MsgRef {
+        chat_id: from.to_string(),
+        author: from.to_string(),
+        from_me,
+        is_group: false,
+        is_status: false,
+    })
+}
+
+pub fn device_of(jid: &str) -> u32 {
+    jid_user(jid)
+        .split_once(':')
+        .and_then(|(_, d)| d.parse().ok())
+        .unwrap_or(0)
+}
+
+pub fn strip_device(jid: &str) -> String {
+    let (user, domain) = jid.split_once('@').unwrap_or((jid, "s.whatsapp.net"));
+    match user.split_once(':') {
+        Some((u, _)) => format!("{u}@{domain}"),
+        None => jid.to_string(),
+    }
+}
+
+// ---------------- payload framing ----------------
+
+/// Inbound "msg" payload: version||proto||8-byte mac — the raw wire bytes
+/// go straight into the signal decrypt (MAC verified inside).
+
+/// Inbound "pkmsg" payload: version||proto (the embedded WhisperMessage
+/// carries its own MAC).
+pub fn payload_prekey_message(payload: &[u8]) -> Option<proto::SigPreKeyMessage> {
+    if payload.len() < 2 {
+        return None;
+    }
+    proto::SigPreKeyMessage::decode(&payload[1..]).ok()
+}
+
+// ---------------- message extraction ----------------
+
+pub struct Extracted {
+    pub body: String,
+    pub kind: String,
+    pub meta: serde_json::Value,
+    pub proto_revoke: Option<proto::ProtocolMessage>,
+    pub proto_edit: Option<proto::ProtocolMessage>,
+    pub proto_history: Option<proto::HistorySyncNotification>,
+    pub skd: Option<proto::SigSenderKeyDistribution>,
+}
+
+/// Flatten FutureProof wrappers (viewOnce/ephemeral/edited).
+fn unwrap_message(m: &proto::Message, depth: usize) -> proto::Message {
+    if depth > 4 {
+        return m.clone();
+    }
+    for key in [
+        m.view_once_message.as_ref(),
+        m.view_once_message_v2.as_ref(),
+        m.ephemeral_message.as_ref(),
+        m.edited_message.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(inner) = &key.message {
+            return unwrap_message(inner, depth + 1);
+        }
+    }
+    m.clone()
+}
+
+pub fn extract_message(m: &proto::Message) -> Extracted {
+    let m = unwrap_message(m, 0);
+    let mut e = Extracted {
+        body: String::new(),
+        kind: "text".into(),
+        meta: serde_json::json!({}),
+        proto_revoke: None,
+        proto_edit: None,
+        proto_history: None,
+        skd: None,
+    };
+
+    if let Some(skd) = &m.sender_key_distribution_message {
+        e.skd = Some(skd.clone());
+    }
+
+    if let Some(pm) = &m.protocol_message {
+        let ptype = pm.ptype.unwrap_or(0);
+        if ptype == 0 {
+            e.proto_revoke = Some(pm.clone()); // REVOKE
+        }
+        if ptype == 14 {
+            e.proto_edit = Some(pm.clone()); // MESSAGE_EDIT
+        }
+        if ptype == 5 {
+            if let Some(h) = &pm.history_sync_notification {
+                e.proto_history = Some(h.clone());
+            }
+        }
+    }
+
+    if let Some(t) = &m.conversation {
+        e.body = t.clone();
+        return e;
+    }
+    if let Some(t) = &m.extended_text_message {
+        e.body = t.text.clone().unwrap_or_default();
+        if let Some(ctx) = &t.context_info {
+            if let Some(id) = &ctx.stanza_id {
+                if !id.is_empty() {
+                    e.meta["quoted"] = json!({
+                        "stanzaId": id,
+                        "participant": ctx.participant.clone().unwrap_or_default(),
+                    });
+                }
+            }
+        }
+        return e;
+    }
+    if let Some(im) = &m.image_message {
+        e.kind = "image".into();
+        e.body = im.caption.clone().unwrap_or_default();
+        e.meta["mimetype"] = json!(im.mimetype.clone().unwrap_or_default());
+        e.meta["mediaKey"] = json!(b64(&im.media_key.clone().unwrap_or_default()));
+        e.meta["directPath"] = json!(im.direct_path.clone().unwrap_or_default());
+        return e;
+    }
+    if let Some(v) = &m.video_message {
+        e.kind = "video".into();
+        e.body = v.caption.clone().unwrap_or_default();
+        e.meta["mimetype"] = json!(v.mimetype.clone().unwrap_or_default());
+        e.meta["mediaKey"] = json!(b64(&v.media_key.clone().unwrap_or_default()));
+        e.meta["directPath"] = json!(v.direct_path.clone().unwrap_or_default());
+        return e;
+    }
+    if let Some(a) = &m.audio_message {
+        e.kind = if a.ptt.unwrap_or(false) { "ptt" } else { "audio" }.into();
+        e.meta["mimetype"] = json!(a.mimetype.clone().unwrap_or_default());
+        e.meta["seconds"] = json!(a.seconds.unwrap_or(0));
+        e.meta["mediaKey"] = json!(b64(&a.media_key.clone().unwrap_or_default()));
+        e.meta["directPath"] = json!(a.direct_path.clone().unwrap_or_default());
+        return e;
+    }
+    if let Some(d) = &m.document_message {
+        e.kind = "document".into();
+        e.body = d.title.clone().unwrap_or_default();
+        e.meta["mimetype"] = json!(d.mimetype.clone().unwrap_or_default());
+        e.meta["fileName"] = json!(d.file_name.clone().unwrap_or_default());
+        e.meta["fileLength"] = json!(d.file_length.unwrap_or(0));
+        e.meta["mediaKey"] = json!(b64(&d.media_key.clone().unwrap_or_default()));
+        e.meta["directPath"] = json!(d.direct_path.clone().unwrap_or_default());
+        return e;
+    }
+    if let Some(s) = &m.sticker_message {
+        e.kind = "sticker".into();
+        e.meta["mimetype"] = json!(s.mimetype.clone().unwrap_or_default());
+        e.meta["mediaKey"] = json!(b64(&s.media_key.clone().unwrap_or_default()));
+        e.meta["directPath"] = json!(s.direct_path.clone().unwrap_or_default());
+        return e;
+    }
+    if m.call_message.is_some() {
+        e.kind = "call".into();
+        e.body = "Call".into();
+        return e;
+    }
+    if let Some(r) = &m.reaction_message {
+        e.kind = "reaction".into();
+        e.body = r.text.clone().unwrap_or_default();
+        if let Some(k) = &r.key {
+            e.meta["targetId"] = json!(k.id.clone().unwrap_or_default());
+            e.meta["targetChat"] = json!(k.remote_jid.clone().unwrap_or_default());
+        }
+        return e;
+    }
+    if let Some(c) = &m.contact_message {
+        e.kind = "contact".into();
+        e.body = c.display_name.clone().unwrap_or_default();
+        e.meta["vcard"] = json!(c.vcard.clone().unwrap_or_default());
+        return e;
+    }
+    if let Some(l) = &m.location_message {
+        e.kind = "location".into();
+        e.body = l.name.clone().unwrap_or_default();
+        e.meta["lat"] = json!(l.lat.unwrap_or(0.0));
+        e.meta["lon"] = json!(l.lon.unwrap_or(0.0));
+        return e;
+    }
+    e
+}
+
+pub fn b64(data: &[u8]) -> String {
+    crate::creds::b64_encode(data)
+}
+
+// ---------------- media / history download ----------------
+
+/// WA media CDN fetch + decrypt (history blobs and message media share the
+/// scheme; the HKDF info differs per media class).
+pub async fn download_media(
+    direct_path: &str,
+    media_key: &[u8],
+    info: &str,
+) -> Result<Vec<u8>, String> {
+    if direct_path.is_empty() || media_key.is_empty() {
+        return Err("no media pointer".into());
+    }
+    let url = format!("{MEDIA_HOST}{direct_path}");
+    let keys = media_key.to_vec();
+    let info_c = info.to_string();
+    let res = tokio::task::spawn_blocking(move || fetch_and_decrypt_media(&url, &keys, &info_c))
+        .await
+        .map_err(|e| format!("join: {e}"))?;
+    res
+}
+
+fn fetch_and_decrypt_media(url: &str, media_key: &[u8], info: &str) -> Result<Vec<u8>, String> {
+    let resp = ureq::get(url)
+        .set("Origin", "https://web.whatsapp.com")
+        .set(
+            "User-Agent",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        )
+        .timeout(std::time::Duration::from_secs(45))
+        .call()
+        .map_err(|e| format!("media fetch: {e}"))?;
+    let mut data = Vec::with_capacity(16 * 1024);
+    resp.into_reader()
+        .read_to_end(&mut data)
+        .map_err(|e| format!("media read: {e}"))?;
+    if data.len() < 27 {
+        return Err("media too short".into());
+    }
+    let (iv, ck, mk) = media_keys(media_key, info);
+    let (head, mac) = data.split_at(data.len() - 10);
+    let expect = crate::crypto::hmac_sha256(&mk, head);
+    if expect[..10] != *mac {
+        return Err("media mac mismatch".into());
+    }
+    let ct = &head[16..];
+    let pt = crate::crypto::aes_cbc_decrypt(&ck, &iv, ct).map_err(|e| format!("aes: {e}"))?;
+    Ok(pt)
+}
+
+/// HKDF "WhatsApp <class> Keys" -> (iv 16, cipher 32, mac 32)
+fn media_keys(media_key: &[u8], info: &str) -> ([u8; 16], [u8; 32], [u8; 32]) {
+    let info_full = format!("WhatsApp {info} Keys");
+    let out = crate::crypto::hkdf_sha256(media_key, &[0u8; 32], info_full.as_bytes(), 80);
+    let mut iv = [0u8; 16];
+    let mut ck = [0u8; 32];
+    let mut mk = [0u8; 32];
+    iv.copy_from_slice(&out[0..16]);
+    ck.copy_from_slice(&out[16..48]);
+    mk.copy_from_slice(&out[48..80]);
+    (iv, ck, mk)
+}
+
+/// Download + inflate + decode a history sync chunk.
+pub async fn download_history_chunk(
+    notification: &proto::HistorySyncNotification,
+) -> Result<proto::HistorySync, String> {
+    let blob = download_media(
+        notification.direct_path.as_deref().unwrap_or(""),
+        &notification.media_key.clone().unwrap_or_default(),
+        "md-msg-hist",
+    )
+    .await?;
+    let mut decoder = flate2::read::ZlibDecoder::new(blob.as_slice());
+    let mut inflated = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut inflated)
+        .map_err(|e| format!("inflate: {e}"))?;
+    proto::HistorySync::decode(inflated.as_slice()).map_err(|e| format!("decode: {e}"))
+}
+
+// ---------------- outbound helpers ----------------
+
+pub fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+pub fn generate_message_id() -> String {
+    let raw = crate::crypto::random_bytes(9);
+    format!("3EB0{}", hex::encode_upper(&raw))
+}
+
+/// Build the outbound WebMessageInfo for a plain text message.
+pub fn build_text_wmi(chat_id: &str, text: &str, ts_millis: i64) -> proto::WebMessageInfo {
+    proto::WebMessageInfo {
+        key: Some(proto::MessageKey {
+            remote_jid: Some(chat_id.to_string()),
+            from_me: Some(true),
+            id: Some(generate_message_id()),
+            participant: None,
+        }),
+        message: Some(proto::Message {
+            conversation: Some(text.to_string()),
+            ..Default::default()
+        }),
+        message_timestamp: Some((ts_millis.max(0) as u64) / 1000),
+        ..Default::default()
+    }
+}
+
+/// Bare receipt node (delivery receipts have no type attr; reads do).
+pub fn build_receipt(chat: &str, msg_id: &str, author: &str, rtype: &str) -> Node {
+    let mut attrs: Vec<(&str, &str)> = vec![("id", msg_id), ("to", chat)];
+    if !rtype.is_empty() {
+        attrs.push(("type", rtype));
+    }
+    let mut receipt = Node::new("receipt", attrs);
+    if chat.ends_with("@g.us") || chat == "status@broadcast" {
+        let user = Node::new("user", vec![("jid", author)]);
+        receipt.content = NodeContent::Children(vec![Node {
+            tag: "list".into(),
+            attrs: vec![],
+            content: NodeContent::Children(vec![user]),
+        }]);
+    }
+    receipt
+}

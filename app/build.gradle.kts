@@ -12,8 +12,8 @@ android {
         applicationId = "app.orubus.exwa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.1.6.2"
+        versionCode = 10
+        versionName = "0.2.0"
         manifestPlaceholders["appLabel"] = "exwa"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -75,6 +75,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
 

@@ -35,6 +35,7 @@ bytes = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 hex = "0.4"
 log = "0.4"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 thiserror = "1"
 jni = "0.21"
 

@@ -73,19 +73,66 @@ import app.orubus.ui.glass.OrubusGlassRoot
 import app.orubus.exwa.ui.theme.Accent
 import app.orubus.exwa.ui.theme.ExwaTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
+
+    private var unlockedAt: Long = 0
+
+    private val lockLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            unlockedAt = System.currentTimeMillis()
+        } else {
+            // failed the credential check — close exwa instead of showing it
+            finishAffinity()
+        }
+    }
+
+    private fun deviceCredentialsIntent(): android.content.Intent? {
+        val km = getSystemService(android.app.KeyguardManager::class.java) ?: return null
+        if (!km.isDeviceSecure) return null
+        return km.createConfirmDeviceCredentialIntent("Unlock exwa", "Your screen lock protects this app")
+    }
+
+    /** App lock + vault unlock — launches the system credential screen. */
+    fun requestUnlock() {
+        val intent = deviceCredentialsIntent() ?: return
+        lockLauncher.launch(intent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // the system navigation strip must never render as a black bar
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        // the system navigation strip must never render as a black bar
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
 
         val prefs = ExwaPrefs(this)
+        lifecycleScope.launch {
+            // screenshot protection: sensitive screens refuse capture
+            val protect = runCatching { prefs.screenshotProtection.first() }.getOrDefault(false)
+            if (protect) {
+                window.setFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                    android.view.WindowManager.LayoutParams.FLAG_SECURE
+                )
+            }
+            // app lock: every (re)entry requires the device credential
+            val lock = runCatching { prefs.appLock.first() }.getOrDefault(false)
+            if (lock) requestUnlock()
+        }
         setContent {
             if (CrashNet.safeMode) {
                 // two launches in a row died before the main thread even
@@ -273,13 +320,31 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
         when (idx) {
             0 -> ChatsScreen(openChat = { openChatId = it })
             1 -> UpdatesScreen(prefs)
-            2 -> CommunitiesScreen()
+            2 -> CommunitiesScreen(openChat = { openChatId = it })
             3 -> CallsScreen()
             else -> YouScreen(prefs = prefs)
         }
     }
 
     val inChat = openChatId != null
+
+    // Hidden Chat Vault: opening a vaulted chat requires the device
+    // credential; without unlocking, the chat never opens
+    val vaultActivity = androidx.compose.ui.platform.LocalContext.current as? MainActivity
+    LaunchedEffect(openChatId) {
+        val id = openChatId ?: return@LaunchedEffect
+        val vaultOn = runCatching { prefs.vaultEnabled.first() }.getOrDefault(false)
+        if (!vaultOn) return@LaunchedEffect
+        val secret = runCatching { prefs.vaultSecret.first() }.getOrDefault("")
+        if (secret.isBlank()) return@LaunchedEffect
+        val arr = runCatching { JSONArray(runCatching { prefs.vaultChats.first() }.getOrDefault("[]")) }
+            .getOrNull() ?: return@LaunchedEffect
+        val hidden = (0 until arr.length()).map { arr.optString(it) }
+        if (id in hidden) {
+            vaultActivity?.requestUnlock()
+            openChatId = null
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
@@ -297,6 +362,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
                 selected = current,
                 accent = MaterialTheme.colorScheme.primary,
                 glass = glass,
+                darkTheme = darkMode == "dark",
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -318,6 +384,7 @@ private fun FloatingTabBar(
     selected: Int,
     accent: Color,
     glass: Boolean,
+    darkTheme: Boolean = true,
     modifier: Modifier = Modifier,
     onSelect: (Int) -> Unit
 ) {
@@ -352,10 +419,16 @@ private fun FloatingTabBar(
     ) {
         val shape = RoundedCornerShape(26.dp)
         val base = if (glass) {
-            Modifier
-                .glassPanel(shape, dark = true, intensity = 1.1f)
+            // liquid material: one element, real blur + refraction from the
+            // glass engine, tinted to follow the theme — never a black slab
+            // on paper or a white slab on ink
+            Modifier.glassPanel(shape, dark = darkTheme, intensity = 1.15f)
         } else {
-            Modifier.background(MaterialTheme.colorScheme.surfaceVariant, shape)
+            Modifier.background(
+                if (darkTheme) MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.surface,
+                shape
+            )
         }
         Row(
             base

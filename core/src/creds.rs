@@ -140,6 +140,12 @@ impl Creds {
     }
 }
 
+/// Recover the identity seed (hex) from the stored creds JSON.
+pub fn identity_seed_pref(store_json: &str) -> Option<String> {
+    let creds: Creds = serde_json::from_str(store_json).ok()?;
+    Some(creds.signed_identity)
+}
+
 fn pair_from_hex(h: &str) -> X25519Pair {
     let bytes = hex::decode(h).expect("key hex");
     let mut private = [0u8; 32];
@@ -149,6 +155,10 @@ fn pair_from_hex(h: &str) -> X25519Pair {
         private,
         public: x25519_dalek::PublicKey::from(&sk).to_bytes(),
     }
+}
+
+pub fn b64_encode(data: &[u8]) -> String {
+    b64(data)
 }
 
 fn b64(data: &[u8]) -> String {

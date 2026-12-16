@@ -95,6 +95,33 @@ fun YouScreen(prefs: ExwaPrefs) {
     var engineInfo by remember { mutableStateOf("starting…") }
     var otaStatus by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf<String?>(null) }
+    var featureOpen by remember { mutableStateOf<String?>(null) }
+    val featureStore = remember { app.orubus.exwa.features.FeatureStore(ctx) }
+
+    if (featureOpen != null) {
+        when (featureOpen) {
+            "privacy" -> app.orubus.exwa.features.PrivacyHubScreen(
+                prefs, featureStore,
+                onOpen = { featureOpen = it },
+                onBack = { featureOpen = null }
+            )
+            "profiles" -> app.orubus.exwa.features.ProfilesScreen(prefs, featureStore) { featureOpen = null }
+            "contact" -> app.orubus.exwa.features.ContactPrivacyScreen(featureStore) { featureOpen = null }
+            "dashboard" -> app.orubus.exwa.features.DashboardScreen(featureStore) { featureOpen = null }
+            "sessions" -> app.orubus.exwa.features.SessionsScreen { featureOpen = null }
+            "permissions" -> app.orubus.exwa.features.PermissionsScreen { featureOpen = null }
+            "vault" -> app.orubus.exwa.features.VaultScreen(prefs, featureStore) { featureOpen = null }
+            "reminders" -> app.orubus.exwa.features.RemindersScreen(featureStore) { featureOpen = null }
+            "notes" -> app.orubus.exwa.features.NotesScreen(featureStore) { featureOpen = null }
+            "labels" -> app.orubus.exwa.features.LabelsScreen(featureStore) { featureOpen = null }
+            "export" -> app.orubus.exwa.features.ExportScreen { featureOpen = null }
+            "automation" -> app.orubus.exwa.features.AutomationScreen(featureStore, prefs) { featureOpen = null }
+            "gallery" -> app.orubus.exwa.features.MediaGalleryScreen { featureOpen = null }
+            "storage" -> app.orubus.exwa.features.StorageScreen { featureOpen = null }
+            "duplicates" -> app.orubus.exwa.features.DuplicatesScreen { featureOpen = null }
+        }
+        return
+    }
 
     LaunchedEffect(Unit) {
         engineInfo = if (CoreBus.connected) "running · core ${ExwaCore.version}"
@@ -132,6 +159,44 @@ fun YouScreen(prefs: ExwaPrefs) {
                 Spacer(Modifier.width(10.dp))
                 RoundCircle { Icon(Icons.Filled.Edit, "edit", tint = Color.White, modifier = Modifier.size(18.dp)) }
             }
+        }
+
+        // ---- 0.2.0 feature matrix hub ---------------------------------------
+        item {
+            val hub = listOf(
+                Triple("vault", "Hidden Chat Vault", "PIN / pattern / biometric"),
+                Triple("privacy", "Privacy Hub", "lock · previews · DND · profiles"),
+                Triple("automation", "Automation", "workflows · focus · logs"),
+                Triple("reminders", "Reminders", "never miss the follow-up"),
+                Triple("notes", "Notes & Labels", "private notes, contact labels"),
+                Triple("gallery", "Media & Storage", "gallery · analyser · duplicates"),
+                Triple("export", "Search & Export", "find anything, take it with you"),
+            )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .padding(vertical = 6.dp)
+            ) {
+                hub.forEach { (id, title, subtitle) ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { featureOpen = id }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(subtitle, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.6f))
+                        }
+                        Text("›", fontSize = 18.sp, color = Color.White.copy(alpha = 0.5f))
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
         }
 
         // ---- status bubble ---------------------------------------------------

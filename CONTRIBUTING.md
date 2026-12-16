@@ -31,6 +31,15 @@ cargo-ndk for the core).
 - Screenshots/GIFs for UI changes.
 - State the user-visible behavior change in the PR body.
 
+## Release naming (0.2.0+)
+
+- **Major releases** (`x.y.0`, feature drops) carry a **name**: 0.2.0 is
+  "Astral", 0.2.1... no — patches never get names. Pick one word,
+  lowercase in running text (Astral), quoted in the changelog heading.
+- **Patch releases** (`x.y.z` with z > 0) are plain numbers, no name.
+- Every release — named or not — ships release notes that explain the
+  fixes and the new features in plain language.
+
 ## Versioning
 
 exwa versions are `MAJOR.MINOR.FEATURE[.PATCH]` — e.g. `0.1.7` or `0.1.6.1`.

@@ -5,6 +5,96 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.0 — Astral (major)
+
+**The demo is gone. exwa 0.2.0 speaks the WhatsApp wire protocol for real.**
+
+Everything before this release could connect; Astral is the release where
+linking completes and real chats land. A wrong HKDF label in the pairing
+handshake ("adv_secret" vs an empty info string) made the device-identity
+HMAC check fail at the exact moment your phone confirmed the code — that
+was the "Couldn't link device · Something went wrong" bubble on every
+attempt. Fixed, and the entire end-to-end stack behind it now exists.
+
+### Fixed
+- **Linking completes.** The adv-secret derivation now matches the
+  protocol byte-for-byte (`HKDF(sharedEphemeral ‖ sharedIdentity ‖ random,
+  info="adv_secret", 32)`); the signed device identity verifies, the
+  companion_finish verdict flips the account to linked, and the phone
+  shows success instead of the error bubble.
+- The demo layer is deleted. Calls, Communities and Updates read real
+  data from the session (call log, group chats, contact statuses) and
+  show honest empty states when there is nothing yet.
+
+### New — the real client (Rust core)
+- **Signal protocol engine**: X3DH sessions (initiator + receiver), the
+  Double Ratchet with skipped-key catch-up and out-of-order delivery,
+  SenderKey sessions for groups, libsignal-exact wire formats
+  (0x33 version byte, 8-byte HMAC trailer, WhisperText/WhisperRatchet/
+  WhisperMessageKeys/WhisperGroup KDF labels, random padding to 16).
+- **Inbound pipeline**: `enc` nodes (msg / pkmsg / skmsg) decrypt into
+  WhatsApp protobuf messages; texts, replies, media, stickers, contacts,
+  locations, reactions, calls and statuses are stored and surfaced live.
+- **History sync**: on first link the account's chat list and messages
+  arrive as encrypted blobs from the WhatsApp CDN — downloaded,
+  HMAC-checked, AES-CBC-decrypted, inflated and parsed into the local
+  store with progress events. Your chats land without touching your
+  main phone.
+- **Outbound**: sending text, quoted replies (extendedTextMessage +
+  contextInfo), delete-for-everyone (protocol revoke), message edits and
+  reactions — all encrypted per-recipient with sessions built from
+  fetched prekey bundles (signature-verified).
+- **Receipts**: delivery receipts always; read receipts honor the
+  hide-read-receipts privacy switch; statuses are receipt-silent
+  (incognito status viewing) until you choose otherwise.
+- **Media**: images, videos, audio, documents and stickers download from
+  the WhatsApp media CDN with the per-class HKDF key scheme and land in
+  app-private storage, wired to the gallery.
+- Prekeys upload now persists one-time key privates — inbound prekey
+  messages decrypt across restarts (before, a reboot killed every
+  pkmsg).
+- Presence "available" is sent once the session opens.
+
+### New — privacy (the matrix, for real)
+- Hidden Chat Vault with PIN / pattern + device-credential unlock; hidden
+  chats never open (and never notify) until the vault lets them.
+- App lock (device screen-lock on every entry), screenshot protection on
+  sensitive screens (FLAG_SECURE), hidden notification previews.
+- Per-contact privacy overrides (hide read / block calls / ghost seen),
+  blocked-number call filtering, unknown-number call filter.
+- Do Not Disturb with a daily window, scheduled privacy profiles that
+  flip no-blue-ticks + ghost + DND on a schedule, focus sessions.
+- Privacy activity dashboard, session monitor (live connection state),
+  device permissions manager.
+- The feature store is AES-256-GCM encrypted under a hardware keystore
+  key (local encryption at rest).
+
+### New — messaging & media
+- Chat search across synced history, conversation filters (unread /
+  favorites / groups), pin / archive / mute / favorite actions on the
+  core store, message reminders, conversation notes, contact labels,
+  draft sync, JSON conversation export with the system share sheet.
+- Unified media gallery, storage analyser, duplicate detection with
+  one-tap cleanup, media collections.
+- Automation: visual workflow builder (trigger → condition → action:
+  notify / log / autoReply), templates, execution logs, failure
+  tracking, recurring scheduled triggers.
+
+### UI
+- The bottom tab bar is now one liquid-material element — real blur and
+  refraction in glass mode, theme-tinted so it is never a black slab on
+  paper (or a white slab on ink); system navigation strips are
+  transparent end to end.
+- Delivery indicators: single tick (sent), double gray (delivered), blue
+  double (read); edited markers and reactions render inline.
+- OTA channel moved to **exwa.pages.dev** (the site is rebuilt, live and
+  production-grade).
+
+### Naming (new policy)
+Major releases carry a name — 0.2.0 is **Astral**. Patch releases are
+plain numbers and get no name. Release notes from now on explain the
+fixes and the new features, like this one.
+
 ## 0.1.6.2 — the two-identity survival patch (patch)
 
 **No new features. The app now survives anything the phone can do to it.**

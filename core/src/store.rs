@@ -20,6 +20,7 @@ pub struct ChatRow {
     pub muted: bool,
     pub pinned: bool,
     pub archived: bool,
+    pub favorite: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +34,10 @@ pub struct MessageRow {
     pub deleted: bool,
     pub view_once: bool,
     pub status: String,
+    pub meta: String,     // JSON: media info, quoted, call meta, statuses...
+    pub sender: String,   // author jid (group participant / peer)
+    pub edited: bool,
+    pub reactions: String,
 }
 
 impl Store {
@@ -67,6 +72,16 @@ impl Store {
             CREATE TABLE IF NOT EXISTS identity (k INTEGER PRIMARY KEY CHECK (k = 1), data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions (jid TEXT PRIMARY KEY, data BLOB NOT NULL);",
         )?;
+        // 0.2.0 upgrades: chat/message metadata the real client needs
+        let _ = conn.execute_batch(
+            "ALTER TABLE chats ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE chats ADD COLUMN draft TEXT NOT NULL DEFAULT '';
+             ALTER TABLE chats ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE messages ADD COLUMN meta TEXT NOT NULL DEFAULT '';
+             ALTER TABLE messages ADD COLUMN sender TEXT NOT NULL DEFAULT '';
+             ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '';",
+        );
         Ok(Store {
             conn,
             msg_counter: AtomicU64::new(1),
@@ -146,31 +161,178 @@ impl Store {
         Ok(())
     }
 
+    /// Set chat flags without touching content (pin/archive/mute/favorite).
+    pub fn set_chat_flags(
+        &self,
+        jid: &str,
+        muted: Option<bool>,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+        favorite: Option<bool>,
+    ) -> Result<(), rusqlite::Error> {
+        // ensure the row exists first (flags on a fresh chat)
+        self.conn.execute(
+            "INSERT OR IGNORE INTO chats (jid) VALUES (?1)",
+            params![jid],
+        )?;
+        if let Some(v) = muted {
+            self.conn.execute(
+                "UPDATE chats SET muted = ?2 WHERE jid = ?1",
+                params![jid, v as i64],
+            )?;
+        }
+        if let Some(v) = pinned {
+            self.conn.execute(
+                "UPDATE chats SET pinned = ?2 WHERE jid = ?1",
+                params![jid, v as i64],
+            )?;
+        }
+        if let Some(v) = archived {
+            self.conn.execute(
+                "UPDATE chats SET archived = ?2 WHERE jid = ?1",
+                params![jid, v as i64],
+            )?;
+        }
+        if let Some(v) = favorite {
+            self.conn.execute(
+                "UPDATE chats SET favorite = ?2 WHERE jid = ?1",
+                params![jid, v as i64],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_chat(&self, jid: &str) -> Result<(), rusqlite::Error> {
+        self.conn
+            .execute("DELETE FROM messages WHERE chat_id = ?1", params![jid])?;
+        self.conn.execute(
+            "UPDATE chats SET last_message = '', unread = 0 WHERE jid = ?1",
+            params![jid],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_chat_draft(&self, jid: &str, draft: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO chats (jid) VALUES (?1)",
+            params![jid],
+        )?;
+        self.conn.execute(
+            "UPDATE chats SET draft = ?2 WHERE jid = ?1",
+            params![jid, draft],
+        )?;
+        Ok(())
+    }
+
     pub fn list_chats(&self, limit: i64) -> Result<Vec<ChatRow>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT jid, name, last_message, ts, unread, muted, pinned, archived
+            "SELECT jid, name, last_message, ts, unread, muted, pinned, archived, favorite
              FROM chats ORDER BY pinned DESC, ts DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit], |row| {
-            Ok(ChatRow {
-                jid: row.get(0)?,
-                name: row.get(1)?,
-                last_message: row.get(2)?,
-                ts: row.get(3)?,
-                unread: row.get(4)?,
-                muted: row.get::<_, i64>(5)? != 0,
-                pinned: row.get::<_, i64>(6)? != 0,
-                archived: row.get::<_, i64>(7)? != 0,
-            })
-        })?;
+        let rows = stmt.query_map(params![limit], Self::map_chat)?;
         rows.collect()
+    }
+
+    fn map_chat(row: &rusqlite::Row) -> rusqlite::Result<ChatRow> {
+        Ok(ChatRow {
+            jid: row.get(0)?,
+            name: row.get(1)?,
+            last_message: row.get(2)?,
+            ts: row.get(3)?,
+            unread: row.get(4)?,
+            muted: row.get::<_, i64>(5)? != 0,
+            pinned: row.get::<_, i64>(6)? != 0,
+            archived: row.get::<_, i64>(7)? != 0,
+            favorite: row.get::<_, i64>(8).unwrap_or(0) != 0,
+        })
+    }
+
+    /// Single chat row (None when absent).
+    pub fn list_chat_row(&self, jid: &str) -> Option<ChatRow> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT jid, name, last_message, ts, unread, muted, pinned, archived, favorite
+                 FROM chats WHERE jid = ?1",
+            )
+            .ok()?;
+        stmt.query_row(params![jid], Self::map_chat).ok()
+    }
+
+    pub fn bump_unread(&self, jid: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE chats SET unread = unread + 1 WHERE jid = ?1",
+            params![jid],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_chat_read(&self, jid: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE chats SET unread = 0 WHERE jid = ?1",
+            params![jid],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_message_meta(&self, id: &str, meta: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE messages SET meta = ?2 WHERE id = ?1",
+            params![id, meta],
+        )?;
+        Ok(())
+    }
+
+    /// Append a reaction (author:emoji), deduped per author.
+    pub fn add_reaction(&self, id: &str, author: &str, emoji: &str) -> Result<(), rusqlite::Error> {
+        let current: String = self
+            .conn
+            .query_row("SELECT reactions FROM messages WHERE id = ?1", params![id], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap_or_default();
+        let mut list: Vec<(String, String)> = current
+            .split('\n')
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let mut it = s.splitn(2, ':');
+                (
+                    it.next().unwrap_or("").to_string(),
+                    it.next().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        if emoji.is_empty() {
+            list.retain(|(a, _)| a != author);
+        } else {
+            match list.iter_mut().find(|(a, _)| a == author) {
+                Some(entry) => entry.1 = emoji.to_string(),
+                None => list.push((author.to_string(), emoji.to_string())),
+            }
+        }
+        let joined = list
+            .iter()
+            .map(|(a, e)| format!("{a}:{e}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.conn
+            .execute("UPDATE messages SET reactions = ?2 WHERE id = ?1", params![id, joined])?;
+        Ok(())
+    }
+
+    pub fn delete_pref(&self, key: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute("DELETE FROM prefs WHERE k = ?1", params![key])?;
+        Ok(())
     }
 
     pub fn insert_message(&self, m: &MessageRow) -> Result<(), rusqlite::Error> {
         self.conn.execute(
             "INSERT OR REPLACE INTO messages
-             (id, chat_id, from_me, ts, body, kind, deleted, view_once, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (id, chat_id, from_me, ts, body, kind, deleted, view_once, status, meta, sender, edited, reactions)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(id) DO UPDATE SET
+               body = ?5, kind = ?6, deleted = ?7, view_once = ?8, status = ?9,
+               meta = ?10, sender = ?11, edited = ?12, reactions = ?13",
             params![
                 m.id,
                 m.chat_id,
@@ -180,30 +342,111 @@ impl Store {
                 m.kind,
                 m.deleted as i64,
                 m.view_once as i64,
-                m.status
+                m.status,
+                m.meta,
+                m.sender,
+                m.edited as i64,
+                m.reactions,
             ],
         )?;
         Ok(())
     }
 
+    /// Search messages by substring across chats.
+    pub fn search_messages(&self, query: &str, limit: i64) -> Result<Vec<MessageRow>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_id, from_me, ts, body, kind, deleted, view_once, status, meta, sender, edited, reactions
+             FROM messages WHERE body LIKE ?1 ORDER BY ts DESC LIMIT ?2",
+        )?;
+        let like = format!("%{}%", query);
+        let rows = stmt.query_map(params![like, limit], Self::map_message)?;
+        rows.collect()
+    }
+
+    fn map_message(row: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
+        Ok(MessageRow {
+            id: row.get(0)?,
+            chat_id: row.get(1)?,
+            from_me: row.get::<_, i64>(2)? != 0,
+            ts: row.get(3)?,
+            body: row.get(4)?,
+            kind: row.get(5)?,
+            deleted: row.get::<_, i64>(6)? != 0,
+            view_once: row.get::<_, i64>(7)? != 0,
+            status: row.get(8)?,
+            meta: row.get(9)?,
+            sender: row.get(10)?,
+            edited: row.get::<_, i64>(11)? != 0,
+            reactions: row.get(12)?,
+        })
+    }
+
+    fn map_message_9(row: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
+        Ok(MessageRow {
+            id: row.get(0)?,
+            chat_id: row.get(1)?,
+            from_me: row.get::<_, i64>(2)? != 0,
+            ts: row.get(3)?,
+            body: row.get(4)?,
+            kind: row.get(5)?,
+            deleted: row.get::<_, i64>(6)? != 0,
+            view_once: row.get::<_, i64>(7)? != 0,
+            status: row.get(8)?,
+            meta: String::new(),
+            sender: String::new(),
+            edited: false,
+            reactions: String::new(),
+        })
+    }
+
+    /// Message rows of a kind across chats (call log, statuses...).
+    pub fn messages_of_kind(&self, kind: &str, limit: i64) -> Result<Vec<MessageRow>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_id, from_me, ts, body, kind, deleted, view_once, status, meta, sender, edited, reactions
+             FROM messages WHERE kind = ?1 ORDER BY ts DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![kind, limit], Self::map_message)?;
+        rows.collect()
+    }
+
+    pub fn message_by_id(&self, id: &str) -> Result<Option<MessageRow>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_id, from_me, ts, body, kind, deleted, view_once, status, meta, sender, edited, reactions
+             FROM messages WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![id], Self::map_message)?;
+        rows.next().transpose()
+    }
+
+    pub fn set_message_body(&self, id: &str, body: &str, edited: bool) -> Result<bool, rusqlite::Error> {
+        let changed = self.conn.execute(
+            "UPDATE messages SET body = ?2, edited = ?3 WHERE id = ?1",
+            params![id, body, edited as i64],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn set_message_status(&self, id: &str, status: &str) -> Result<bool, rusqlite::Error> {
+        let changed = self.conn.execute(
+            "UPDATE messages SET status = ?2 WHERE id = ?1",
+            params![id, status],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_message(&self, id: &str) -> Result<bool, rusqlite::Error> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM messages WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
     pub fn recent_messages(&self, chat_id: &str, limit: i64) -> Result<Vec<MessageRow>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, chat_id, from_me, ts, body, kind, deleted, view_once, status
+            "SELECT id, chat_id, from_me, ts, body, kind, deleted, view_once, status, meta, sender, edited, reactions
              FROM messages WHERE chat_id = ?1 ORDER BY ts DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![chat_id, limit], |row| {
-            Ok(MessageRow {
-                id: row.get(0)?,
-                chat_id: row.get(1)?,
-                from_me: row.get::<_, i64>(2)? != 0,
-                ts: row.get(3)?,
-                body: row.get(4)?,
-                kind: row.get(5)?,
-                deleted: row.get::<_, i64>(6)? != 0,
-                view_once: row.get::<_, i64>(7)? != 0,
-                status: row.get(8)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![chat_id, limit], Self::map_message)?;
         let mut out: Vec<MessageRow> = rows.collect::<Result<_, _>>()?;
         out.reverse();
         Ok(out)
@@ -252,6 +495,7 @@ impl From<&ChatRow> for serde_json::Value {
             "muted": c.muted,
             "pinned": c.pinned,
             "archived": c.archived,
+            "favorite": c.favorite,
         })
     }
 }
@@ -268,6 +512,10 @@ impl From<&MessageRow> for serde_json::Value {
             "deleted": m.deleted,
             "viewOnce": m.view_once,
             "status": m.status,
+            "meta": m.meta,
+            "sender": m.sender,
+            "edited": m.edited,
+            "reactions": m.reactions,
         })
     }
 }
@@ -279,12 +527,14 @@ impl From<&MessageRow> for proto::WebMessageInfo {
                 remote_jid: Some(m.chat_id.clone()),
                 from_me: Some(m.from_me),
                 id: Some(m.id.clone()),
+                participant: None,
             }),
             message: Some(proto::Message {
-                conversation: Some(proto::Conversation { text: Some(m.body.clone()) }),
+                conversation: Some(m.body.clone()),
                 ..Default::default()
             }),
-            timestamp: Some(m.ts.max(0) as u64),
+            message_timestamp: Some(m.ts.max(0) as u64),
+            ..Default::default()
         }
     }
 }

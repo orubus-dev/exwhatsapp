@@ -133,10 +133,189 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
         }
 
         "messages.send" => {
-            // outbound E2E (Signal) lands with the message-decryption release
-            let _to = params.get("to").and_then(|t| t.as_str()).unwrap_or("");
-            let _text = params.get("text").and_then(|t| t.as_str()).unwrap_or("");
-            Err("Not ready".into())
+            let to = params.get("to").and_then(|t| t.as_str()).unwrap_or("");
+            let text = params.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            if to.is_empty() || text.is_empty() {
+                return Err("Bad request".into());
+            }
+            crate::session::send_text(shared, to, text).await
+        }
+
+        "messages.reply" => {
+            let to = params.get("to").and_then(|t| t.as_str()).unwrap_or("");
+            let text = params.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            let qid = params.get("quoteId").and_then(|t| t.as_str()).unwrap_or("");
+            let qauthor = params.get("quoteAuthor").and_then(|t| t.as_str()).unwrap_or("");
+            let qbody = params.get("quoteBody").and_then(|t| t.as_str()).unwrap_or("");
+            if to.is_empty() || text.is_empty() || qid.is_empty() {
+                return Err("Bad request".into());
+            }
+            crate::session::send_reply(shared, to, text, qid, qauthor, qbody).await
+        }
+
+        "messages.revoke" => {
+            let chat = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            let id = params.get("id").and_then(|t| t.as_str()).unwrap_or("");
+            let author = params.get("author").and_then(|t| t.as_str()).unwrap_or("");
+            let is_group = params.get("isGroup").and_then(|v| v.as_bool()).unwrap_or(false);
+            crate::session::send_revoke(shared, chat, id, is_group, author).await
+        }
+
+        "messages.edit" => {
+            let chat = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            let id = params.get("id").and_then(|t| t.as_str()).unwrap_or("");
+            let text = params.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            crate::session::send_edit(shared, chat, id, text).await
+        }
+
+        "messages.react" => {
+            let chat = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            let id = params.get("id").and_then(|t| t.as_str()).unwrap_or("");
+            let emoji = params.get("emoji").and_then(|t| t.as_str()).unwrap_or("");
+            crate::session::send_reaction(shared, chat, id, emoji).await
+        }
+
+        "messages.read" => {
+            let chat = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            let author = params.get("author").and_then(|t| t.as_str()).unwrap_or("");
+            let ids: Vec<String> = params
+                .get("ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            if chat.is_empty() || ids.is_empty() {
+                return Err("Bad request".into());
+            }
+            {
+                let db = shared.db.lock().unwrap();
+                db.mark_chat_read(chat).map_err(|_| "Store".to_string())?;
+                for id in &ids {
+                    db.set_message_status(id, "read").ok();
+                }
+            }
+            crate::session::send_read_receipts(shared, chat, author, ids.clone()).await?;
+            shared.emit("chats.updated", json!({ "source": "read" }));
+            Ok(json!({ "read": ids.len() }))
+        }
+
+        "messages.search" => {
+            let q = params.get("q").and_then(|t| t.as_str()).unwrap_or("");
+            if q.is_empty() {
+                return Err("Bad request".into());
+            }
+            let db = shared.db.lock().unwrap();
+            let msgs = db.search_messages(q, 80).map_err(|_| "Store".to_string())?;
+            let arr: Vec<Value> = msgs.iter().map(Value::from).collect();
+            Ok(json!({ "messages": arr }))
+        }
+
+        "messages.delete" => {
+            let id = params.get("id").and_then(|t| t.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return Err("Bad request".into());
+            }
+            let db = shared.db.lock().unwrap();
+            let ok = db.delete_message(id).map_err(|_| "Store".to_string())?;
+            Ok(json!({ "deleted": ok }))
+        }
+
+        "messages.export" => {
+            let chat = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            if chat.is_empty() {
+                return Err("Bad request".into());
+            }
+            let db = shared.db.lock().unwrap();
+            let msgs = db.recent_messages(chat, 5000).map_err(|_| "Store".to_string())?;
+            let arr: Vec<Value> = msgs.iter().map(Value::from).collect();
+            Ok(json!({ "chatId": chat, "count": arr.len(), "messages": arr }))
+        }
+
+        "chats.flags" => {
+            let jid = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            if jid.is_empty() {
+                return Err("Bad request".into());
+            }
+            let pinned = params.get("pinned").and_then(|v| v.as_bool());
+            let archived = params.get("archived").and_then(|v| v.as_bool());
+            let muted = params.get("muted").and_then(|v| v.as_bool());
+            let favorite = params.get("favorite").and_then(|v| v.as_bool());
+            let db = shared.db.lock().unwrap();
+            db.set_chat_flags(jid, muted, pinned, archived, favorite)
+                .map_err(|_| "Store".to_string())?;
+            shared.emit("chats.updated", json!({ "source": "flags", "chatId": jid }));
+            Ok(json!({ "ok": true }))
+        }
+
+        "chats.clear" => {
+            let jid = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            let db = shared.db.lock().unwrap();
+            db.clear_chat(jid).map_err(|_| "Store".to_string())?;
+            shared.emit("chats.updated", json!({ "source": "clear", "chatId": jid }));
+            Ok(json!({ "ok": true }))
+        }
+
+        "chats.draft" => {
+            let jid = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            let draft = params.get("draft").and_then(|t| t.as_str()).unwrap_or("");
+            let db = shared.db.lock().unwrap();
+            db.set_chat_draft(jid, draft).map_err(|_| "Store".to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+
+        "chats.row" => {
+            let jid = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            let db = shared.db.lock().unwrap();
+            let row = db.list_chat_row(jid);
+            Ok(match row {
+                Some(c) => Value::from(&c),
+                None => json!({}),
+            })
+        }
+
+        "chats.search" => {
+            let q = params.get("q").and_then(|t| t.as_str()).unwrap_or("").to_lowercase();
+            let db = shared.db.lock().unwrap();
+            let chats = db.list_chats(500).map_err(|_| "Store".to_string())?;
+            let arr: Vec<Value> = chats
+                .iter()
+                .filter(|c| {
+                    q.is_empty()
+                        || c.name.to_lowercase().contains(&q)
+                        || c.last_message.to_lowercase().contains(&q)
+                        || c.jid.to_lowercase().contains(&q)
+                })
+                .map(Value::from)
+                .collect();
+            Ok(json!({ "chats": arr }))
+        }
+
+        "calls.list" => {
+            let db = shared.db.lock().unwrap();
+            let msgs = db.messages_of_kind("call", 200).map_err(|_| "Store".to_string())?;
+            let arr: Vec<Value> = msgs.iter().map(Value::from).collect();
+            Ok(json!({ "calls": arr }))
+        }
+
+        "status.list" => {
+            let db = shared.db.lock().unwrap();
+            let msgs = db.messages_of_kind("status", 200).map_err(|_| "Store".to_string())?;
+            let arr: Vec<Value> = msgs.iter().map(Value::from).collect();
+            Ok(json!({ "statuses": arr }))
+        }
+
+        "session.info" => {
+            let creds = crate::session::pair_status(shared).await;
+            Ok(json!({
+                "connected": shared.connected.load(Ordering::SeqCst),
+                "pair": creds,
+                "version": crate::version(),
+            }))
+        }
+
+        "contacts.name" => {
+            let jid = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
+            let db = shared.db.lock().unwrap();
+            Ok(json!({ "name": db.load_pref(&format!("contact:{jid}")).unwrap_or_default() }))
         }
 
         "privacy.set" => {

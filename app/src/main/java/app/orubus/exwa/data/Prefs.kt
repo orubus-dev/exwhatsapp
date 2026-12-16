@@ -52,6 +52,25 @@ class ExwaPrefs(private val context: Context) {
         val stickerSound = booleanPreferencesKey("sticker_sound")
         val celebrated = booleanPreferencesKey("link_celebrated")
         val chatLocal = stringPreferencesKey("chat_local") // JSON map of per-chat local flags
+
+        // ---- 0.2.0 feature matrix ------------------------------------
+        val appLock = booleanPreferencesKey("app_lock")
+        val hiddenPreviews = booleanPreferencesKey("hidden_previews")
+        val screenshotProtection = booleanPreferencesKey("screenshot_protection")
+        val dndEnabled = booleanPreferencesKey("dnd_enabled")
+        val dndFrom = intPreferencesKey("dnd_from")   // minutes of day
+        val dndTo = intPreferencesKey("dnd_to")       // minutes of day
+        val vaultEnabled = booleanPreferencesKey("vault_enabled")
+        val vaultSecret = stringPreferencesKey("vault_secret") // keystore-encrypted PIN/pattern
+        val vaultMethod = stringPreferencesKey("vault_method") // pin | pattern
+        val vaultChats = stringPreferencesKey("vault_chats")   // JSON array of hidden chat ids
+        val privacyProfiles = stringPreferencesKey("privacy_profiles") // JSON
+        val contactPrivacy = stringPreferencesKey("contact_privacy")   // JSON per-contact overrides
+        val blockedCalls = stringPreferencesKey("blocked_calls")       // JSON blocked numbers
+        val unknownCallFilter = booleanPreferencesKey("unknown_call_filter")
+        val incognitoStatus = booleanPreferencesKey("incognito_status")
+        val focusUntil = longPreferencesKey("focus_until") // epoch millis
+        val quietJson = stringPreferencesKey("quiet_periods") // JSON
     }
 
     private fun draftKey(chatId: String) = stringPreferencesKey("draft_chat_${chatId.hashCode()}")
@@ -173,4 +192,41 @@ class ExwaPrefs(private val context: Context) {
 
     /** Per-chat local flags (muted / pinned / archived / unread-mark / favorite). */
     suspend fun setChatLocalJson(v: String) { edit { it[K.chatLocal] = v } }
+
+    // ---------------- 0.2.0 feature flows ----------------
+    val appLock: Flow<Boolean> = safeData.map { it[K.appLock] ?: false }
+    val hiddenPreviews: Flow<Boolean> = safeData.map { it[K.hiddenPreviews] ?: false }
+    val screenshotProtection: Flow<Boolean> = safeData.map { it[K.screenshotProtection] ?: false }
+    val dndEnabled: Flow<Boolean> = safeData.map { it[K.dndEnabled] ?: false }
+    val dndFrom: Flow<Int> = safeData.map { it[K.dndFrom] ?: 22 * 60 }
+    val dndTo: Flow<Int> = safeData.map { it[K.dndTo] ?: 7 * 60 }
+    val vaultEnabled: Flow<Boolean> = safeData.map { it[K.vaultEnabled] ?: false }
+    val vaultSecret: Flow<String> = safeData.map { it[K.vaultSecret] ?: "" }
+    val vaultMethod: Flow<String> = safeData.map { it[K.vaultMethod] ?: "pin" }
+    val vaultChats: Flow<String> = safeData.map { it[K.vaultChats] ?: "[]" }
+    val privacyProfiles: Flow<String> = safeData.map { it[K.privacyProfiles] ?: "[]" }
+    val contactPrivacy: Flow<String> = safeData.map { it[K.contactPrivacy] ?: "{}" }
+    val blockedCalls: Flow<String> = safeData.map { it[K.blockedCalls] ?: "[]" }
+    val unknownCallFilter: Flow<Boolean> = safeData.map { it[K.unknownCallFilter] ?: false }
+    val incognitoStatus: Flow<Boolean> = safeData.map { it[K.incognitoStatus] ?: false }
+    val focusUntil: Flow<Long> = safeData.map { it[K.focusUntil] ?: 0L }
+    val quietJson: Flow<String> = safeData.map { it[K.quietJson] ?: "[]" }
+
+    suspend fun setAppLock(v: Boolean) { edit { it[K.appLock] = v } }
+    suspend fun setHiddenPreviews(v: Boolean) { edit { it[K.hiddenPreviews] = v } }
+    suspend fun setScreenshotProtection(v: Boolean) { edit { it[K.screenshotProtection] = v } }
+    suspend fun setDnd(enabled: Boolean, from: Int, to: Int) {
+        edit { it[K.dndEnabled] = enabled; it[K.dndFrom] = from; it[K.dndTo] = to }
+    }
+    suspend fun setVault(enabled: Boolean, secret: String, method: String) {
+        edit { it[K.vaultEnabled] = enabled; it[K.vaultSecret] = secret; it[K.vaultMethod] = method }
+    }
+    suspend fun setVaultChats(v: String) { edit { it[K.vaultChats] = v } }
+    suspend fun setPrivacyProfiles(v: String) { edit { it[K.privacyProfiles] = v } }
+    suspend fun setContactPrivacy(v: String) { edit { it[K.contactPrivacy] = v } }
+    suspend fun setBlockedCalls(v: String) { edit { it[K.blockedCalls] = v } }
+    suspend fun setUnknownCallFilter(v: Boolean) { edit { it[K.unknownCallFilter] = v } }
+    suspend fun setIncognitoStatus(v: Boolean) { edit { it[K.incognitoStatus] = v } }
+    suspend fun setFocusUntil(v: Long) { edit { it[K.focusUntil] = v } }
+    suspend fun setQuietJson(v: String) { edit { it[K.quietJson] = v } }
 }

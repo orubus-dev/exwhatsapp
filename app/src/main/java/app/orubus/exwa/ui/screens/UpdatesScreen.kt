@@ -1,7 +1,6 @@
 package app.orubus.exwa.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,14 +31,48 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.orubus.exwa.data.ExwaPrefs
+import app.orubus.exwa.data.CoreBus
+import app.orubus.exwa.data.Json
+import app.orubus.exwa.data.Message
+import app.orubus.exwa.data.TimeFmt
 import app.orubus.exwa.ui.components.Avatar
+import app.orubus.exwa.ui.components.EmptyState
 import app.orubus.exwa.ui.components.ExwaTopBar
 import app.orubus.exwa.ui.glass.GlassFab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 @Composable
-fun UpdatesScreen(prefs: ExwaPrefs? = null) {
+fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
     var composerOpen by remember { mutableStateOf(false) }
+    var statuses by remember { mutableStateOf(listOf<Message>()) }
+
+    // real statuses: everything the account's contacts post, synced by the
+    // session (chat status@broadcast, message kind = status)
+    LaunchedEffect(Unit) {
+        suspend fun reload() {
+            runCatching {
+                val res = withContext(Dispatchers.IO) {
+                    CoreBus.request("status.list", JSONObject())
+                }
+                val arr = res.optJSONObject("result")?.optJSONArray("statuses")
+                if (arr != null) statuses = Json.messages(arr)
+            }
+        }
+        reload()
+        CoreBus.events.collect { ev ->
+            when (ev.optString("event")) {
+                "message.new", "history.progress" -> {
+                    if (ev.optJSONObject("data")?.optString("kind") == "status" ||
+                        ev.optString("event") == "history.progress"
+                    ) reload()
+                }
+            }
+        }
+    }
+
+    val bySender = statuses.groupBy { it.sender.ifBlank { it.chatId } }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -93,35 +128,39 @@ fun UpdatesScreen(prefs: ExwaPrefs? = null) {
                         }
                     }
                 }
-                item {
-                    Text(
-                        "Channels",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                    )
-                }
-                items(3) { i ->
-                    val names = listOf("WBI", "WaBetaInfo", "exwa news")
-                    val notes = listOf(
-                        "iOS 26 beta tweaks the glass nav bar",
-                        "exwa 0.1.0 rolling out with OTA",
-                        "anti-delete + view once verified on-device"
-                    )
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Avatar(names[i], accentIndex = i + 1)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(names[i], fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                                color = MaterialTheme.colorScheme.onBackground)
-                            Text(notes[i], fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                if (bySender.isEmpty()) {
+                    item {
+                        EmptyState("No status updates yet — contacts' statuses appear here as they post.")
+                    }
+                } else {
+                    item {
+                        Text(
+                            "Recent updates",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                        )
+                    }
+                    items(bySender.entries.toList(), key = { it.key }) { (sender, msgs) ->
+                        val latest = msgs.maxByOrNull { it.ts }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Avatar(sender, accentIndex = sender.hashCode())
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(sender, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onBackground)
+                                Text(
+                                    "${msgs.size} update${if (msgs.size > 1) "s" else ""} · ${TimeFmt.short(latest?.ts ?: 0)}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }

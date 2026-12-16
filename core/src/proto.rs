@@ -269,7 +269,60 @@ pub struct DeviceProps {
     pub history_sync_config: Option<HistorySyncConfig>,
 }
 
-// ---------------- app-local message model (persisted, not wire) ----------------
+// ---------------- signal wire protos (libsignal whisper.proto) ----------------
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct SigSignalMessage {
+    #[prost(bytes = "vec", optional, tag = "1")]
+    pub ratchet_key: Option<Vec<u8>>,
+    #[prost(uint32, optional, tag = "2")]
+    pub counter: Option<u32>,
+    #[prost(uint32, optional, tag = "3")]
+    pub previous_counter: Option<u32>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub ciphertext: Option<Vec<u8>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct SigPreKeyMessage {
+    #[prost(uint32, optional, tag = "1")]
+    pub pre_key_id: Option<u32>,
+    #[prost(bytes = "vec", optional, tag = "2")]
+    pub base_key: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub identity_key: Option<Vec<u8>>,
+    /// full serialized WhisperMessage (version||proto||mac)
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub message: Option<Vec<u8>>,
+    #[prost(uint32, optional, tag = "5")]
+    pub registration_id: Option<u32>,
+    #[prost(uint32, optional, tag = "6")]
+    pub signed_pre_key_id: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct SigSenderKeyMessage {
+    #[prost(uint32, optional, tag = "1")]
+    pub id: Option<u32>,
+    #[prost(uint32, optional, tag = "2")]
+    pub iteration: Option<u32>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub ciphertext: Option<Vec<u8>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct SigSenderKeyDistribution {
+    #[prost(uint32, optional, tag = "1")]
+    pub id: Option<u32>,
+    #[prost(uint32, optional, tag = "2")]
+    pub iteration: Option<u32>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub chain_key: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub signing_key: Option<Vec<u8>>,
+}
+
+// ---------------- WA e2e message layer (WAWebProtobufsE2E) ----------------
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct MessageKey {
@@ -279,28 +332,410 @@ pub struct MessageKey {
     pub from_me: Option<bool>,
     #[prost(string, optional, tag = "3")]
     pub id: Option<String>,
+    #[prost(string, optional, tag = "4")]
+    pub participant: Option<String>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct Conversation {
+pub struct UserReceipt {
+    #[prost(string, optional, tag = "1")]
+    pub user_jid: Option<String>,
+    #[prost(uint64, optional, tag = "2")]
+    pub receipt_ts: Option<u64>,
+    #[prost(uint64, optional, tag = "3")]
+    pub delivered_ts: Option<u64>,
+    #[prost(uint64, optional, tag = "4")]
+    pub read_ts: Option<u64>,
+    #[prost(uint64, optional, tag = "5")]
+    pub played_ts: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ContextInfo {
+    #[prost(string, optional, tag = "1")]
+    pub stanza_id: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub participant: Option<String>,
+    #[prost(message, optional, tag = "3")]
+    pub quoted_message: Option<Box<Message>>,
+    #[prost(string, optional, tag = "4")]
+    pub remote_jid: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ImageMessage {
+    #[prost(string, optional, tag = "1")]
+    pub url: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub mimetype: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    pub caption: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub file_sha256: Option<Vec<u8>>,
+    #[prost(uint64, optional, tag = "5")]
+    pub file_length: Option<u64>,
+    #[prost(uint32, optional, tag = "6")]
+    pub height: Option<u32>,
+    #[prost(uint32, optional, tag = "7")]
+    pub width: Option<u32>,
+    #[prost(bytes = "vec", optional, tag = "8")]
+    pub media_key: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "9")]
+    pub file_enc_sha256: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "11")]
+    pub direct_path: Option<String>,
+    #[prost(int64, optional, tag = "12")]
+    pub media_key_ts: Option<i64>,
+    #[prost(bytes = "vec", optional, tag = "16")]
+    pub jpeg_thumbnail: Option<Vec<u8>>,
+    #[prost(message, optional, tag = "17")]
+    pub context_info: Option<Box<ContextInfo>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ExtendedTextMessage {
     #[prost(string, optional, tag = "1")]
     pub text: Option<String>,
+    #[prost(string, optional, tag = "6")]
+    pub title: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "16")]
+    pub jpeg_thumbnail: Option<Vec<u8>>,
+    #[prost(message, optional, tag = "17")]
+    pub context_info: Option<Box<ContextInfo>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct DocumentMessage {
+    #[prost(string, optional, tag = "1")]
+    pub url: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub mimetype: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    pub title: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub file_sha256: Option<Vec<u8>>,
+    #[prost(uint64, optional, tag = "5")]
+    pub file_length: Option<u64>,
+    #[prost(uint32, optional, tag = "6")]
+    pub page_count: Option<u32>,
+    #[prost(bytes = "vec", optional, tag = "7")]
+    pub media_key: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "8")]
+    pub file_name: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "9")]
+    pub file_enc_sha256: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "10")]
+    pub direct_path: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "16")]
+    pub jpeg_thumbnail: Option<Vec<u8>>,
+    #[prost(message, optional, tag = "17")]
+    pub context_info: Option<Box<ContextInfo>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct AudioMessage {
+    #[prost(string, optional, tag = "1")]
+    pub url: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub mimetype: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub file_sha256: Option<Vec<u8>>,
+    #[prost(uint64, optional, tag = "4")]
+    pub file_length: Option<u64>,
+    #[prost(uint32, optional, tag = "5")]
+    pub seconds: Option<u32>,
+    #[prost(bool, optional, tag = "6")]
+    pub ptt: Option<bool>,
+    #[prost(bytes = "vec", optional, tag = "7")]
+    pub media_key: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "8")]
+    pub file_enc_sha256: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "9")]
+    pub direct_path: Option<String>,
+    #[prost(int64, optional, tag = "10")]
+    pub media_key_ts: Option<i64>,
+    #[prost(message, optional, tag = "17")]
+    pub context_info: Option<Box<ContextInfo>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct VideoMessage {
+    #[prost(string, optional, tag = "1")]
+    pub url: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub mimetype: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub file_sha256: Option<Vec<u8>>,
+    #[prost(uint64, optional, tag = "4")]
+    pub file_length: Option<u64>,
+    #[prost(uint32, optional, tag = "5")]
+    pub seconds: Option<u32>,
+    #[prost(bytes = "vec", optional, tag = "6")]
+    pub media_key: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "7")]
+    pub caption: Option<String>,
+    #[prost(uint32, optional, tag = "9")]
+    pub height: Option<u32>,
+    #[prost(uint32, optional, tag = "10")]
+    pub width: Option<u32>,
+    #[prost(bytes = "vec", optional, tag = "11")]
+    pub file_enc_sha256: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "13")]
+    pub direct_path: Option<String>,
+    #[prost(int64, optional, tag = "14")]
+    pub media_key_ts: Option<i64>,
+    #[prost(bytes = "vec", optional, tag = "16")]
+    pub jpeg_thumbnail: Option<Vec<u8>>,
+    #[prost(message, optional, tag = "17")]
+    pub context_info: Option<Box<ContextInfo>>,
+    #[prost(bool, optional, tag = "20")]
+    pub view_once: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct StickerMessage {
+    #[prost(string, optional, tag = "1")]
+    pub url: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "2")]
+    pub file_sha256: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub file_enc_sha256: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub media_key: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "5")]
+    pub mimetype: Option<String>,
+    #[prost(uint32, optional, tag = "6")]
+    pub height: Option<u32>,
+    #[prost(uint32, optional, tag = "7")]
+    pub width: Option<u32>,
+    #[prost(string, optional, tag = "8")]
+    pub direct_path: Option<String>,
+    #[prost(uint64, optional, tag = "9")]
+    pub file_length: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CallMessage {
+    #[prost(bytes = "vec", optional, tag = "1")]
+    pub call_key: Option<Vec<u8>>,
+    #[prost(uint32, optional, tag = "2")]
+    pub call_context: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct HistorySyncNotification {
+    #[prost(bytes = "vec", optional, tag = "1")]
+    pub file_sha256: Option<Vec<u8>>,
+    #[prost(uint64, optional, tag = "2")]
+    pub file_length: Option<u64>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub media_key: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub file_enc_sha256: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "5")]
+    pub direct_path: Option<String>,
+    #[prost(uint32, optional, tag = "6")]
+    pub sync_type: Option<u32>,
+    #[prost(uint32, optional, tag = "7")]
+    pub chunk_order: Option<u32>,
+    #[prost(string, optional, tag = "8")]
+    pub original_message_id: Option<String>,
+    #[prost(uint32, optional, tag = "9")]
+    pub progress: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ProtocolMessage {
+    #[prost(message, optional, tag = "1")]
+    pub key: Option<MessageKey>,
+    #[prost(uint32, optional, tag = "2")]
+    pub ptype: Option<u32>,
+    #[prost(uint32, optional, tag = "4")]
+    pub ephemeral_expiration: Option<u32>,
+    #[prost(message, optional, tag = "6")]
+    pub history_sync_notification: Option<HistorySyncNotification>,
+    #[prost(message, optional, tag = "14")]
+    pub edited_message: Option<Box<Message>>,
+    #[prost(int64, optional, tag = "15")]
+    pub timestamp_ms: Option<i64>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct DeviceSentMessage {
+    #[prost(string, optional, tag = "1")]
+    pub destination_jid: Option<String>,
+    #[prost(message, optional, tag = "2")]
+    pub message: Option<Box<Message>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ReactionMessage {
+    #[prost(message, optional, tag = "1")]
+    pub key: Option<MessageKey>,
+    #[prost(string, optional, tag = "2")]
+    pub text: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub grouping_key: Option<Vec<u8>>,
+    #[prost(int64, optional, tag = "4")]
+    pub timestamp_ms: Option<i64>,
+}
+
+/// FutureProofMessage wrapper (viewOnce/edited/ephemeral ride inside).
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct FutureProofMessage {
+    #[prost(message, optional, tag = "1")]
+    pub message: Option<Box<Message>>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Message {
-    #[prost(message, optional, tag = "1")]
-    pub conversation: Option<Conversation>,
+    #[prost(string, optional, tag = "1")]
+    pub conversation: Option<String>,
+    #[prost(message, optional, tag = "2")]
+    pub sender_key_distribution_message: Option<SigSenderKeyDistribution>,
+    #[prost(message, optional, tag = "3")]
+    pub image_message: Option<ImageMessage>,
+    #[prost(message, optional, tag = "4")]
+    pub contact_message: Option<ContactMessage>,
+    #[prost(message, optional, tag = "5")]
+    pub location_message: Option<LocationMessage>,
+    #[prost(message, optional, tag = "6")]
+    pub extended_text_message: Option<ExtendedTextMessage>,
+    #[prost(message, optional, tag = "7")]
+    pub document_message: Option<DocumentMessage>,
+    #[prost(message, optional, tag = "8")]
+    pub audio_message: Option<AudioMessage>,
+    #[prost(message, optional, tag = "9")]
+    pub video_message: Option<VideoMessage>,
+    #[prost(message, optional, tag = "10")]
+    pub call_message: Option<CallMessage>,
+    #[prost(message, optional, tag = "12")]
+    pub protocol_message: Option<ProtocolMessage>,
+    #[prost(message, optional, tag = "26")]
+    pub sticker_message: Option<StickerMessage>,
+    #[prost(message, optional, tag = "31")]
+    pub device_sent_message: Option<DeviceSentMessage>,
+    #[prost(message, optional, tag = "37")]
+    pub view_once_message: Option<FutureProofMessage>,
+    #[prost(message, optional, tag = "40")]
+    pub ephemeral_message: Option<FutureProofMessage>,
+    #[prost(message, optional, tag = "46")]
+    pub reaction_message: Option<ReactionMessage>,
+    #[prost(message, optional, tag = "55")]
+    pub view_once_message_v2: Option<FutureProofMessage>,
+    #[prost(message, optional, tag = "58")]
+    pub edited_message: Option<FutureProofMessage>,
 }
 
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ContactMessage {
+    #[prost(string, optional, tag = "1")]
+    pub display_name: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub vcard: Option<String>,
+    #[prost(message, optional, tag = "18")]
+    pub context_info: Option<Box<ContextInfo>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct LocationMessage {
+    #[prost(double, optional, tag = "1")]
+    pub lat: Option<f64>,
+    #[prost(double, optional, tag = "2")]
+    pub lon: Option<f64>,
+    #[prost(string, optional, tag = "3")]
+    pub name: Option<String>,
+    #[prost(message, optional, tag = "18")]
+    pub context_info: Option<ContextInfo>,
+}
+
+/// The full inbound message envelope (decrypted `enc` payload).
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct WebMessageInfo {
     #[prost(message, optional, tag = "1")]
     pub key: Option<MessageKey>,
-    #[prost(message, optional, tag = "3")]
+    #[prost(message, optional, tag = "2")]
     pub message: Option<Message>,
-    #[prost(uint64, optional, tag = "4")]
-    pub timestamp: Option<u64>,
+    #[prost(uint64, optional, tag = "3")]
+    pub message_timestamp: Option<u64>,
+    #[prost(uint32, optional, tag = "4")]
+    pub status: Option<u32>,
+    #[prost(string, optional, tag = "5")]
+    pub participant: Option<String>,
+    #[prost(uint64, optional, tag = "6")]
+    pub message_c2s_timestamp: Option<u64>,
+    #[prost(string, optional, tag = "19")]
+    pub push_name: Option<String>,
+    #[prost(uint32, optional, tag = "24")]
+    pub message_stub_type: Option<u32>,
+    #[prost(string, repeated, tag = "26")]
+    pub message_stub_parameters: Vec<String>,
+    #[prost(uint32, optional, tag = "33")]
+    pub ephemeral_duration: Option<u32>,
+    #[prost(message, repeated, tag = "40")]
+    pub user_receipt: Vec<UserReceipt>,
+}
+
+// ---------------- history sync layer ----------------
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct HistorySyncMsg {
+    #[prost(message, optional, tag = "1")]
+    pub message: Option<WebMessageInfo>,
+    #[prost(uint64, optional, tag = "2")]
+    pub msg_order_id: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct HistorySyncConversation {
+    #[prost(string, optional, tag = "1")]
+    pub id: Option<String>,
+    #[prost(message, repeated, tag = "2")]
+    pub messages: Vec<HistorySyncMsg>,
+    #[prost(uint32, optional, tag = "6")]
+    pub unread_count: Option<u32>,
+    #[prost(bool, optional, tag = "8")]
+    pub end_of_history_transfer: Option<bool>,
+    #[prost(uint32, optional, tag = "9")]
+    pub ephemeral_expiration: Option<u32>,
+    #[prost(uint64, optional, tag = "12")]
+    pub conversation_timestamp: Option<u64>,
+    #[prost(string, optional, tag = "13")]
+    pub name: Option<String>,
+    #[prost(bool, optional, tag = "16")]
+    pub archived: Option<bool>,
+    #[prost(uint32, optional, tag = "24")]
+    pub pinned: Option<u32>,
+    #[prost(string, optional, tag = "38")]
+    pub display_name: Option<String>,
+    #[prost(string, optional, tag = "39")]
+    pub pn_jid: Option<String>,
+    #[prost(string, optional, tag = "42")]
+    pub lid_jid: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Pushname {
+    #[prost(string, optional, tag = "1")]
+    pub user_jid: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub pushname: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct HistorySync {
+    #[prost(uint32, optional, tag = "1")]
+    pub sync_type: Option<u32>,
+    #[prost(message, repeated, tag = "2")]
+    pub conversations: Vec<HistorySyncConversation>,
+    #[prost(message, repeated, tag = "3")]
+    pub status_v3_messages: Vec<WebMessageInfo>,
+    #[prost(uint32, optional, tag = "5")]
+    pub chunk_order: Option<u32>,
+    #[prost(uint32, optional, tag = "6")]
+    pub progress: Option<u32>,
+    #[prost(message, repeated, tag = "7")]
+    pub pushnames: Vec<Pushname>,
 }
 
 // ---------------- binary node ----------------

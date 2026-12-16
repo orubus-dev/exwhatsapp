@@ -12,6 +12,7 @@ data class Chat(
     val muted: Boolean = false,
     val pinned: Boolean = false,
     val archived: Boolean = false,
+    val favorite: Boolean = false,
     val isGroup: Boolean = false
 )
 
@@ -21,10 +22,14 @@ data class Message(
     val fromMe: Boolean,
     val ts: Long,
     val body: String,
-    val kind: String = "text", // text | image | audio | sticker | system
+    val kind: String = "text", // text | image | audio | video | document | sticker | call | status | reaction
     val deleted: Boolean = false,
     val viewOnce: Boolean = false,
-    val status: String = "sent" // sent | delivered | read
+    val status: String = "sent", // sent | delivered | read | played
+    val meta: String = "",
+    val sender: String = "",
+    val edited: Boolean = false,
+    val reactions: String = ""
 )
 
 data class CallLog(
@@ -50,6 +55,7 @@ object Json {
                     muted = o.optBoolean("muted"),
                     pinned = o.optBoolean("pinned"),
                     archived = o.optBoolean("archived"),
+                    favorite = o.optBoolean("favorite"),
                     isGroup = o.optString("id").endsWith("@g.us")
                 )
             )
@@ -84,7 +90,11 @@ object Json {
         kind = data.optString("kind", "text"),
         deleted = data.optBoolean("deleted"),
         viewOnce = data.optBoolean("viewOnce"),
-        status = data.optString("status", "sent")
+        status = data.optString("status", "sent"),
+        meta = data.optString("meta"),
+        sender = data.optString("sender"),
+        edited = data.optBoolean("edited"),
+        reactions = data.optString("reactions")
     )
 }
 

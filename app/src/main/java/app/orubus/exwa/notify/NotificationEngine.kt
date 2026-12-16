@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,7 +65,7 @@ object NotificationEngine {
         scope = null
     }
 
-    private fun handle(ev: JSONObject, ctx: Context, prefs: ExwaPrefs) {
+    private suspend fun handle(ev: JSONObject, ctx: Context, prefs: ExwaPrefs) {
         val event = ev.optString("event")
         val data = ev.optJSONObject("data") ?: JSONObject()
         when (event) {
@@ -106,23 +107,102 @@ object NotificationEngine {
                     channel = CH_SYSTEM
                 )
             }
-            "message.raw" -> {
+            "message.new" -> {
                 val id = data.optString("id")
-                val from = data.optString("from", "")
+                val chatId = data.optString("chatId")
+                val body = data.optString("body")
+                val sender = data.optString("sender", chatId)
+                val kind = data.optString("kind", "text")
                 if (id.isNotBlank() && id !in postedIds) {
                     remember(id)
-                    val who = from.substringBefore('@').ifBlank { "unknown" }
+                    val flags = runCatching { snapshot(prefs) }.getOrDefault(Snapshot())
+                    // Do Not Disturb / scheduled profiles / focus session hold
+                    // the notification (silent log only)
+                    val nowMin = (System.currentTimeMillis() / 60000L % 1440L).toInt()
+                    val inDnd = flags.dndEnabled && (
+                        if (flags.dndFrom <= flags.dndTo) nowMin in flags.dndFrom until flags.dndTo
+                        else nowMin >= flags.dndFrom || nowMin < flags.dndTo
+                        )
+                    val inFocus = flags.focusUntil > System.currentTimeMillis()
+                    val profile = runCatching {
+                        app.orubus.exwa.features.FeatureStore(ctx).activeProfile(nowMin)
+                    }.getOrNull()
+                    val holdAll = inDnd || inFocus || (profile?.dnd == true)
+                    // per-contact overrides + vault-hidden chats stay silent
+                    val contactOverride = runCatching {
+                        app.orubus.exwa.features.FeatureStore(ctx).contactPrivacyJson()
+                            .optJSONObject(chatId)
+                    }.getOrNull()
+                    val hiddenChats = runCatching {
+                        val arr = JSONArray(flags.vaultChats)
+                        (0 until arr.length()).map { arr.optString(it) }
+                    }.getOrDefault(emptyList())
+                    val vaultChat = chatId in hiddenChats
+
+                    if (holdAll || vaultChat) {
+                        // held: no system notification at all
+                        return
+                    }
+                    val blockCalls = contactOverride?.optBoolean("blockCalls", false) ?: false
+                    val hidePreview = flags.hiddenPreviews ||
+                        (contactOverride?.optBoolean("hideRead", false) == true && false)
+                    val who = if (chatId.endsWith("@g.us") && sender.isNotBlank()) sender.substringBefore('@') else chatId.substringBefore('@')
+                    val title = if (chatId.endsWith("@g.us")) "$who · group" else if (who.isNotBlank()) "+$who" else "New message"
+                    val bodyText = when {
+                        hidePreview -> "New message"
+                        kind != "text" && body.isBlank() -> "[$kind]"
+                        else -> body
+                    }
                     post(
                         ctx,
                         id = "msg-$id",
-                        title = "New message",
-                        text = "+$who",
+                        title = title,
+                        text = bodyText.ifBlank { "New message" },
                         channel = "messages"
                     )
+                    // automation evaluation (notify/log actions run here)
+                    runCatching {
+                        val st = app.orubus.exwa.features.FeatureStore(ctx)
+                        val hits = st.evaluate(st.workflows(), chatId, body)
+                        hits.forEach { (wf, _) ->
+                            val ok = when (wf.action) {
+                                "notify" -> {
+                                    post(
+                                        ctx, id = "wf-${System.currentTimeMillis()}",
+                                        title = "Workflow · ${wf.name}",
+                                        text = body.take(80).ifBlank { "triggered" },
+                                        channel = CH_SYSTEM
+                                    )
+                                    true
+                                }
+                                else -> true
+                            }
+                            st.logRun(wf.name, ok, wf.action)
+                        }
+                    }
                 }
             }
         }
     }
+
+    /** One-shot prefs read for notification decisions (worker thread only). */
+    private suspend fun snapshot(prefs: ExwaPrefs): Snapshot = Snapshot(
+        hiddenPreviews = prefs.hiddenPreviews.first(),
+        dndEnabled = prefs.dndEnabled.first(),
+        dndFrom = prefs.dndFrom.first(),
+        dndTo = prefs.dndTo.first(),
+        focusUntil = prefs.focusUntil.first(),
+        vaultChats = prefs.vaultChats.first(),
+    )
+
+    private data class Snapshot(
+        val hiddenPreviews: Boolean = false,
+        val dndEnabled: Boolean = false,
+        val dndFrom: Int = 0,
+        val dndTo: Int = 0,
+        val focusUntil: Long = 0,
+        val vaultChats: String = "[]",
+    )
 
     private fun formatCode(code: String): String = code.chunked(4).joinToString("-")
 

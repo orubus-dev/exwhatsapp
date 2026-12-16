@@ -98,53 +98,48 @@ fun ChatsScreen(openChat: (String) -> Unit) {
         scope.launch { locals = ChatLocal(prefs).all() }
     }
 
-    LaunchedEffect(Unit) {
-        reloadLocal()
+    // chats live in the core store — flags (pin/archive/mute/favorite) and
+    // unread counts are server-of-truth there; the local overlay only keeps
+    // the manual unread mark
+    suspend fun reload() {
         runCatching {
             val res = withContext(Dispatchers.IO) {
                 CoreBus.request("chats.list", JSONObject().put("limit", 200))
             }
             val arr = res.optJSONObject("result")?.optJSONArray("chats")
-            if (arr != null && arr.length() > 0) chats = Json.chats(arr)
+            if (arr != null) chats = Json.chats(arr)
         }
+    }
+
+    LaunchedEffect(Unit) {
+        reloadLocal()
+        reload()
         CoreBus.events.collect { ev ->
-            if (ev.optString("event") == "message.new") {
-                val data = ev.optJSONObject("data") ?: return@collect
-                val chatId = data.optString("chatId", data.optString("from"))
-                val name = data.optString("chatName", chatId)
-                val body = data.optString("body")
-                val idx = chats.indexOfFirst { it.id == chatId }
-                chats = if (idx >= 0) {
-                    val c = chats[idx]
-                    listOf(
-                        c.copy(lastMessage = body, ts = System.currentTimeMillis(), unread = c.unread + 1)
-                    ) + chats.filterIndexed { i, _ -> i != idx }
-                } else {
-                    listOf(Chat(chatId, name, body, System.currentTimeMillis(), 1)) + chats
-                }
+            when (ev.optString("event")) {
+                "message.new", "chats.updated", "history.progress", "message.status" -> reload()
             }
         }
     }
 
-    val archivedCount = chats.count { locals[it.id]?.archived == true }
+    val archivedCount = chats.count { it.archived || (locals[it.id]?.archived == true) }
     val unreadCount = chats.count { (locals[it.id]?.unreadMark ?: false) || it.unread > 0 }
-    val favCount = chats.count { locals[it.id]?.favorite == true }
+    val favCount = chats.count { it.favorite || (locals[it.id]?.favorite == true) }
     val groupCount = chats.count { it.isGroup }
 
     val shown = chats
         .asSequence()
-        .filter { (locals[it.id]?.archived ?: false) == (filter == 4) } // 4 = archived view
+        .filter { (it.archived || (locals[it.id]?.archived == true)) == (filter == 4) } // 4 = archived view
         .filter { if (filter == 4) true else query.isBlank() || it.name.contains(query, ignoreCase = true) || it.id.contains(query) }
         .filter {
             when (filter) {
                 1 -> it.unread > 0 || (locals[it.id]?.unreadMark ?: false)
-                2 -> locals[it.id]?.favorite == true
+                2 -> it.favorite || (locals[it.id]?.favorite == true)
                 3 -> it.isGroup
                 else -> true
             }
         }
         .sortedWith(
-            compareByDescending<Chat> { locals[it.id]?.pinned == true }
+            compareByDescending<Chat> { it.pinned || (locals[it.id]?.pinned == true) }
                 .thenByDescending { it.ts }
         )
         .toList()
@@ -324,16 +319,62 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                     scope.launch {
                         when (action) {
                             "unread" -> ChatLocal(prefs).toggle(target.id, "unreadMark")
-                            "archive" -> ChatLocal(prefs).toggle(target.id, "archived")
-                            "mute" -> ChatLocal(prefs).toggle(target.id, "muted")
-                            "favorite" -> ChatLocal(prefs).toggle(target.id, "favorite")
-                            "pin" -> ChatLocal(prefs).toggle(target.id, "pinned")
+                            "archive" -> {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        CoreBus.request(
+                                            "chats.flags",
+                                            JSONObject().put("chatId", target.id)
+                                                .put("archived", !(target.archived || (locals[target.id]?.archived == true)))
+                                        )
+                                    }
+                                }
+                            }
+                            "mute" -> {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        CoreBus.request(
+                                            "chats.flags",
+                                            JSONObject().put("chatId", target.id)
+                                                .put("muted", !(target.muted || (locals[target.id]?.muted == true)))
+                                        )
+                                    }
+                                }
+                            }
+                            "favorite" -> {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        CoreBus.request(
+                                            "chats.flags",
+                                            JSONObject().put("chatId", target.id)
+                                                .put("favorite", !(target.favorite || (locals[target.id]?.favorite == true)))
+                                        )
+                                    }
+                                }
+                            }
+                            "pin" -> {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        CoreBus.request(
+                                            "chats.flags",
+                                            JSONObject().put("chatId", target.id)
+                                                .put("pinned", !(target.pinned || (locals[target.id]?.pinned == true)))
+                                        )
+                                    }
+                                }
+                            }
                             "delete" -> {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        CoreBus.request("chats.clear", JSONObject().put("chatId", target.id))
+                                    }
+                                }
                                 chats = chats.filterNot { it.id == target.id }
                                 ChatLocal(prefs).remove(target.id)
                             }
                         }
                         reloadLocal()
+                        reload()
                     }
                 }
             )

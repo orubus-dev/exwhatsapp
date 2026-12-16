@@ -13,8 +13,10 @@ pub mod crypto;
 pub mod dict;
 pub mod ffi;
 pub mod noise;
+pub mod pipeline;
 pub mod proto;
 pub mod session;
+pub mod signal;
 pub mod status;
 pub mod store;
 

@@ -14,13 +14,13 @@ import java.io.File
 import java.security.MessageDigest
 
 /**
- * Over-the-air updates, self-hosted on exwas.pages.dev.
+ * Over-the-air updates, self-hosted on exwa.pages.dev.
  * Flow: check manifest -> download APK -> verify SHA-256 ->
  * PackageInstaller session -> prompt user.
  */
 object OtaManager {
 
-    const val OTA_URL = "https://exwas.pages.dev/ota/latest.json"
+    const val OTA_URL = "https://exwa.pages.dev/ota/latest.json"
 
     private val client = OkHttpClient.Builder().build()
 
