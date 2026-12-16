@@ -73,9 +73,11 @@ jobs:
 
       - name: Collect artifacts
         run: |
+          VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
           mkdir -p dist
-          cp app/build/outputs/apk/release/*.apk dist/exwa-0.1.4.apk
-          sha256sum dist/exwa-0.1.4.apk | awk '{print $1}' > dist/exwa-0.1.4.apk.sha256
+          cp app/build/outputs/apk/release/*.apk "dist/exwa-${VERSION}.apk"
+          sha256sum "dist/exwa-${VERSION}.apk" | awk '{print $1}' > "dist/exwa-${VERSION}.apk.sha256"
+          echo "APK_NAME=exwa-${VERSION}.apk" >> "$GITHUB_ENV"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -88,6 +90,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/exwa-0.1.4.apk
-            dist/exwa-0.1.4.apk.sha256
+            dist/${{ env.APK_NAME }}
+            dist/${{ env.APK_NAME }}.sha256
           generate_release_notes: true
