@@ -37,7 +37,7 @@ class ExwaPrefs(private val context: Context) {
 
     val linked: Flow<Boolean> = context.dataStore.data.map { it[K.linked] ?: false }
     val phone: Flow<String> = context.dataStore.data.map { it[K.phone] ?: "" }
-    val accent: Flow<String> = context.dataStore.data.map { it[K.accent] ?: "moon" }
+    val accent: Flow<String> = context.dataStore.data.map { it[K.accent] ?: "blurple" }
     val darkMode: Flow<String> = context.dataStore.data.map { it[K.darkMode] ?: "dark" }
     val uiMode: Flow<String> = context.dataStore.data.map { it[K.uiMode] ?: "glass" }
     val wizardDone: Flow<Boolean> = context.dataStore.data.map { it[K.wizardDone] ?: false }

@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
         val prefs = ExwaPrefs(this)
         NotificationEngine.start(this, prefs)
         setContent {
-            val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "moon")
+            val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
             val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
             val linked by prefs.linked.collectAsStateWithLifecycle(initialValue = false)
             val wizardDone by prefs.wizardDone.collectAsStateWithLifecycle(initialValue = true)
@@ -123,7 +123,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     var current by remember { mutableStateOf(0) }
     var openChatId by remember { mutableStateOf<String?>(null) }
 
-    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "moon")
+    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val glass = uiMode != "material"
 

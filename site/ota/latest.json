@@ -1,8 +1,8 @@
 {
-  "version": "0.1.3",
-  "code": 4,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.3.apk",
-  "sha256": "7507c3375df9bd7d425286fe387500959433ba2b8d2613854a466a66f1e0afc5",
-  "notes": "no more warming-stall: the code gate now waits for the engine, not the transport; pairing survives the background (paste in WhatsApp, come back, you're in); full-screen Orubus UI login with glass country bar; monochrome WhatsApp mark; auto-retry on transport hiccups",
+  "version": "0.1.4",
+  "code": 5,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.4.apk",
+  "sha256": "",
+  "notes": "login rebuilt: monochrome ink/paper duotone with a wavy accent demarcation, country bar up top, number field below, blurple accents (Discord-referenced, no random colors); input field impossible to miss; glass engine captures the backdrop at 0.35x so no more app-not-responding; monochrome raptor-bubble mark on the login and the launcher; pairing + background link flow untouched and verified",
   "minCode": 1
 }

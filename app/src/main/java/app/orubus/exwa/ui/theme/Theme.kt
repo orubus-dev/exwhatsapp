@@ -8,9 +8,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
- * exwa accents. Default is Moon Chrome — deliberately NOT WhatsApp green.
+ * exwa accents. Default is Blurple — the Discord-referenced accent of the
+ * monochrome login. Deliberately NOT WhatsApp green.
  */
 enum class Accent(val id: String, val label: String, val primary: Color, val dim: Color) {
+    BLURPLE("blurple", "Blurple", Color(0xFF5865F2), Color(0xFF4752C4)),
     MOON("moon", "Moon Chrome", Color(0xFFC9D6E3), Color(0xFF8FA3BC)),
     EMBER("ember", "Ember", Color(0xFFFF8A5B), Color(0xFFC96A45)),
     INDIGO("indigo", "Indigo", Color(0xFF8B9CFF), Color(0xFF6474C9)),
@@ -18,7 +20,7 @@ enum class Accent(val id: String, val label: String, val primary: Color, val dim
     ROSE("rose", "Rose", Color(0xFFFF8FA3), Color(0xFFC96B7D));
 
     companion object {
-        fun byId(id: String): Accent = entries.firstOrNull { it.id == id } ?: MOON
+        fun byId(id: String): Accent = entries.firstOrNull { it.id == id } ?: BLURPLE
     }
 }
 
