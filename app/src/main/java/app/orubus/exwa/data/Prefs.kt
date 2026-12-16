@@ -3,6 +3,7 @@ package app.orubus.exwa.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +24,9 @@ class ExwaPrefs(private val context: Context) {
         val uiMode = stringPreferencesKey("ui_mode")    // glass | material
         val wizardDone = booleanPreferencesKey("wizard_done")
         val countryIso = stringPreferencesKey("country_iso")
+        val pairPhone = stringPreferencesKey("pair_phone")      // full number being paired
+        val pairCode = stringPreferencesKey("pair_code")        // last linking code shown
+        val pairCodeAt = longPreferencesKey("pair_code_at")     // epoch millis it was issued
         val antiDelete = booleanPreferencesKey("anti_delete")
         val viewOnce = booleanPreferencesKey("view_once")
         val hideReceipts = booleanPreferencesKey("hide_receipts")
@@ -38,6 +42,9 @@ class ExwaPrefs(private val context: Context) {
     val uiMode: Flow<String> = context.dataStore.data.map { it[K.uiMode] ?: "glass" }
     val wizardDone: Flow<Boolean> = context.dataStore.data.map { it[K.wizardDone] ?: false }
     val countryIso: Flow<String> = context.dataStore.data.map { it[K.countryIso] ?: "NG" }
+    val pairPhone: Flow<String> = context.dataStore.data.map { it[K.pairPhone] ?: "" }
+    val pairCode: Flow<String> = context.dataStore.data.map { it[K.pairCode] ?: "" }
+    val pairCodeAt: Flow<Long> = context.dataStore.data.map { it[K.pairCodeAt] ?: 0L }
 
     val antiDelete: Flow<Boolean> = context.dataStore.data.map { it[K.antiDelete] ?: true }
     val viewOnce: Flow<Boolean> = context.dataStore.data.map { it[K.viewOnce] ?: true }
@@ -58,6 +65,23 @@ class ExwaPrefs(private val context: Context) {
     suspend fun setUiMode(v: String) { context.dataStore.edit { it[K.uiMode] = v } }
     suspend fun setWizardDone() { context.dataStore.edit { it[K.wizardDone] = true } }
     suspend fun setCountryIso(v: String) { context.dataStore.edit { it[K.countryIso] = v } }
+
+    /** Persist the pairing attempt so it survives the app going to the background. */
+    suspend fun setPairing(phone: String, code: String) {
+        context.dataStore.edit {
+            it[K.pairPhone] = phone
+            it[K.pairCode] = code
+            it[K.pairCodeAt] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun clearPairing() {
+        context.dataStore.edit {
+            it[K.pairCode] = ""
+            it[K.pairPhone] = ""
+            it[K.pairCodeAt] = 0L
+        }
+    }
 
     suspend fun setPrivacy(antiDelete: Boolean? = null, viewOnce: Boolean? = null,
                            hideReceipts: Boolean? = null, ghostLastSeen: Boolean? = null,

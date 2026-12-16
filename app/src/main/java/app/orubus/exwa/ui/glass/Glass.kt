@@ -16,6 +16,7 @@ import app.orubus.exwa.glass.glassPanel as glassPanelLib
  * `app.orubus.exwa.glass` (ExwaGlass). These forwards keep existing screens
  * compiling while everything renders through the one library.
  */
+@Composable
 fun Modifier.glassPanel(
     shape: Shape,
     dark: Boolean = true,

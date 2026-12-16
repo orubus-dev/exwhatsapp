@@ -12,8 +12,8 @@ android {
         applicationId = "app.orubus.exwa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
@@ -61,6 +61,9 @@ android {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
+
+    // Orubus UI — the house graphics library (liquid glass, motion, brutal ink)
+    implementation("com.github.orubus-dev.orubus-graphics-ui:orubus-ui:v0.1.1")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")

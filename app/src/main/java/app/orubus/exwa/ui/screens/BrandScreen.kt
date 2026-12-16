@@ -49,7 +49,7 @@ fun BrandScreen() {
         contentAlignment = Alignment.Center
     ) {
         Image(
-            painter = painterResource(R.drawable.logo_full),
+            painter = painterResource(R.drawable.ic_wa_mono),
             contentDescription = "exwa",
             modifier = Modifier.size(132.dp)
         )

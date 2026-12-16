@@ -1,15 +1,16 @@
 package app.orubus.exwa.glass
 
-import android.os.Build
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -25,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -40,15 +42,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.orubus.ui.glass.GlassStyle
+import app.orubus.ui.glass.liquidGlass
+import app.orubus.ui.motion.pressScale
 
 /**
  * ═══════════════════════════════════════════════════════════════════════
- *  ExwaGlass — the liquid glass graphics library for exwa.
+ *  ExwaGlass — exwa's face of the Orubus UI graphics library.
  *
- *  A self-contained rendering toolkit: frost panels, sheen sweeps, edge
- *  refraction, system blur screens, liquid buttons, sheets and chips.
- *  Every glass surface in the app is built from this library so the whole
- *  UI stays one visual system. No screen-level dependencies — screens
+ *  The engine lives in `com.github.orubus-dev:orubus-ui` (AGSL liquid
+ *  glass: real backdrop blur, edge refraction, specular rim, flowing
+ *  wobble). This layer keeps exwa's public API stable while every surface
+ *  renders through the shared library. Same contract as always: screens
  *  depend on this, never the reverse.
  * ═══════════════════════════════════════════════════════════════════════
  */
@@ -71,46 +76,31 @@ object ExwaGlass {
 }
 
 /**
- * The core glass surface: vertical frost gradient + top-left sheen +
- * hairline border with a bright leading edge. `intensity` scales everything.
+ * The core glass surface — now REAL liquid glass through the Orubus UI
+ * engine: backdrop blur + edge refraction + specular rim + flowing wobble,
+ * degrading to the classic drawn frost below Android 12/13.
+ * `intensity` scales the specular strength and frost.
  */
+@Composable
 fun Modifier.glassPanel(
     shape: Shape,
     dark: Boolean = true,
     intensity: Float = 1.0f
-): Modifier = this
-    .clip(shape)
-    .background(
-        Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = (if (dark) ExwaGlass.FROST_HI else ExwaGlass.FROST_HI_LIGHT) * intensity),
-                Color.White.copy(alpha = (if (dark) ExwaGlass.FROST_LO else ExwaGlass.FROST_LO_LIGHT) * intensity)
-            )
-        )
+): Modifier {
+    val style = GlassStyle(
+        blur = 22.dp,
+        edgeWidth = 16.dp,
+        distort = 7.dp,
+        flow = 1.6.dp,
+        spec = intensity,
+        sat = 1.12f,
+        tint = if (dark) Color.White.copy(alpha = 0.07f * intensity)
+               else Color.White.copy(alpha = 0.42f * intensity),
+        fallbackAlpha = if (dark) 0.10f * intensity else 0.55f * intensity,
+        corner = ExwaGlass.radiusPanel
     )
-    .drawWithContent {
-        drawContent()
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = ExwaGlass.SHEEN * intensity),
-                    Color.Transparent
-                ),
-                center = Offset(size.width * 0.15f, size.height * 0.05f),
-                radius = size.width * 0.9f
-            )
-        )
-    }
-    .border(
-        width = 0.6.dp,
-        brush = Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = (if (dark) ExwaGlass.EDGE_HI else ExwaGlass.EDGE_HI_LIGHT) * intensity),
-                Color.White.copy(alpha = (if (dark) ExwaGlass.EDGE_LO else ExwaGlass.EDGE_LO_LIGHT) * intensity)
-            )
-        ),
-        shape = shape
-    )
+    return this.liquidGlass(shape, style, enabled = true)
+}
 
 /** A tinted glow bleeding from the element edge — used for focus states. */
 fun Modifier.edgeGlow(color: Color, shape: Shape): Modifier = this.border(
@@ -124,13 +114,18 @@ fun Modifier.edgeGlow(color: Color, shape: Shape): Modifier = this.border(
 
 /** Blur the whole screen content when an overlay is open (the blur screen). */
 fun Modifier.blurScreen(enabled: Boolean, radius: Dp = 14.dp): Modifier =
-    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (enabled && BuildCompat.renderEffect) {
         this.blur(radius)
     } else this
 
+private object BuildCompat {
+    val renderEffect: Boolean
+        get() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+}
+
 /**
- * Composable light sweep across a glass surface — the "liquid" in
- * liquid glass. Usage: `Modifier.liquidSheen()` inside composition.
+ * Composable light sweep across a glass surface — kept for non-glass
+ * accents; the liquid glass shader has its own travelling sheen built in.
  */
 @Composable
 fun Modifier.liquidSheen(enabled: Boolean = true, tint: Color = Color.White): Modifier {
@@ -162,7 +157,7 @@ fun Modifier.liquidSheen(enabled: Boolean = true, tint: Color = Color.White): Mo
     }
 }
 
-/** Liquid glass button — the primary interactive surface of the library. */
+/** Liquid glass button — the primary interactive surface of the app. */
 @Composable
 fun GlassButton(
     label: String,
@@ -173,9 +168,11 @@ fun GlassButton(
     busy: Boolean = false,
     accent: Color = MaterialTheme.colorScheme.primary
 ) {
+    val ics = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .pressScale(ics, scaleDown = 0.97f)
             .glassPanel(
                 RoundedCornerShape(ExwaGlass.radiusPill),
                 dark = dark,
@@ -183,7 +180,12 @@ fun GlassButton(
             )
             .edgeGlow(if (enabled) accent else Color.Transparent, RoundedCornerShape(ExwaGlass.radiusPill))
             .clip(RoundedCornerShape(ExwaGlass.radiusPill))
-            .clickable(enabled = enabled && !busy, onClick = onClick)
+            .clickable(
+                interactionSource = ics,
+                indication = null,
+                enabled = enabled && !busy,
+                onClick = onClick
+            )
             .padding(horizontal = 20.dp, vertical = 16.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -205,7 +207,7 @@ fun GlassButton(
     }
 }
 
-/** Floating glass action button. */
+/** Floating glass action button — Orubus Fab with exwa sizing. */
 @Composable
 fun GlassFab(
     onClick: () -> Unit,
@@ -213,13 +215,15 @@ fun GlassFab(
     content: @Composable BoxScope.() -> Unit
 ) {
     val dark = isSystemInDarkTheme()
+    val ics = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(56.dp)
+            .pressScale(ics, scaleDown = 0.94f)
             .glassPanel(CircleShape, dark = dark, intensity = 1.2f)
             .edgeGlow(MaterialTheme.colorScheme.primary, CircleShape)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = ics, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
         content = content
     )

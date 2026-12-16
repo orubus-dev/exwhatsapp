@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +57,7 @@ import app.orubus.exwa.ui.screens.PairScreen
 import app.orubus.exwa.ui.screens.SetupWizardScreen
 import app.orubus.exwa.ui.screens.UpdatesScreen
 import app.orubus.exwa.ui.screens.YouScreen
+import app.orubus.ui.glass.OrubusGlassRoot
 import app.orubus.exwa.ui.theme.Accent
 import app.orubus.exwa.ui.theme.ExwaTheme
 import kotlinx.coroutines.delay
@@ -104,11 +106,15 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
         showBrand = false
     }
 
-    when {
-        showBrand -> BrandScreen()
-        !wizardDone -> SetupWizardScreen(prefs = prefs, onDone = { /* recomposed via prefs */ })
-        !linked -> PairScreen(prefs = prefs)
-        else -> MainNav(prefs = prefs, uiMode = uiMode)
+    // the glass engine of the whole app — every glassPanel below refracts
+    // the real backdrop through the Orubus UI library
+    OrubusGlassRoot(modifier = Modifier.fillMaxSize()) {
+        when {
+            showBrand -> BrandScreen()
+            !wizardDone -> SetupWizardScreen(prefs = prefs, onDone = { /* recomposed via prefs */ })
+            !linked -> PairScreen(prefs = prefs)
+            else -> MainNav(prefs = prefs, uiMode = uiMode)
+        }
     }
 }
 
