@@ -52,7 +52,9 @@ pub enum Cmd {
     },
     PairRequest {
         phone: String,
-        reply: oneshot::Sender<Result<String, String>>,
+        /// None = fire-and-forget (the auto re-issue after a mid-pairing
+        /// reconnect; the result is announced on the event bus instead).
+        reply: Option<oneshot::Sender<Result<String, String>>>,
     },
     IsLinked {
         reply: oneshot::Sender<bool>,
@@ -71,7 +73,14 @@ pub async fn run(shared: Arc<Shared>) {
             Ok(()) => attempt = 0,
             Err(e) => warn!("session cycle failed (attempt {attempt}): {e}"),
         }
-        tokio::time::sleep(backoff).await;
+        // network came back / app nudges us -> reconnect immediately instead
+        // of waiting out the backoff (this is what makes the session resume
+        // the moment data returns)
+        tokio::select! {
+            _ = tokio::time::sleep(backoff) => {}
+            _ = shared.reconnect.notified() => {}
+        }
+        attempt = attempt.saturating_sub(1);
     }
 }
 
@@ -207,7 +216,43 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
         *guard = Some(cmd_tx.clone());
     }
 
+    // ---- pairing interrupted by a background kill? finish what we started --
+    // the user walked away mid-linking (app froze, edge dropped us, data
+    // blipped). If they are still inside the 2-minute window, re-send the
+    // companion_hello for the SAME phone so a fresh code lands on screen and
+    // in a notification — the user simply enters the newest one. Without
+    // this, leaving the app for 20s silently killed the pairing.
+    if !creds.registered && creds.pairing_code.is_some() {
+        let fresh = {
+            let db = shared.db.lock().unwrap();
+            let started = db
+                .load_pref("pairing_started_at")
+                .ok()
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            now - started < 120_000
+        };
+        if fresh {
+            let phone = {
+                let db = shared.db.lock().unwrap();
+                db.load_pref("pairing_phone").ok()
+            };
+            if let Some(phone) = phone {
+                info!("pairing in flight — auto re-requesting code for +{phone}");
+                let _ = cmd_tx.send(Cmd::PairRequest { phone, reply: None });
+            }
+        }
+    }
+
     let mut pending: HashMap<String, oneshot::Sender<Result<proto::Node, String>>> = HashMap::new();
+    // the tag of the in-flight companion_finish IQ — its iq result is the
+    // edge's verdict on the whole pairing; before that lands the device is
+    // NOT linked and the UI must never treat it as such
+    let mut pair_finish_tag: Option<String> = None;
     let mut tag_epoch: u32 = 0;
     let tag_prefix = {
         let b = crypto::random_bytes(4);
@@ -274,18 +319,25 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                                                 shared2.emit("pair.code", json!({ "phone": phone, "code": c }));
                                             } else {
                                                 // a refused pairing leaves stale creds.me behind — reset like Baileys
+                                                shared2.emit("pair.failed", json!({ "reason": res.as_ref().err().cloned().unwrap_or_default() }));
                                                 let _ = cmd_tx2.send(Cmd::PairReset);
                                             }
-                                            let _ = reply.send(res);
+                                            if let Some(reply) = reply {
+                                                let _ = reply.send(res);
+                                            }
                                         });
                                     }
                                     Err(e) => {
-                                        let _ = reply.send(Err(e));
+                                        if let Some(r) = reply {
+                                            let _ = r.send(Err(e));
+                                        }
                                     }
                                 }
                             }
                             Err(e) => {
-                                let _ = reply.send(Err(e));
+                                if let Some(r) = reply {
+                                    let _ = r.send(Err(e));
+                                }
                             }
                         }
                     }
@@ -341,7 +393,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                                     continue;
                                 }
                             };
-                            if let Err(e) = handle_node(shared, &mut creds, &mut io, &mut transport, &mut pending, &mut tag_epoch, &tag_prefix, &node).await {
+                            if let Err(e) = handle_node(shared, &mut creds, &mut io, &mut transport, &mut pending, &mut pair_finish_tag, &mut tag_epoch, &tag_prefix, &node).await {
                                 result = Err(e);
                                 break;
                             }
@@ -435,13 +487,14 @@ async fn handle_node(
     io: &mut SessionIo,
     transport: &mut Transport,
     pending: &mut HashMap<String, oneshot::Sender<Result<proto::Node, String>>>,
+    pair_finish_tag: &mut Option<String>,
     tag_epoch: &mut u32,
     tag_prefix: &str,
     node: &proto::Node,
 ) -> Result<(), String> {
     debug!("CB node: {} attrs={} children={}", node.tag, node.attr_str_summary(), node.child_tags_summary());
     match node.tag.as_str() {
-        "iq" => handle_iq(shared, creds, io, transport, pending, tag_epoch, tag_prefix, node).await,
+        "iq" => handle_iq(shared, creds, io, transport, pending, pair_finish_tag, tag_epoch, tag_prefix, node).await,
         "success" => {
             info!("CB:success — connection fully open");
             shared.emit("connection.state", json!({ "state": "open" }));
@@ -462,6 +515,17 @@ async fn handle_node(
         }
         "failure" => {
             let reason = node.attr("reason").unwrap_or("500").to_string();
+            // 401/403/409 on a REGISTERED login = the edge rejected this
+            // device (unlinked from the primary phone / stale creds). Reset
+            // so the app falls back to pairing instead of faking a login.
+            if creds.registered && matches!(reason.as_str(), "401" | "403" | "409") {
+                warn!("login rejected by edge (reason {reason}) — resetting session");
+                creds.registered = false;
+                creds.me = None;
+                creds.pairing_code = None;
+                save_creds(shared, creds);
+                shared.emit("pair.failed", json!({ "reason": "unlinked" }));
+            }
             Err(format!("stream failure ({reason})"))
         }
         "stream:error" => {
@@ -489,7 +553,7 @@ async fn handle_node(
         "ib" => Ok(()),
         "notification" => {
             if node.child("link_code_companion_reg").is_some() {
-                companion_finish(shared, creds, io, transport, node, tag_epoch, tag_prefix).await
+                companion_finish(shared, creds, io, transport, pending, pair_finish_tag, node, tag_epoch, tag_prefix).await
             } else {
                 Ok(())
             }
@@ -505,6 +569,7 @@ async fn handle_iq(
     io: &mut SessionIo,
     transport: &mut Transport,
     pending: &mut HashMap<String, oneshot::Sender<Result<proto::Node, String>>>,
+    pair_finish_tag: &mut Option<String>,
     tag_epoch: &mut u32,
     tag_prefix: &str,
     node: &proto::Node,
@@ -539,6 +604,27 @@ async fn handle_iq(
                     let _ = tx.send(Err(short_iq_error(code, text)));
                 } else {
                     let _ = tx.send(Ok(node.clone()));
+                }
+            }
+            // the edge's verdict on the pairing itself
+            if *pair_finish_tag == Some(id.clone()) {
+                *pair_finish_tag = None;
+                if iq_type == "result" {
+                    info!("companion_finish accepted — device truly linked");
+                    creds.registered = true;
+                    save_creds(shared, creds);
+                    let jid = creds.phone_jid().unwrap_or_default();
+                    shared.emit("pair.linked", json!({ "jid": jid }));
+                } else {
+                    let err_node = node.child("error");
+                    let code = err_node.and_then(|e| e.attr("code")).unwrap_or("");
+                    let text = err_node.and_then(|e| e.attr("text")).unwrap_or("");
+                    warn!("companion_finish refused (code={code} text={text}) — resetting");
+                    creds.registered = false;
+                    creds.me = None;
+                    creds.pairing_code = None;
+                    save_creds(shared, creds);
+                    shared.emit("pair.failed", json!({ "reason": short_iq_error(&code, &text) }));
                 }
             }
             Ok(())
@@ -633,12 +719,15 @@ fn pairing_hello_prepare(
     }
     let code = creds.start_pairing(&phone);
     save_creds(shared, creds);
-    shared
-        .db
-        .lock()
-        .unwrap()
-        .save_pref("pairing_phone", &phone)
-        .ok();
+    {
+        let db = shared.db.lock().unwrap();
+        db.save_pref("pairing_phone", &phone).ok();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        db.save_pref("pairing_started_at", &now.to_string()).ok();
+    }
 
     let wrapped = generate_pairing_key(creds, &code);
     let noise_pub = creds.noise_key_pair().public;
@@ -774,10 +863,10 @@ async fn configure_pairing(
     reply.content = proto::NodeContent::Children(vec![pair_device_sign]);
     send_node(io, transport, &reply).await?;
 
-    creds.set_linked(&jid, &lid, &biz);
+    creds.bind_me(&jid, &lid, &biz);
     save_creds(shared, creds);
-    info!("pairing configured (platform={platform}) — device linked");
-    shared.emit("pair.linked", json!({ "jid": jid, "lid": lid, "platform": platform }));
+    info!("pairing configured (platform={platform}) — device identity signed");
+    shared.emit("pair.confirmed", json!({ "jid": jid, "lid": lid, "platform": platform }));
     Ok(())
 }
 
@@ -787,6 +876,8 @@ async fn companion_finish(
     creds: &mut Creds,
     io: &mut SessionIo,
     transport: &mut Transport,
+    pending: &mut HashMap<String, oneshot::Sender<Result<proto::Node, String>>>,
+    pair_finish_tag: &mut Option<String>,
     node: &proto::Node,
     tag_epoch: &mut u32,
     tag_prefix: &str,
@@ -877,11 +968,32 @@ async fn companion_finish(
     ]);
     iq.content = proto::NodeContent::Children(vec![reg_reply]);
     send_node(io, transport, &iq).await?;
+    // the edge's iq result for THIS tag is the verdict — park the waiter and
+    // let handle_iq flip registered=true only when it answers `result`.
+    // (Previously registered was set true here, before any confirmation —
+    // that is exactly how the app ended up faking a logged-in home screen.)
+    let (tx, rx) = oneshot::channel();
+    pending.insert(tag.clone(), tx);
+    *pair_finish_tag = Some(tag.clone());
+    let shared2 = Arc::clone(shared);
+    tokio::spawn(async move {
+        let verdict = match tokio::time::timeout(std::time::Duration::from_secs(50), rx).await {
+            Ok(Ok(Ok(_))) => None, // handled by handle_iq (registered flip + events)
+            Ok(Ok(Err(e))) => Some(e),
+            Ok(Err(_)) => Some("Closed".to_string()),
+            Err(_) => Some("Timed out".to_string()),
+        };
+        // on timeout/close the session loop is going down anyway; make sure
+        // the stale pairing state never survives as a fake login
+        if let Some(reason) = verdict {
+            warn!("companion_finish verdict lost: {reason}");
+            shared2.emit("pair.failed", json!({ "reason": reason }));
+        }
+    });
 
-    creds.registered = true;
     save_creds(shared, creds);
     shared.emit("pair.finish", json!({ "jid": me_jid }));
-    info!("companion_finish sent — awaiting pair-success");
+    info!("companion_finish sent — awaiting edge verdict");
     Ok(())
 }
 
@@ -1183,7 +1295,7 @@ pub async fn request_pairing_code(
     let (reply_tx, reply_rx) = oneshot::channel();
     tx.send(Cmd::PairRequest {
         phone: phone.to_string(),
-        reply: reply_tx,
+        reply: Some(reply_tx),
     })
     .map_err(|_| "Offline")?;
     let code = tokio::time::timeout(std::time::Duration::from_secs(60), reply_rx)

@@ -1,16 +1,25 @@
 package app.orubus.exwa.data
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore by preferencesDataStore(name = "exwa_prefs")
+// A corrupt prefs file (force-stopped mid-write) used to THROW on every read
+// and crash-loop the app on every launch — the "cleared storage, app keeps
+// closing" bug. Now: corrupt file is replaced with clean defaults.
+private val Context.dataStore by preferencesDataStore(
+    name = "exwa_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 /**
  * Local, on-device preferences. Nothing here leaves the phone.
@@ -37,6 +46,8 @@ class ExwaPrefs(private val context: Context) {
         val ghostLastSeen = booleanPreferencesKey("ghost_last_seen")
         val statusBypass = booleanPreferencesKey("status_bypass")
         val stickerSound = booleanPreferencesKey("sticker_sound")
+        val celebrated = booleanPreferencesKey("link_celebrated")
+        val chatLocal = stringPreferencesKey("chat_local") // JSON map of per-chat local flags
     }
 
     private fun draftKey(chatId: String) = stringPreferencesKey("draft_chat_${chatId.hashCode()}")
@@ -61,6 +72,8 @@ class ExwaPrefs(private val context: Context) {
     val ghostLastSeen: Flow<Boolean> = context.dataStore.data.map { it[K.ghostLastSeen] ?: true }
     val statusBypass: Flow<Boolean> = context.dataStore.data.map { it[K.statusBypass] ?: true }
     val stickerSound: Flow<Boolean> = context.dataStore.data.map { it[K.stickerSound] ?: true }
+    val celebrated: Flow<Boolean> = context.dataStore.data.map { it[K.celebrated] ?: false }
+    val chatLocalJson: Flow<String> = context.dataStore.data.map { it[K.chatLocal] ?: "{}" }
 
     suspend fun setLinked(v: Boolean, phone: String = "") {
         context.dataStore.edit {
@@ -125,4 +138,10 @@ class ExwaPrefs(private val context: Context) {
             if (stickerSound != null) it[K.stickerSound] = stickerSound
         }
     }
+
+    /** Shown once after a successful link. */
+    suspend fun markCelebrated() { context.dataStore.edit { it[K.celebrated] = true } }
+
+    /** Per-chat local flags (muted / pinned / archived / unread-mark / favorite). */
+    suspend fun setChatLocalJson(v: String) { context.dataStore.edit { it[K.chatLocal] = v } }
 }

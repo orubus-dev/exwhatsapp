@@ -3,6 +3,42 @@
 All notable changes to exwa. Releases are tagged `vX.Y.Z`; the APK each tag
 produces is signed and pinned by sha256 in `site/ota/latest.json`.
 
+## 0.1.6 — the background round
+
+**Linking that survives you leaving the app.**
+
+- Fixed: the app could sit on the home screen believing it was linked while
+  nothing worked. `registered` is now flipped only when WhatsApp's edge
+  actually accepts the link (the verdict on the final pairing IQ) — never
+  just because we sent it. A rejected or half-finished pairing now resets
+  itself and lands you back on the pairing screen with an honest error.
+- Fixed: leaving exwa to type the code into WhatsApp could freeze the engine
+  mid-handshake — WhatsApp answered "Logging in… → something went wrong".
+  exwa now holds a wake lock for the whole linking window, and if the socket
+  drops anyway it silently re-requests a fresh code for the same number
+  within 2 minutes (a system notification carries the newest code).
+- New: before a code is issued, a blurred glass popup asks you to turn on
+  background activity — exactly the one setting that breaks linking when off.
+- New: after the account links, a one-time popup: turn off notifications on
+  your main WhatsApp and enjoy WhatsApp like never before.
+- New: the session resumes the moment the network comes back — a
+  connectivity callback nudges the engine instead of waiting out its backoff,
+  and the loop still retries on its own for data toggles and airplane mode.
+- Fixed: clearing storage could end in "app keeps closing" — a prefs file
+  corrupted mid-write used to crash every launch; corrupt DataStore is now
+  replaced with clean defaults, and a corrupt session store is moved aside
+  and rebuilt instead of panicking in native code.
+- New: the home is a 1:1 of WhatsApp on iOS — floating glass tab bar with
+  live unread badges, the Chats screen (search pill, filter chips with
+  counts, archived row, unread pills), blue outgoing bubbles on the chat
+  wallpaper, the grouped You page, and liquid-glass long-press menus on both
+  chats and messages (reactions + Reply / Copy / Delete).
+- New: WhatsApp green is the default accent (blurple and 8 more stay
+  switchable, monochrome still alternates ink/paper).
+- New: `exwa images`, `exwa documents` and `exwa videos` folders are created
+  automatically on first start.
+- Site: fully mobile-friendly — every section reflows for a 360px screen.
+
 ## 0.1.5 — the link round
 
 **Pairing you can actually finish.**

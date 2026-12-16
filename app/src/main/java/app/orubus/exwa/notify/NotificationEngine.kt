@@ -11,6 +11,7 @@ import app.orubus.exwa.MainActivity
 import app.orubus.exwa.R
 import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.ExwaPrefs
+import app.orubus.exwa.engine.PairGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,22 +65,37 @@ object NotificationEngine {
                 val code = data.optString("code", "")
                 val phone = data.optString("phone", "")
                 if (code.isNotBlank()) {
+                    // the CPU must not sleep while the user is away typing
+                    // the code into WhatsApp — that is the exact failure the
+                    // "something went wrong" bubble came from
+                    PairGuard.begin(ctx)
                     post(
                         ctx,
                         id = "pair-code-$code",
-                        title = "Linking code",
-                        text = formatCode(code) + (if (phone.isNotBlank()) " · +$phone" else ""),
+                        title = "Enter this code in WhatsApp",
+                        text = formatCode(code) + (if (phone.isNotBlank()) " · keep exwa in background" else " · keep exwa in background"),
                         channel = CH_SYSTEM
                     )
                 }
             }
             "pair.linked" -> {
+                PairGuard.end()
                 val jid = data.optString("jid", "")
                 post(
                     ctx,
                     id = "pair-linked",
                     title = "exwa",
                     text = "Linked" + (if (jid.isNotBlank()) " · +${jid.substringBefore('@')}" else ""),
+                    channel = CH_SYSTEM
+                )
+            }
+            "pair.failed" -> {
+                PairGuard.end()
+                post(
+                    ctx,
+                    id = "pair-failed",
+                    title = "exwa",
+                    text = "Linking failed — open exwa to try again",
                     channel = CH_SYSTEM
                 )
             }
@@ -92,8 +108,8 @@ object NotificationEngine {
                     post(
                         ctx,
                         id = "msg-$id",
-                        title = "exwa",
-                        text = "New activity · +$who",
+                        title = "New message",
+                        text = "+$who",
                         channel = "messages"
                     )
                 }

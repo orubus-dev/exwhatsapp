@@ -16,6 +16,9 @@ class ExwaApp : Application(), ImageLoaderFactory {
         super.onCreate()
         OtaManager.init(this)
         createChannels()
+        // exwa images / exwa documents / exwa videos — created on first start,
+        // recreated silently if the user cleared storage
+        app.orubus.exwa.data.MediaDirs.ensure(this)
     }
 
     private fun createChannels() {

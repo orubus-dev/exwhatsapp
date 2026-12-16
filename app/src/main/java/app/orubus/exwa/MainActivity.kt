@@ -5,13 +5,24 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
@@ -23,18 +34,18 @@ import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -43,9 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.engine.ExEngineService
-import app.orubus.exwa.glass.ExwaGlass
 import app.orubus.exwa.glass.glassPanel
 import app.orubus.exwa.notify.NotificationEngine
 import app.orubus.exwa.ui.screens.BrandScreen
@@ -61,6 +72,10 @@ import app.orubus.ui.glass.OrubusGlassRoot
 import app.orubus.exwa.ui.theme.Accent
 import app.orubus.exwa.ui.theme.ExwaTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
@@ -72,7 +87,7 @@ class MainActivity : ComponentActivity() {
         val prefs = ExwaPrefs(this)
         NotificationEngine.start(this, prefs)
         setContent {
-            val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
+            val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
             val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
             val linked by prefs.linked.collectAsStateWithLifecycle(initialValue = false)
             val wizardDone by prefs.wizardDone.collectAsStateWithLifecycle(initialValue = true)
@@ -116,13 +131,95 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
             else -> MainNav(prefs = prefs, uiMode = uiMode)
         }
     }
+
+    // ---- the post-link moment -------------------------------------------
+    // "Turn off notifications on your main WhatsApp and enjoy WhatsApp like
+    // never before" — shown exactly once, right after the account links.
+    val celebrated by prefs.celebrated.collectAsStateWithLifecycle(initialValue = true)
+    if (linked && !celebrated) {
+        LinkCelebration(onDone = { rememberCelebrated(prefs) })
+    }
+}
+
+private fun rememberCelebrated(prefs: ExwaPrefs) {
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        prefs.markCelebrated()
+    }
+}
+
+@Composable
+private fun LinkCelebration(onDone: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0D12).copy(alpha = 0.62f))
+            .clickable(enabled = false, onClick = {}),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier
+                .padding(26.dp)
+                .fillMaxWidth()
+                .glassPanel(RoundedCornerShape(26.dp), dark = true, intensity = 1.2f)
+                .padding(26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "You're linked",
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Black,
+                color = Color.White
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Turn off notifications on your main WhatsApp and enjoy WhatsApp like never before.",
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+                color = Color.White.copy(alpha = 0.74f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(Modifier.height(20.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent)
+                    .clickable(onClick = onDone)
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "Got it",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+        }
+    }
 }
 
 @Composable
 private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     // the app resumes on the tab the user left — part of the exit snapshot
     val savedTab by prefs.uiTab.collectAsStateWithLifecycle(initialValue = 0)
-    var current by remember { mutableStateOf(0) }
+    var current by remember { mutableIntStateOf(0) }
     var restoredTab by remember { mutableStateOf(false) }
     var openChatId by remember { mutableStateOf<String?>(null) }
 
@@ -133,7 +230,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
         }
     }
 
-    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
+    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val glass = uiMode != "material"
 
@@ -162,57 +259,154 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
 
     val inChat = openChatId != null
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            if (!inChat) {
-                val barShape = if (glass) RoundedCornerShape(ExwaGlass.radiusSheet)
-                               else RoundedCornerShape(0.dp)
-                val barModifier = if (glass) {
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .glassPanel(barShape, dark = darkMode != "light")
-                } else {
-                    Modifier.fillMaxWidth()
-                }
-                Box(barModifier) {
-                    NavigationBar(
-                        containerColor = Color.Transparent,
-                        tonalElevation = 0.dp
-                    ) {
-                        tabs.forEachIndexed { i, tab ->
-                            NavigationBarItem(
-                                selected = current == i,
-                                onClick = { current = i },
-                                icon = {
-                                    Icon(
-                                        if (current == i) tab.filled else tab.outlined,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label, fontSize = 10.sp, fontWeight = FontWeight.Medium) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    ) { pad ->
-        Box(Modifier.padding(pad)) {
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
             if (inChat) {
                 ChatScreen(chatId = openChatId ?: "", prefs = prefs, onBack = { openChatId = null })
             } else {
-                screen(current)
+                Box(Modifier.padding(bottom = 92.dp)) { screen(current) }
             }
         }
+
+        // ---- the floating glass tab bar — iOS WhatsApp's pill --------------
+        if (!inChat) {
+            FloatingTabBar(
+                tabs = tabs,
+                selected = current,
+                accent = MaterialTheme.colorScheme.primary,
+                glass = glass,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp),
+                onSelect = { current = it }
+            )
+        }
+    }
+}
+
+/**
+ * iOS WhatsApp's floating pill bar — glass, rounded, hovering over the
+ * content. Badges are real: the Chats count is the live unread total from
+ * the engine.
+ */
+@Composable
+private fun FloatingTabBar(
+    tabs: List<TabSpec>,
+    selected: Int,
+    accent: Color,
+    glass: Boolean,
+    modifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit
+) {
+    var unreadTotal by remember { mutableIntStateOf(0) }
+
+    // live unread total — refreshed when the socket opens and on new traffic
+    LaunchedEffect(Unit) {
+        suspend fun refresh() {
+            runCatching {
+                val res = withContext(Dispatchers.IO) {
+                    CoreBus.request("chats.list", JSONObject().put("limit", 100))
+                }
+                val arr = res.optJSONObject("result")?.optJSONArray("chats")
+                if (arr != null) {
+                    var total = 0
+                    for (i in 0 until arr.length()) total += arr.optJSONObject(i)?.optInt("unread") ?: 0
+                    unreadTotal = total
+                }
+            }
+        }
+        refresh()
+        CoreBus.events.collect { ev ->
+            when (ev.optString("event")) {
+                "socket.opened" -> refresh()
+                "message.new", "message.raw" -> refresh()
+            }
+        }
+    }
+
+    Box(
+        modifier
+    ) {
+        val shape = RoundedCornerShape(26.dp)
+        val base = if (glass) {
+            Modifier
+                .glassPanel(shape, dark = true, intensity = 1.1f)
+        } else {
+            Modifier.background(MaterialTheme.colorScheme.surfaceVariant, shape)
+        }
+        Row(
+            base
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { i, tab ->
+                val isSel = selected == i
+                Column(
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            if (isSel && glass) Color.White.copy(alpha = 0.10f)
+                            else if (isSel) MaterialTheme.colorScheme.surfaceContainerHigh
+                            else Color.Transparent
+                        )
+                        .clickable { onSelect(i) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box {
+                        Icon(
+                            if (isSel) tab.filled else tab.outlined,
+                            contentDescription = tab.label,
+                            tint = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        // badges — only when there is something real to show
+                        when (tab.label) {
+                            "Chats" -> if (unreadTotal > 0) Badge(unreadTotal.toString(), accent, Modifier.align(Alignment.TopEnd))
+                            "Updates" -> Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                            "You" -> Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        tab.label,
+                        fontSize = 10.sp,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Badge(text: String, accent: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(accent)
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
     }
 }
 

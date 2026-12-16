@@ -74,6 +74,9 @@ pub struct Shared {
     pub session_api: Mutex<Option<mpsc::UnboundedSender<session::Cmd>>>,
     /// Web client version the handshake advertises (live-probed, or fallback).
     pub wa_version: std::sync::RwLock<[u32; 3]>,
+    /// Kick the session loop into reconnecting immediately (network back,
+    /// app foregrounded) instead of waiting out the backoff.
+    pub reconnect: tokio::sync::Notify,
 }
 
 impl Shared {
@@ -137,7 +140,28 @@ pub fn start(cfg: EngineConfig) -> i32 {
 
     let (events_tx, _events_rx) = tokio::sync::broadcast::channel::<String>(1024);
 
-    let db = store::Store::open(&cfg.db_path).expect("open session store");
+    // a corrupt / locked store must NEVER panic the process (that is the
+    // "cleared storage then the app keeps closing" loop); recover instead
+    let db = match store::Store::open(&cfg.db_path) {
+        Ok(db) => db,
+        Err(e) => {
+            log::warn!("session store failed to open ({e}) — moving it aside");
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let _ = std::fs::remove_file(format!("{}-wal", cfg.db_path));
+            let _ = std::fs::remove_file(format!("{}-shm", cfg.db_path));
+            let _ = std::fs::rename(&cfg.db_path, format!("{}.corrupt-{ts}", cfg.db_path));
+            match store::Store::open(&cfg.db_path) {
+                Ok(db) => db,
+                Err(e2) => {
+                    log::error!("session store unrecoverable ({e2})");
+                    return -1;
+                }
+            }
+        }
+    };
     let privacy = db.load_privacy().ok().unwrap_or_default();
     let cfg_wa_version = cfg.wa_version;
 
@@ -150,6 +174,7 @@ pub fn start(cfg: EngineConfig) -> i32 {
         api_port: AtomicU16::new(0),
         session_api: Mutex::new(None),
         wa_version: std::sync::RwLock::new(cfg_wa_version.unwrap_or(session::WA_VERSION)),
+        reconnect: tokio::sync::Notify::new(),
     });
 
     // restore privacy overrides persisted from the UI
@@ -162,9 +187,13 @@ pub fn start(cfg: EngineConfig) -> i32 {
 
     let port = runtime.block_on(async {
         // local API server (UI + bridges)
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(l) => l,
+            Err(e) => {
+                log::error!("api bind failed: {e}");
+                return 0;
+            }
+        };
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
         shared.api_port.store(port, Ordering::SeqCst);
 

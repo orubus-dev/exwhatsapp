@@ -31,7 +31,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.ContentCopy
+import app.orubus.exwa.glass.glassPanel
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -190,6 +192,19 @@ fun PairScreen(prefs: ExwaPrefs) {
     var status by remember { mutableStateOf("Starting engine") }
     var copied by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableStateOf(0) }
+    var showBatteryNudge by remember { mutableStateOf(false) }
+
+    // one entry point into the code request — reached either directly (battery
+    // already exempt) or through the "turn on background" glass overlay
+    fun beginPairing() {
+        if (busy) return
+        error = null
+        requestWithRetry(scope, prefs, country, national) { c, e, b ->
+            if (c != null) code = c
+            if (e != null) error = e
+            busy = b
+        }
+    }
 
     // the one accent — from settings, monochrome alternates ink/paper
     val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
@@ -250,6 +265,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                 snap?.optBoolean("registered", false) == true
             status = when {
                 registered -> "Linked"
+                code != null -> "Waiting for WhatsApp to confirm…"
                 transport && alive -> "Ready — get your code"
                 engineState == EngineState.ERROR -> "Engine error — restarting"
                 alive -> "Reaching WhatsApp"
@@ -300,6 +316,18 @@ fun PairScreen(prefs: ExwaPrefs) {
                     prefs.setLinked(true, "+${country.dial}${national}")
                     scope.launch { prefs.clearPairing() }
                 }
+                "pair.failed" -> {
+                    // the edge refused the link or the device got unlinked —
+                    // stay on this screen and say so honestly
+                    busy = false
+                    val reason = ev.optJSONObject("data")?.optString("reason").orEmpty()
+                    error = when {
+                        reason.isBlank() -> "Failed"
+                        reason == "unlinked" -> "Unlinked — pair again"
+                        else -> reason
+                    }
+                    scope.launch { prefs.clearPairing() }
+                }
             }
         }
     }
@@ -331,6 +359,33 @@ fun PairScreen(prefs: ExwaPrefs) {
             onBack = { showPicker = false },
             accentOnPaper = accentOnPaper,
             accentDim = accent.onPaper()
+        )
+        return
+    }
+
+    // the "turn on work in background" gate — a blurred-out screen with one
+    // glass card. Linking NEEDS the engine alive while you are away typing
+    // the code into WhatsApp; battery optimization freezing us mid-handshake
+    // is exactly the "Logging in… → something went wrong" failure.
+    if (showBatteryNudge) {
+        BatteryNudgeOverlay(
+            accentOnPaper = accentOnPaper,
+            onTurnOn = {
+                showBatteryNudge = false
+                runCatching {
+                    ctx.startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:${ctx.packageName}")
+                        )
+                    )
+                }
+                beginPairing()
+            },
+            onContinue = {
+                showBatteryNudge = false
+                beginPairing()
+            }
         )
         return
     }
@@ -513,11 +568,10 @@ fun PairScreen(prefs: ExwaPrefs) {
                             .border(2.dp, Ink, ctaShape)
                             .clip(ctaShape)
                             .clickable(enabled = national.length >= 7 && !busy) {
-                                requestWithRetry(scope, prefs, country, national) { c, e, b ->
-                                    if (c != null) code = c
-                                    if (e != null) error = e
-                                    busy = b
-                                }
+                                val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE)
+                                    as? android.os.PowerManager
+                                val exempt = pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+                                if (exempt) beginPairing() else showBatteryNudge = true
                             }
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                         contentAlignment = Alignment.Center
@@ -686,6 +740,95 @@ private fun Instruction(text: String, accent: Color) {
         )
         Spacer(Modifier.width(10.dp))
         Text(text, fontSize = 13.sp, color = Ink.copy(alpha = 0.78f))
+    }
+}
+
+/**
+ * The one popup before linking: the whole screen blurs behind a single
+ * glass card asking the user to let exwa work in the background. Without
+ * it Android freezes the engine mid-handshake and WhatsApp answers with
+ * "something went wrong".
+ */
+@Composable
+private fun BatteryNudgeOverlay(
+    accentOnPaper: Color,
+    onTurnOn: () -> Unit,
+    onContinue: () -> Unit
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0D12).copy(alpha = 0.55f))
+            .imePadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier
+                .padding(24.dp)
+                .fillMaxWidth()
+                .glassPanel(RoundedCornerShape(24.dp), dark = true, intensity = 1.1f)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(accentOnPaper.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Shield,
+                    contentDescription = null,
+                    tint = accentOnPaper,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Turn on work in background",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                color = Color.White,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Linking may not work if it isn't turned on — WhatsApp must reach exwa while you type the code.",
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = Color.White.copy(alpha = 0.72f),
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(20.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accentOnPaper)
+                    .clickable(onClick = onTurnOn)
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "Turn on",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Continue anyway",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onContinue)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            )
+        }
     }
 }
 

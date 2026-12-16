@@ -6,6 +6,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -23,6 +27,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -58,11 +63,32 @@ class ExEngineService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
         // the notification engine rides the same process + socket feed
         NotificationEngine.start(this, ExwaPrefs(this))
+        // ---- resume the moment the network comes back ----------------------
+        // data off / airplane mode / tunnel up: the session loop retries on
+        // its own backoff, but a network-available nudge reconnects instantly
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scope.launch {
+                        runCatching { CoreBus.request("session.reconnect") }
+                    }
+                }
+            }
+            netCallback = cb
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
+                cb
+            )
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -96,6 +122,7 @@ class ExEngineService : Service() {
                     val socket = ExwaSocket(port)
                     CoreBus.attach(socket)
                     _state.value = EngineState.RUNNING
+                    reconcileLinkedState()
                 } else {
                     // allow the next service start to retry — the UI status
                     // loop calls start() again when it sees ERROR
@@ -105,6 +132,29 @@ class ExEngineService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    /**
+     * The app must NEVER sit on the home screen while the core is not
+     * registered — a stale `linked=true` after a failed link made the whole
+     * session look dead. Reconcile prefs against the engine's truth.
+     */
+    private fun reconcileLinkedState() {
+        scope.launch {
+            kotlinx.coroutines.delay(1_500) // give the socket a beat to open
+            runCatching {
+                val snap = CoreBus.request("pair.status")
+                val registered = snap.optJSONObject("result")?.optBoolean("registered", false) == true
+                if (!registered) {
+                    val prefs = ExwaPrefs(this@ExEngineService)
+                    val linked = prefs.linked.first()
+                    if (linked) {
+                        prefs.setLinked(false)
+                        prefs.clearPairing()
+                    }
+                }
+            }
+        }
     }
 
     private fun configJson(waVersion: IntArray?): String {
@@ -173,6 +223,13 @@ class ExEngineService : Service() {
             .build()
 
     override fun onDestroy() {
+        runCatching {
+            netCallback?.let { cb ->
+                getSystemService(ConnectivityManager::class.java)
+                    ?.unregisterNetworkCallback(cb)
+            }
+        }
+        PairGuard.end()
         runCatching { ExwaCore.stop() }
         CoreBus.detach()
         scope.cancel()

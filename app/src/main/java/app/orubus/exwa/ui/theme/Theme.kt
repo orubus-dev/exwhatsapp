@@ -8,15 +8,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
- * exwa accents. Default is Blurple — the Discord-referenced accent of the
- * monochrome login. Deliberately NOT WhatsApp green.
- *
- * The system is monochrome-first: every surface is ink or paper, and a
- * single accent colors the wave, the CTA and the live details. MONO turns
- * the accent off completely — pure black & white, alternating: dark ink on
- * paper surfaces, paper white on ink surfaces.
+ * exwa accents. Default is WhatsApp green — the exact-replica look.
+ * Blurple (the Discord-referenced accent) stays; MONO turns the accent off
+ * completely — pure black & white, alternating: dark ink on paper surfaces,
+ * paper white on ink surfaces.
  */
 enum class Accent(val id: String, val label: String, val primary: Color, val dim: Color) {
+    WHATSAPP("whatsapp", "WhatsApp", Color(0xFF00A884), Color(0xFF008F72)),
     BLURPLE("blurple", "Blurple", Color(0xFF5865F2), Color(0xFF4752C4)),
     EMERALD("emerald", "Emerald", Color(0xFF23A559), Color(0xFF1A8348)),
     AQUA("aqua", "Aqua", Color(0xFF00A8FC), Color(0xFF0283C6)),
@@ -32,7 +30,7 @@ enum class Accent(val id: String, val label: String, val primary: Color, val dim
     val isMono: Boolean get() = this == MONO
 
     companion object {
-        fun byId(id: String): Accent = entries.firstOrNull { it.id == id } ?: BLURPLE
+        fun byId(id: String): Accent = entries.firstOrNull { it.id == id } ?: WHATSAPP
     }
 }
 
@@ -98,7 +96,7 @@ fun Accent.onPaper(): Color = if (isMono) Duo.Ink else primary
 
 @Composable
 fun ExwaTheme(
-    accent: Accent = Accent.BLURPLE,
+    accent: Accent = Accent.WHATSAPP,
     darkMode: String = "dark", // system | dark | light
     content: @Composable () -> Unit
 ) {

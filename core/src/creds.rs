@@ -119,8 +119,11 @@ impl Creds {
         code
     }
 
-    pub fn set_linked(&mut self, jid: &str, lid: &str, biz_name: &str) {
-        self.registered = true;
+    /// Bind the account identity after the edge accepts the signed device
+    /// identity. Deliberately does NOT flip `registered` — only the edge's
+    /// verdict on the companion_finish IQ (or the success stanza) proves the
+    /// device is truly linked.
+    pub fn bind_me(&mut self, jid: &str, lid: &str, biz_name: &str) {
         self.pairing_code = None;
         let me = self.me.get_or_insert_with(MeEntry::default);
         me.id = jid.to_string();
@@ -213,8 +216,9 @@ mod tests {
         let code = c.start_pairing("2348092773002");
         assert_eq!(code.len(), 8);
         assert_eq!(c.me.as_ref().unwrap().id, "2348092773002@s.whatsapp.net");
-        c.set_linked("2348092773002:42@s.whatsapp.net", "998877:0@lid", "Ben");
-        assert!(c.registered);
+        c.bind_me("2348092773002:42@s.whatsapp.net", "998877:0@lid", "Ben");
+        assert!(c.me.is_some());
+        assert!(!c.registered);
         assert!(c.pairing_code.is_none());
         assert_eq!(c.me.as_ref().unwrap().lid, "998877:0@lid");
     }

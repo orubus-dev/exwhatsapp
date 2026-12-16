@@ -144,6 +144,53 @@
   .ver-pill { font-family:var(--mono); font-size:12px; color:rgba(255,255,255,0.6); border:1px solid rgba(255,255,255,0.16);
               border-radius:999px; padding:6px 12px; display:inline-flex; gap:8px; align-items:center; }
   .ver-pill .ok { width:7px; height:7px; border-radius:50%; background:var(--blurple); }
+
+  /* ---------- mobile — the site must fit a 360px screen perfectly ---------- */
+  @media (max-width:560px) {
+    .wrap { padding:0 18px; }
+    nav { background:rgba(10,11,13,0.9); }
+    .navrow { height:56px; gap:12px; }
+    .brand { font-size:15px; }
+    .nav-cta { padding:8px 13px !important; font-size:12.5px !important; border-radius:10px !important; }
+    .btn { padding:13px 18px; font-size:14px; }
+    section { padding:60px 0; }
+    .features { padding:60px 0 54px; }
+    .uisection { padding:64px 0; }
+    .howto { padding:60px 0; }
+    .hero { padding:44px 0 0; }
+    .hero-grid { gap:26px; }
+    .hero h1 { font-size:clamp(34px,9.5vw,44px); letter-spacing:-0.8px; margin:12px 0 16px; }
+    .hero p.sub { font-size:15.5px; }
+    .hero .actions { margin-top:22px; }
+    .hero .actions .btn { flex:1 1 100%; justify-content:center; }
+    .hero-meta { margin-top:24px; }
+    .hero-shot { width:100%; display:flex; justify-content:center; }
+    .phone { width:min(74vw, 250px); transform:none; }
+    .hero-wave { height:64px; margin-top:-14px; }
+    .strip { padding:14px 0; }
+    .strip .row { gap:8px; justify-content:flex-start; }
+    .strip span { font-size:12.5px; }
+    .grid { margin-top:30px; gap:14px; }
+    .card { padding:18px; }
+    .ui-grid { gap:30px; margin-top:28px; }
+    .shots { flex-wrap:wrap; gap:16px; }
+    .shot-phone { width:min(62vw, 220px); }
+    .shot-phone:first-child { transform:none; }
+    .shot-phone:last-child { transform:none; }
+    .ui-points { margin-top:20px; }
+    .ui-point p { font-size:14px; }
+    .swatches { margin-top:20px; gap:10px; }
+    .swatch { width:30px; height:30px; }
+    .steps { margin-top:30px; }
+    .step-card { padding:18px; }
+    .sec-grid { margin-top:30px; }
+    .sec-card { padding:18px; }
+    .faq-item { padding:16px 18px; }
+    .faq-item p { font-size:13.5px; }
+    footer { padding:34px 0 44px; }
+    .foot { flex-direction:column; align-items:flex-start; gap:12px; }
+    .disclaimer { font-size:11.5px; }
+  }
 </style>
 </head>
 <body>
@@ -264,12 +311,13 @@
           inside the app, switchable to flat Material whenever you want it.
         </p>
         <div class="ui-points">
-          <div class="ui-point"><span class="dot"></span><p><b>Nine accents.</b> Blurple by default — Discord-referenced, never random. Emerald, Aqua, Gold, Crimson, Fuchsia, Lavender, Mint, Moon Chrome.</p></div>
+          <div class="ui-point"><span class="dot"></span><p><b>The home is a 1:1 of WhatsApp on iOS.</b> Floating glass tab bar, blue outgoing bubbles, the grouped You page — and liquid-glass long-press menus on chats and messages.</p></div>
+          <div class="ui-point"><span class="dot"></span><p><b>Ten accents.</b> WhatsApp green by default — the exact-replica look. Blurple (Discord-referenced), Emerald, Aqua, Gold, Crimson, Fuchsia, Lavender, Mint, Moon Chrome.</p></div>
           <div class="ui-point"><span class="dot"></span><p><b>Monochrome mode.</b> Pure black &amp; white with alternating surfaces — the accent steps aside completely.</p></div>
-          <div class="ui-point"><span class="dot"></span><p><b>Brutalist ink.</b> 2dp borders, hard shadows, honest type — the pairing code is 36px monospace and impossible to miss.</p></div>
           <div class="ui-point"><span class="dot"></span><p><b>Snapshot everything.</b> Settings live in DataStore; the app resumes exactly where you left it.</p></div>
         </div>
         <div class="swatches">
+          <span class="swatch" style="background:#00A884" title="WhatsApp"></span>
           <span class="swatch" style="background:#5865F2" title="Blurple"></span>
           <span class="swatch" style="background:#23A559" title="Emerald"></span>
           <span class="swatch" style="background:#00A8FC" title="Aqua"></span>
@@ -295,7 +343,7 @@
     <div class="steps">
       <div class="step-card"><div class="n">STEP 01</div><h3>Type your number</h3><p>Pick the country, enter the number. exwa fetches a live web client version and opens the secure channel.</p></div>
       <div class="step-card"><div class="n">STEP 02</div><h3>Get the code</h3><p>The engine performs the real Noise handshake with WhatsApp's edge and shows your 8-character code.</p></div>
-      <div class="step-card"><div class="n">STEP 03</div><h3>Paste in WhatsApp</h3><p>WhatsApp → Settings → Linked devices → Link with phone number instead. Paste, confirm.</p></div>
+      <div class="step-card"><div class="n">STEP 03</div><h3>Paste in WhatsApp</h3><p>WhatsApp → Settings → Linked devices → Link with phone number instead. Paste, confirm — exwa stays alive in the background with a wake lock until the link lands.</p></div>
       <div class="step-card"><div class="n">STEP 04</div><h3>You're linked</h3><p>exwa flips to Linked on its own — messages, notifications and the privacy pipeline switch on.</p></div>
     </div>
   </div>

@@ -2,6 +2,7 @@ package app.orubus.exwa.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,21 +12,36 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.KeyboardVoice
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Reply
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,8 +53,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,25 +70,42 @@ import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.data.Json
 import app.orubus.exwa.data.Message
 import app.orubus.exwa.data.TimeFmt
+import app.orubus.exwa.glass.glassPanel
 import app.orubus.exwa.ui.components.Avatar
-import app.orubus.exwa.ui.components.ExwaTopBar
-import app.orubus.exwa.ui.glass.blurScreen
-import app.orubus.exwa.ui.glass.glassPanel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
 
-private val reactions = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+// iOS WhatsApp dark chat palette — sampled from the reference shots
+private val WallpaperTop = Color(0xFF12161C)
+private val WallpaperMid = Color(0xFF14161A)
+private val WallpaperBottom = Color(0xFF2C2A20)
+private val BubbleIn = Color(0xFF232629)
+private val BubbleOutTop = Color(0xFF2569C4)
+private val BubbleOutBottom = Color(0xFF1D5BAE)
+private val ChatTextPrimary = Color(0xFFF2F5F3)
+private val ChatTextSecondary = Color(0xFF9BA5A0)
+private val HeaderSurface = Color(0xFF16191D)
+
+private val reactionRow = listOf("👍", "❤️", "😂", "😮", "😢", "🙏", "💜")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val accent = MaterialTheme.colorScheme.primary
 
     var messages by remember { mutableStateOf(listOf<Message>()) }
     var input by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Message?>(null) }
+    var replyTo by remember { mutableStateOf<Message?>(null) }
+
+    val chatTitle = chatId.substringBefore("@").let { digits ->
+        if (digits.length in 8..15) "+${digits.dropLast(10)} ${digits.takeLast(10)}".replace("  ", " ").trim() else digits
+    }
 
     // ---- snapshot: the half-typed message survives app exit -------------
     val savedDraft by prefs.chatDraft(chatId).collectAsStateWithLifecycle(initialValue = "")
@@ -82,7 +121,9 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
 
     LaunchedEffect(chatId) {
         runCatching {
-            val res = CoreBus.request("messages.recent", JSONObject().put("chatId", chatId).put("limit", 100))
+            val res = withContext(Dispatchers.IO) {
+                CoreBus.request("messages.recent", JSONObject().put("chatId", chatId).put("limit", 100))
+            }
             val arr = res.optJSONObject("result")?.optJSONArray("messages")
             if (arr != null) messages = Json.messages(arr)
         }
@@ -110,68 +151,164 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
     }
 
     Box(Modifier.fillMaxSize()) {
+        // the chat wallpaper — the same dark blue-to-haze wash iOS shows
         Column(
             Modifier
                 .fillMaxSize()
-                .blurScreen(selected != null)
-        ) {
-            ExwaTopBar(
-                title = chatId.substringBefore("@"),
-                subtitle = if (CoreBus.connected) "online" else "reconnecting…",
-                onBack = onBack,
-                menuItems = listOf(
-                    "View contact" to {},
-                    "Search" to {},
-                    "Mute" to {},
-                    "Clear chat" to { messages = emptyList() }
+                .background(
+                    Brush.verticalGradient(
+                        listOf(WallpaperTop, WallpaperMid, WallpaperBottom)
+                    )
                 )
-            )
+        ) {
+            // ---- header — glass-dark strip like the iOS chat ---------------
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .background(HeaderSurface.copy(alpha = 0.97f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack, "back",
+                        tint = ChatTextPrimary, modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Avatar(chatTitle, size = 38.dp, accentIndex = chatId.hashCode())
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        chatTitle,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = ChatTextPrimary
+                    )
+                    Text(
+                        if (CoreBus.connected) "online" else "reconnecting…",
+                        fontSize = 12.sp,
+                        color = ChatTextSecondary
+                    )
+                }
+                RoundChatIcon { Icon(Icons.Filled.Videocam, "video", tint = ChatTextPrimary, modifier = Modifier.size(21.dp)) }
+                Spacer(Modifier.width(8.dp))
+                RoundChatIcon { Icon(Icons.Filled.MoreHoriz, "menu", tint = ChatTextPrimary, modifier = Modifier.size(20.dp)) }
+            }
 
+            // ---- messages ----------------------------------------------------
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items(messages, key = { it.id }) { msg ->
                     MessageBubble(
                         msg = msg,
+                        accent = accent,
                         onLongPress = { selected = msg }
                     )
                 }
+                item { Spacer(Modifier.height(6.dp)) }
             }
 
+            // ---- composer — +, pill, camera, mic/send -------------------------
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
                     .imePadding()
-                    .glassPanel(RoundedCornerShape(26.dp)),
+                    .navigationBarsPadding(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = { Text("Message") },
-                    modifier = Modifier
+                RoundChatIcon(dark = false) {
+                    Icon(Icons.Filled.Add, "attach", tint = ChatTextPrimary, modifier = Modifier.size(23.dp))
+                }
+                Spacer(Modifier.width(7.dp))
+                Column(
+                    Modifier
                         .weight(1f)
-                        .padding(start = 6.dp),
-                    maxLines = 4
-                )
-                Spacer(Modifier.width(8.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(HeaderSurface)
+                        .padding(horizontal = 14.dp, vertical = 2.dp)
+                ) {
+                    replyTo?.let { q ->
+                        Row(
+                            Modifier
+                                .padding(top = 6.dp)
+                                .fillMaxWidth()
+                                .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(3.dp)
+                                    .height(26.dp)
+                                    .background(accent)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(q.body.take(60), fontSize = 12.sp, color = ChatTextSecondary, maxLines = 1)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Icon(
+                                Icons.Filled.Delete, "cancel reply",
+                                tint = ChatTextSecondary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickableCompat(onClick = { replyTo = null })
+                            )
+                        }
+                    }
+                    BasicTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        singleLine = false,
+                        maxLines = 4,
+                        textStyle = TextStyle(fontSize = 15.sp, color = ChatTextPrimary),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 11.dp),
+                        decorationBox = { inner ->
+                            Box {
+                                if (input.isEmpty()) {
+                                    Text("Message", fontSize = 15.sp, color = ChatTextSecondary)
+                                }
+                                inner()
+                            }
+                        }
+                    )
+                }
+                Spacer(Modifier.width(7.dp))
+                RoundChatIcon(dark = false) {
+                    Icon(Icons.Filled.CameraAlt, "camera", tint = ChatTextPrimary, modifier = Modifier.size(21.dp))
+                }
+                Spacer(Modifier.width(7.dp))
                 Box(
                     Modifier
+                        .size(42.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .padding(12.dp)
-                        .combinedClickableCompat(
-                            onClick = {
-                                val text = input.trim()
-                                if (text.isNotEmpty()) {
-                                    scope.launch {
-                                        runCatching {
+                        .background(if (input.isNotBlank()) accent else Color(0xFF25D366))
+                        .combinedClickableCompat(onClick = {
+                            val text = input.trim()
+                            if (text.isNotEmpty()) {
+                                scope.launch {
+                                    runCatching {
+                                        withContext(Dispatchers.IO) {
                                             CoreBus.request(
                                                 "messages.send",
                                                 JSONObject()
@@ -179,75 +316,103 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                                                     .put("text", text)
                                             )
                                         }
-                                        input = ""
-                                        prefs.clearChatDraft(chatId)
                                     }
+                                    input = ""
+                                    replyTo = null
+                                    prefs.clearChatDraft(chatId)
                                 }
                             }
-                        )
+                        }),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Filled.Send,
+                        if (input.isNotBlank()) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
                         contentDescription = "send",
-                        tint = MaterialTheme.colorScheme.onPrimary
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                Spacer(Modifier.width(10.dp))
             }
         }
 
-        // message long-press: reactions + context actions over a blurred backdrop
+        // ---- long-press: glass reaction bar + iOS menu over blurred screen ----
         selected?.let { target ->
             Box(
                 Modifier
                     .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
                     .combinedClickableCompat(onClick = { selected = null }),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.BottomStart
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.padding(16.dp)) {
+                    // reaction bar — the glass pill with 7 emoji + more
                     Row(
                         Modifier
-                            .glassPanel(RoundedCornerShape(30.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .glassPanel(RoundedCornerShape(32.dp), dark = true, intensity = 1.3f)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        reactions.forEach { r ->
+                        reactionRow.forEach { r ->
                             Text(
                                 r,
                                 fontSize = 26.sp,
                                 modifier = Modifier.combinedClickableCompat(onClick = {
                                     scope.launch {
                                         runCatching {
-                                            CoreBus.request(
-                                                "messages.react",
-                                                JSONObject()
-                                                    .put("chatId", target.chatId)
-                                                    .put("id", target.id)
-                                                    .put("emoji", r)
-                                            )
+                                            withContext(Dispatchers.IO) {
+                                                CoreBus.request(
+                                                    "messages.react",
+                                                    JSONObject()
+                                                        .put("chatId", target.chatId)
+                                                        .put("id", target.id)
+                                                        .put("emoji", r)
+                                                )
+                                            }
                                         }
                                     }
                                     selected = null
                                 })
                             )
                         }
+                        Text(
+                            "+",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ChatTextPrimary,
+                            modifier = Modifier.combinedClickableCompat(onClick = { selected = null })
+                        )
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.height(10.dp))
+                    // the iOS menu — Reply / Reply privately / Forward / Copy / Delete / More…
                     Column(
                         Modifier
-                            .glassPanel(RoundedCornerShape(24.dp))
-                            .padding(20.dp)
+                            .width(290.dp)
+                            .glassPanel(RoundedCornerShape(30.dp), dark = true, intensity = 1.25f)
+                            .padding(vertical = 8.dp)
                     ) {
-                        Text("Copy", fontSize = 16.sp, modifier = Modifier.combinedClickableCompat(onClick = {
+                        MessageMenuRow(Icons.Filled.Reply, "Reply") {
+                            replyTo = target
+                            selected = null
+                        }
+                        MessageMenuRow(Icons.Filled.Reply, "Reply privately") { selected = null }
+                        MessageMenuRow(Icons.Filled.SwapHoriz, "Forward") { selected = null }
+                        MessageMenuRow(Icons.Filled.ContentCopy, "Copy") {
                             clipboard.setText(AnnotatedString(target.body))
                             selected = null
-                        }))
-                        Spacer(Modifier.width(12.dp))
-                        Text("Delete for me", fontSize = 16.sp, modifier = Modifier.combinedClickableCompat(onClick = {
+                        }
+                        MessageMenuRow(Icons.Filled.Delete, "Delete", tint = Color(0xFFFF6961)) {
                             messages = messages.filterNot { it.id == target.id }
                             selected = null
-                        }))
+                        }
+                        Box(
+                            Modifier
+                                .padding(horizontal = 18.dp, vertical = 2.dp)
+                                .fillMaxWidth()
+                                .height(0.6.dp)
+                                .background(Color.White.copy(alpha = 0.12f))
+                        )
+                        MessageMenuRow(Icons.Filled.MoreHoriz, "More…") { selected = null }
                     }
                 }
             }
@@ -255,9 +420,24 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
     }
 }
 
+@Composable
+private fun RoundChatIcon(dark: Boolean = true, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(
+                if (dark) Color.White.copy(alpha = 0.09f)
+                else HeaderSurface
+            )
+            .clickable(onClick = {}),
+        contentAlignment = Alignment.Center
+    ) { content() }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(msg: Message, onLongPress: () -> Unit) {
+private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) {
     val mine = msg.fromMe
     val bubbleShape = RoundedCornerShape(
         topStart = if (mine) 18.dp else 4.dp,
@@ -265,62 +445,113 @@ private fun MessageBubble(msg: Message, onLongPress: () -> Unit) {
         bottomStart = 18.dp,
         bottomEnd = if (mine) 4.dp else 18.dp
     )
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 1.dp),
-        horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 1.dp),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
     ) {
-        Box(
-            Modifier
-                .then(if (mine) Modifier.background(MaterialTheme.colorScheme.primary, bubbleShape)
-                       else Modifier.glassPanel(bubbleShape, dark = true))
-                .combinedClickableCompat(onClick = {}, onLongClick = onLongPress)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            Column {
-                if (msg.deleted) {
-                    Text(
-                        "deleted · recovered by anti-delete",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (mine) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
-                                else MaterialTheme.colorScheme.primary
-                    )
-                }
-                if (msg.viewOnce) {
-                    Text(
-                        "view once · kept",
-                        fontSize = 10.sp,
-                        color = if (mine) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
-                                else MaterialTheme.colorScheme.primary
-                    )
-                }
-                Text(
-                    msg.body.ifBlank { if (msg.kind != "text") "[${msg.kind}]" else "" },
-                    color = if (mine) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onBackground,
-                    fontSize = 15.sp
+        if (msg.deleted) {
+            // iOS deleted-message pill
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF1B1E21))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Filled.Check, null,
+                    tint = ChatTextSecondary,
+                    modifier = Modifier.size(13.dp)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        TimeFmt.short(msg.ts),
-                        fontSize = 9.sp,
-                        color = if (mine) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f)
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (mine) {
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            if (msg.status == "read") Icons.Filled.DoneAll else Icons.Filled.Check,
-                            contentDescription = msg.status,
-                            tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f),
-                            modifier = Modifier.width(13.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "This message was deleted",
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    color = ChatTextSecondary
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    TimeFmt.short(msg.ts),
+                    fontSize = 10.sp,
+                    color = ChatTextSecondary.copy(alpha = 0.7f)
+                )
+            }
+            return@Row
+        }
+        Column(
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+        ) {
+            Box(
+                Modifier
+                    .widthIn(max = 300.dp)
+                    .then(
+                        if (mine) Modifier.background(
+                            Brush.verticalGradient(listOf(BubbleOutTop, BubbleOutBottom)),
+                            bubbleShape
                         )
+                        else Modifier.background(BubbleIn, bubbleShape)
+                    )
+                    .combinedClickableCompat(onClick = {}, onLongClick = onLongPress)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Column {
+                    if (msg.viewOnce) {
+                        Text(
+                            "view once · kept by anti-burn",
+                            fontSize = 10.sp,
+                            color = if (mine) Color.White.copy(alpha = 0.75f) else accent
+                        )
+                    }
+                    Text(
+                        msg.body.ifBlank { if (msg.kind != "text") "[${msg.kind}]" else "" },
+                        color = if (mine) Color.White else ChatTextPrimary,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp
+                    )
+                    Row(
+                        Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            TimeFmt.short(msg.ts),
+                            fontSize = 10.sp,
+                            color = if (mine) Color.White.copy(alpha = 0.72f)
+                                    else ChatTextSecondary
+                        )
+                        if (mine) {
+                            Spacer(Modifier.width(3.dp))
+                            Icon(
+                                if (msg.status == "read") Icons.Filled.DoneAll else Icons.Filled.Check,
+                                contentDescription = msg.status,
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MessageMenuRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(label, fontSize = 15.sp, color = tint)
     }
 }
 

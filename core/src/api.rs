@@ -106,6 +106,13 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
 
         "pair.status" => Ok(crate::session::pair_status(shared).await),
 
+        // network is back / app resumed: kick the session loop into
+        // reconnecting right now instead of waiting out the backoff
+        "session.reconnect" => {
+            shared.reconnect.notify_one();
+            Ok(json!({ "nudged": true }))
+        }
+
         "chats.list" => {
             let limit = params.get("limit").and_then(|l| l.as_i64()).unwrap_or(100);
             let db = shared.db.lock().unwrap();
