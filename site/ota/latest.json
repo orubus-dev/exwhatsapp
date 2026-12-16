@@ -1,8 +1,8 @@
 {
-  "version": "0.1.6",
-  "code": 7,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.6.apk",
-  "sha256": "8ac12ba78de36d2e564cb45c874ba119c79463824220755bad3815c25e3e966c",
-  "notes": "linking that survives you leaving the app: registered flips only on the edge's verdict (no more fake logged-in home), wake lock + auto re-issued codes during pairing, background-activity glass gate, post-link popup, instant resume when the network returns, crash-loop after clear-storage fixed, 1:1 iOS home with liquid-glass long-press menus, WhatsApp green default accent, exwa media folders auto-created. 11,389,292 B",
+  "version": "0.1.6.1",
+  "code": 8,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.6.1.apk",
+  "sha256": "a30074a67c0f6ee58eb2189e4a478f71a7c4f90108211f50665c22098ff6ce5c",
+  "notes": "the all-versions startup fix (bug-fix patch): exwa no longer touches the disk on the main thread at launch — the loading screen always advances, on any storage; prefs reads degrade to defaults on any I/O error and writes never crash (the real 'app keeps closing' loop); new crash net dumps crash stacks and main-thread stalls to an on-device report you can copy; safe mode opens a plain recovery screen after two broken launches, with one-tap report copy and one-tap full reset; reinstall now means a truly clean start (volatile state no longer rides backups). 11,390,504 B",
   "minCode": 1
 }
