@@ -46,11 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -71,6 +70,11 @@ import app.orubus.exwa.data.ExwaCore
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.engine.EngineState
 import app.orubus.exwa.engine.ExEngineService
+import app.orubus.exwa.ui.components.flowingWave
+import app.orubus.exwa.ui.components.rememberWavePhase
+import app.orubus.exwa.ui.theme.Accent
+import app.orubus.exwa.ui.theme.onInk
+import app.orubus.exwa.ui.theme.onPaper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -86,9 +90,6 @@ import org.json.JSONObject
 private val Ink = Color(0xFF0A0B0D)
 /** paper white — the bottom half of the canvas */
 private val Paper = Color(0xFFFFFFFF)
-/** the single accent — Discord blurple, no random colors */
-private val Blurple = Color(0xFF5865F2)
-private val BlurpleDeep = Color(0xFF4752C4)
 private val Muted = Color(0xFF6C7280)
 
 // ---------------------------------------------------------------------------
@@ -98,6 +99,7 @@ private val Muted = Color(0xFF6C7280)
 private fun shortError(raw: String): String = when {
     raw.contains("core socket", true) -> "Engine starting"
     raw.contains("not running", true) -> "Engine starting"
+    raw.contains("not permitted", true) -> "Engine starting"
     raw.contains("Offline", true) -> "Reaching WhatsApp"
     raw.contains("Timed out", true) || raw.contains("timeout", true) -> "Timed out"
     raw.contains("refused", true) || raw.contains("not-authorized", true) -> "Code refused"
@@ -115,32 +117,63 @@ private fun retryable(raw: String): Boolean {
 }
 
 /**
- * TRUE engine readiness: the core ANSWERS. Not the WhatsApp transport —
- * that can only come up after linking.
+ * TRUE engine readiness — the core ANSWERS, by whatever path works.
+ *
+ * Two paths, tried in order:
+ *   1. the live core socket (normal operation)
+ *   2. a direct JNI round-trip into the core
+ *
+ * The second path is what makes the login bulletproof: even if the socket
+ * can never come up, the UI still knows the engine itself is alive and the
+ * pairing request can still go straight into the core.
  */
-private suspend fun engineAlive(): Boolean = runCatching {
-    withContext(Dispatchers.IO) {
-        val res = CoreBus.request("ping")
-        res.optBoolean("ok", true)
-    }
-}.getOrDefault(false)
+private suspend fun engineAlive(): Boolean {
+    // 1) socket
+    val viaSocket = runCatching {
+        withContext(Dispatchers.IO) { CoreBus.request("ping").optBoolean("ok", true) }
+    }.getOrDefault(false)
+    if (viaSocket) return true
+    // 2) direct JNI — never depends on the socket
+    return runCatching {
+        withContext(Dispatchers.IO) {
+            val res = ExwaCore.request(
+                """{"id":"ui-alive","method":"ping","params":{}}"""
+            )
+            JSONObject(res).optBoolean("ok", false)
+        }
+    }.getOrDefault(false)
+}
 
-/** Full ping snapshot: transport + registration for the status pill. */
-private suspend fun pingSnapshot(): JSONObject? = runCatching {
-    withContext(Dispatchers.IO) { CoreBus.request("ping") }
-}.getOrNull()
+/**
+ * Full ping snapshot: transport + registration for the status pill.
+ * Socket first, direct JNI as the fallback — one response shape either way.
+ */
+private suspend fun pingSnapshot(): JSONObject? {
+    val viaSocket = runCatching {
+        withContext(Dispatchers.IO) { CoreBus.request("ping") }
+    }.getOrNull()
+    if (viaSocket != null) return viaSocket
+    return runCatching {
+        withContext(Dispatchers.IO) {
+            JSONObject(
+                ExwaCore.request(
+                    """{"id":"ui-snap","method":"ping","params":{}}"""
+                )
+            )
+        }
+    }.getOrNull()
+}
 
 // ---------------------------------------------------------------------------
-//  PairScreen — full screen, monochrome + blurple, wavy demarcation
+//  PairScreen — full screen, monochrome + accent, flowing wave
 // ---------------------------------------------------------------------------
 
 /**
  * Login, WhatsApp-style — full screen duotone: ink-black top half holding
- * the brand + the country bar, paper-white bottom half holding the number
- * field, the accent CTA and the linking code. The two halves meet in a
- * wavy demarcation traced with the accent. No glass, no shaders here —
- * the login must be instant and unshakeable on every device; the Orubus
- * liquid glass lives in the app behind the login.
+ * the brand, the title and the country bar; paper-white bottom half holding
+ * the number field, the accent CTA and the linking code. The halves meet in
+ * a flowing, never-static wave traced with the accent. No glass, no shaders
+ * here — the login must be instant and unshakeable on every device.
  */
 @Composable
 fun PairScreen(prefs: ExwaPrefs) {
@@ -158,11 +191,35 @@ fun PairScreen(prefs: ExwaPrefs) {
     var copied by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableStateOf(0) }
 
+    // the one accent — from settings, monochrome alternates ink/paper
+    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
+    val accent = Accent.byId(accentId)
+    val accentOnInk = accent.onInk()
+    val accentOnPaper = accent.onPaper()
+
+    // the flowing demarcation — drifting phase, two superposed sines
+    val phase = rememberWavePhase()
+
     val engineState by ExEngineService.state.collectAsStateWithLifecycle()
 
     val savedIso by prefs.countryIso.collectAsStateWithLifecycle(initialValue = "NG")
     LaunchedEffect(savedIso) {
         CountryData.byIso(savedIso)?.let { country = it }
+    }
+
+    // ---- snapshot: the half-typed number survives app exit ----------------
+    val savedNational by prefs.pairNational.collectAsStateWithLifecycle(initialValue = "")
+    LaunchedEffect(savedNational) {
+        // restore only when the field is untouched — never clobber typing
+        if (national.isEmpty() && savedNational.isNotBlank() && code == null) {
+            national = savedNational
+        }
+    }
+    LaunchedEffect(national) {
+        if (national.isNotEmpty()) {
+            delay(250) // debounce: save the snapshot after typing settles
+            prefs.setPairNational(national)
+        }
     }
 
     // ---- restore an in-flight pairing after the app came back -----------
@@ -174,7 +231,9 @@ fun PairScreen(prefs: ExwaPrefs) {
             val ageMs = System.currentTimeMillis() - savedAt
             if (ageMs < 10 * 60_000L) {
                 code = savedCode
-                national = savedPhone.removePrefix("+${country.dial}")
+                if (national.isEmpty()) {
+                    national = savedPhone.removePrefix("+${country.dial}")
+                }
                 secondsLeft = ((10 * 60_000L - ageMs) / 1000L).toInt().coerceIn(10, 600)
             }
         }
@@ -190,12 +249,14 @@ fun PairScreen(prefs: ExwaPrefs) {
             val registered = snap?.optJSONObject("result")?.optBoolean("registered", false) == true ||
                 snap?.optBoolean("registered", false) == true
             status = when {
-                engineState == EngineState.STARTING || !alive -> "Starting engine"
                 registered -> "Linked"
-                transport -> "Ready — get your code"
-                else -> "Reaching WhatsApp"
+                transport && alive -> "Ready — get your code"
+                engineState == EngineState.ERROR -> "Engine error — restarting"
+                alive -> "Reaching WhatsApp"
+                else -> "Starting engine"
             }
             if (registered) prefs.setLinked(true, "+${country.dial}${national}")
+            if (engineState == EngineState.ERROR) ExEngineService.start(ctx) // self-heal
             delay(if (registered) 5_000 else 1_500)
         }
     }
@@ -249,7 +310,8 @@ fun PairScreen(prefs: ExwaPrefs) {
         while (isActive && code != null) {
             delay(3_000)
             val snap = pingSnapshot()
-            val registered = snap?.optBoolean("registered", false) == true
+            val registered = snap?.optBoolean("registered", false) == true ||
+                snap?.optJSONObject("result")?.optBoolean("registered", false) == true
             if (registered) {
                 busy = false
                 prefs.setLinked(true, "+${country.dial}${national}")
@@ -266,7 +328,9 @@ fun PairScreen(prefs: ExwaPrefs) {
                 showPicker = false
                 scope.launch { prefs.setCountryIso(c.iso) }
             },
-            onBack = { showPicker = false }
+            onBack = { showPicker = false },
+            accentOnPaper = accentOnPaper,
+            accentDim = accent.onPaper()
         )
         return
     }
@@ -285,43 +349,20 @@ fun PairScreen(prefs: ExwaPrefs) {
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
-            // ═══════════════ INK HALF ═══════════════
+            // ═══════════════ INK HALF — flowing wave bottom ═══════════════
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .drawBehind {
-                        // wavy demarcation — the ink half bleeds into the
-                        // paper half across two gentle humps, traced once
-                        // with the accent. Static: zero per-frame cost.
-                        val w = size.width
-                        val h = size.height
-                        val base = h - 66.dp.toPx()
-                        val amp = 20.dp.toPx()
-                        val wave = Path().apply {
-                            moveTo(0f, 0f)
-                            lineTo(0f, base)
-                            cubicTo(w * 0.16f, base - amp * 1.1f, w * 0.34f, base + amp * 1.25f, w * 0.52f, base + amp * 0.1f)
-                            cubicTo(w * 0.70f, base - amp * 0.95f, w * 0.84f, base + amp * 0.9f, w, base - amp * 0.45f)
-                            lineTo(w, 0f)
-                            close()
-                        }
-                        drawPath(wave, Ink)
-                        val edge = Path().apply {
-                            moveTo(0f, base)
-                            cubicTo(w * 0.16f, base - amp * 1.1f, w * 0.34f, base + amp * 1.25f, w * 0.52f, base + amp * 0.1f)
-                            cubicTo(w * 0.70f, base - amp * 0.95f, w * 0.84f, base + amp * 0.9f, w, base - amp * 0.45f)
-                        }
-                        drawPath(edge, Blurple, style = Stroke(width = 2.5.dp.toPx()))
-                    }
+                    .flowingWave(ink = Ink, edge = accentOnInk, phase = phase)
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(horizontal = 24.dp)
-                        .padding(bottom = 132.dp) // clears the highest wave crest
+                        .padding(bottom = 118.dp) // clears the highest wave crest
                 ) {
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(22.dp))
 
                     // ---- brand row ----
                     Row(
@@ -341,26 +382,11 @@ fun PairScreen(prefs: ExwaPrefs) {
                             letterSpacing = 1.5.sp,
                             color = Color.White
                         )
-                        Spacer(Modifier.weight(1f))
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                                .clickable { }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                "Login",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White.copy(alpha = 0.85f)
-                            )
-                        }
                     }
 
-                    Spacer(Modifier.height(42.dp))
+                    Spacer(Modifier.height(40.dp))
 
-                    // ---- title ----
+                    // ---- title — nothing else, plain and simple ----
                     Text(
                         "Link your WhatsApp",
                         fontSize = 33.sp,
@@ -369,16 +395,8 @@ fun PairScreen(prefs: ExwaPrefs) {
                         color = Color.White,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Type your number, paste the code in WhatsApp. Pairing keeps running while you switch apps — come back and you're in.",
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        color = Color.White.copy(alpha = 0.68f),
-                        modifier = Modifier.fillMaxWidth()
-                    )
 
-                    Spacer(Modifier.height(32.dp))
+                    Spacer(Modifier.height(30.dp))
 
                     // ---- country bar (lives in the ink half) ----
                     Row(
@@ -421,7 +439,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                     .padding(horizontal = 24.dp)
                     .navigationBarsPadding()
             ) {
-                Spacer(Modifier.height(40.dp)) // clears the deepest wave dip
+                Spacer(Modifier.height(36.dp)) // clears the deepest wave dip
 
                 if (code == null) {
                     // ---- phone number field — ink border, impossible to miss
@@ -434,7 +452,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                                     color = Ink,
                                     topLeft = Offset(4.dp.toPx(), 6.dp.toPx()),
                                     size = size,
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(18.dp.toPx())
+                                    cornerRadius = CornerRadius(18.dp.toPx())
                                 )
                             }
                             .background(Paper, RoundedCornerShape(18.dp))
@@ -458,7 +476,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                                 fontWeight = FontWeight.SemiBold,
                                 color = Ink
                             ),
-                            cursorBrush = SolidColor(Blurple),
+                            cursorBrush = SolidColor(accentOnPaper),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             decorationBox = { inner ->
                                 Box(Modifier.padding(vertical = 16.dp)) {
@@ -478,7 +496,7 @@ fun PairScreen(prefs: ExwaPrefs) {
 
                     Spacer(Modifier.height(20.dp))
 
-                    // ---- CTA — blurple, ink border, hard shadow ----
+                    // ---- CTA — accent, ink border, hard shadow ----
                     val ctaShape = RoundedCornerShape(16.dp)
                     Box(
                         Modifier
@@ -488,10 +506,10 @@ fun PairScreen(prefs: ExwaPrefs) {
                                     color = Ink,
                                     topLeft = Offset(4.dp.toPx(), 6.dp.toPx()),
                                     size = size,
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(16.dp.toPx())
+                                    cornerRadius = CornerRadius(16.dp.toPx())
                                 )
                             }
-                            .background(if (national.length >= 7 && !busy) Blurple else Blurple.copy(alpha = 0.45f), ctaShape)
+                            .background(if (national.length >= 7 && !busy) accentOnPaper else accentOnPaper.copy(alpha = 0.45f), ctaShape)
                             .border(2.dp, Ink, ctaShape)
                             .clip(ctaShape)
                             .clickable(enabled = national.length >= 7 && !busy) {
@@ -508,25 +526,17 @@ fun PairScreen(prefs: ExwaPrefs) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.4.dp,
-                                color = Color.White
+                                color = Paper
                             )
                         } else {
                             Text(
                                 "Get linking code",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (national.length >= 7) Color.White else Color.White.copy(alpha = 0.75f)
+                                color = Paper
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "WhatsApp sends the code — nothing leaves your phone until then.",
-                        fontSize = 12.sp,
-                        color = Muted,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
                 } else {
                     // ---- the code ----
                     Text(
@@ -558,7 +568,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                                         center = center + Offset(3.dp.toPx(), 4.dp.toPx())
                                     )
                                 }
-                                .background(Blurple, CircleShape)
+                                .background(accentOnPaper, CircleShape)
                                 .border(2.dp, Ink, CircleShape)
                                 .clip(CircleShape)
                                 .clickable {
@@ -570,7 +580,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                             Icon(
                                 if (copied) Icons.Filled.Check else Icons.Outlined.ContentCopy,
                                 contentDescription = if (copied) "copied" else "copy code",
-                                tint = Color.White,
+                                tint = Paper,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -600,10 +610,10 @@ fun PairScreen(prefs: ExwaPrefs) {
                             color = Ink
                         )
                         Spacer(Modifier.height(10.dp))
-                        Instruction("Open WhatsApp on your phone")
-                        Instruction("Settings → Linked devices")
-                        Instruction("Link a device → Link with phone number instead")
-                        Instruction("Paste the code — done, you're in")
+                        Instruction("Open WhatsApp on your phone", accentOnPaper)
+                        Instruction("Settings → Linked devices", accentOnPaper)
+                        Instruction("Link a device → Link with phone number instead", accentOnPaper)
+                        Instruction("Paste the code — done, you're in", accentOnPaper)
                     }
 
                     Spacer(Modifier.height(16.dp))
@@ -611,7 +621,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         "Get a new code",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Blurple,
+                        color = accentOnPaper,
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
@@ -632,8 +642,8 @@ fun PairScreen(prefs: ExwaPrefs) {
                             .clip(CircleShape)
                             .background(
                                 when {
-                                    status.startsWith("Linked") -> Blurple
-                                    busy -> Blurple
+                                    status.startsWith("Linked") -> accentOnPaper
+                                    busy -> accentOnPaper
                                     else -> Color(0xFFB9BFCC)
                                 }
                             )
@@ -666,13 +676,13 @@ fun PairScreen(prefs: ExwaPrefs) {
 }
 
 @Composable
-private fun Instruction(text: String) {
+private fun Instruction(text: String, accent: Color) {
     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(Blurple)
+                .background(accent)
         )
         Spacer(Modifier.width(10.dp))
         Text(text, fontSize = 13.sp, color = Ink.copy(alpha = 0.78f))
@@ -698,7 +708,7 @@ private fun requestWithRetry(
         var lastError = ""
         while (System.currentTimeMillis() < deadline) {
             try {
-                // wait for the core to answer (not the transport!)
+                // wait for the core to answer (not the transport!) — dual path
                 var waited = 0
                 while (!engineAlive() && waited < 30_000) {
                     delay(300)
@@ -765,7 +775,12 @@ private suspend fun pairRequest(phone: String): JSONObject = withContext(Dispatc
 
 /** Full-screen country dial code picker — search + alphabetized sections. */
 @Composable
-fun CountryPickerScreen(onPick: (Country) -> Unit, onBack: () -> Unit) {
+fun CountryPickerScreen(
+    onPick: (Country) -> Unit,
+    onBack: () -> Unit,
+    accentOnPaper: Color = Color(0xFF5865F2),
+    accentDim: Color = Color(0xFF4752C4)
+) {
     var query by remember { mutableStateOf("") }
     val results = remember(query) { CountryData.search(query) }
 
@@ -831,7 +846,7 @@ fun CountryPickerScreen(onPick: (Country) -> Unit, onBack: () -> Unit) {
                     onValueChange = { query = it },
                     singleLine = true,
                     textStyle = TextStyle(fontSize = 15.sp, color = Ink, fontWeight = FontWeight.Medium),
-                    cursorBrush = SolidColor(Blurple),
+                    cursorBrush = SolidColor(accentOnPaper),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -861,7 +876,7 @@ fun CountryPickerScreen(onPick: (Country) -> Unit, onBack: () -> Unit) {
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Black,
                         letterSpacing = 2.sp,
-                        color = Blurple,
+                        color = accentOnPaper,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
                     )
                 }
@@ -890,10 +905,10 @@ fun CountryPickerScreen(onPick: (Country) -> Unit, onBack: () -> Unit) {
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Blurple.copy(alpha = 0.12f))
+                                .background(accentOnPaper.copy(alpha = 0.12f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            Text("fast", fontSize = 10.sp, color = BlurpleDeep, fontWeight = FontWeight.Bold)
+                            Text("fast", fontSize = 10.sp, color = accentDim, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

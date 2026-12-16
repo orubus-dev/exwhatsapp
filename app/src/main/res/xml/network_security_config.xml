@@ -1,9 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- exwa talks TLS to WhatsApp edge + localhost socket API only -->
+    <!-- exwa talks TLS to WhatsApp edge + HTTPS version probe only -->
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">whatsapp.com</domain>
         <domain includeSubdomains="true">whatsapp.net</domain>
     </domain-config>
+
+    <!-- The engine's local socket API lives on 127.0.0.1 inside the app
+         process: loopback is in-memory and cannot leave the phone, so
+         cleartext ws:// to localhost is safe and REQUIRED here. Without
+         this block Android silently kills every OkHttp ws:// loopback
+         handshake ("Cleartext HTTP traffic to 127.0.0.1 not permitted")
+         and the UI would never hear from the core. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+
     <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

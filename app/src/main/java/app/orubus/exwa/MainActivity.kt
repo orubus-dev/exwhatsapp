@@ -120,12 +120,27 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
 
 @Composable
 private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
+    // the app resumes on the tab the user left — part of the exit snapshot
+    val savedTab by prefs.uiTab.collectAsStateWithLifecycle(initialValue = 0)
     var current by remember { mutableStateOf(0) }
+    var restoredTab by remember { mutableStateOf(false) }
     var openChatId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(savedTab) {
+        if (!restoredTab) {
+            current = savedTab.coerceIn(0, 4)
+            restoredTab = true
+        }
+    }
 
     val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val glass = uiMode != "material"
+
+    // snapshot: remember the tab for the next launch
+    LaunchedEffect(current) {
+        if (restoredTab) prefs.setUiTab(current)
+    }
 
     val tabs = listOf(
         TabSpec("Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline),
@@ -138,7 +153,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     val screen: @Composable (Int) -> Unit = { idx ->
         when (idx) {
             0 -> ChatsScreen(openChat = { openChatId = it })
-            1 -> UpdatesScreen()
+            1 -> UpdatesScreen(prefs)
             2 -> CommunitiesScreen()
             3 -> CallsScreen()
             else -> YouScreen(prefs = prefs)
@@ -193,7 +208,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     ) { pad ->
         Box(Modifier.padding(pad)) {
             if (inChat) {
-                ChatScreen(chatId = openChatId ?: "", onBack = { openChatId = null })
+                ChatScreen(chatId = openChatId ?: "", prefs = prefs, onBack = { openChatId = null })
             } else {
                 screen(current)
             }

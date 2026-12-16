@@ -24,7 +24,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 enum class EngineState { STOPPED, STARTING, RUNNING, ERROR }
 
@@ -69,22 +73,76 @@ class ExEngineService : Service() {
             started = true
             _state.value = EngineState.STARTING
             scope.launch {
-                val cfg = JSONObject()
-                    .put("dbPath", filesDir.resolve("exwa.db").absolutePath)
-                    .put("mediaPath", filesDir.resolve("media").apply { mkdirs() }.absolutePath)
-                    .put("logsPath", filesDir.resolve("logs").apply { mkdirs() }.absolutePath)
-                val port = runCatching { ExwaCore.start(cfg.toString()) }.getOrElse { -1 }
+                // baileys-style live web version probe — the exact trick the
+                // proven generators use; a stale version is one of the few
+                // ways the edge stops answering pairing IQs. Hard-capped at
+                // 2.5s so a black-holed probe never delays engine start.
+                val waVersion = runCatching {
+                    kotlinx.coroutines.withTimeout(2_500) {
+                        withContext(Dispatchers.IO) { probeWaVersion() }
+                    }
+                }.getOrNull()
+
+                // retry the native start: a transient failure on cold boot
+                // (store lock, fs lag) must never leave the app dead
+                var port = -1
+                repeat(3) { attempt ->
+                    port = runCatching { ExwaCore.start(configJson(waVersion)) }.getOrElse { -1 }
+                    if (port > 0) return@repeat
+                    kotlinx.coroutines.delay(700L * (attempt + 1))
+                }
+
                 if (port > 0) {
                     val socket = ExwaSocket(port)
                     CoreBus.attach(socket)
                     _state.value = EngineState.RUNNING
                 } else {
+                    // allow the next service start to retry — the UI status
+                    // loop calls start() again when it sees ERROR
+                    started = false
                     _state.value = EngineState.ERROR
                 }
             }
         }
         return START_STICKY
     }
+
+    private fun configJson(waVersion: IntArray?): String {
+        val cfg = JSONObject()
+            .put("dbPath", filesDir.resolve("exwa.db").absolutePath)
+            .put("mediaPath", filesDir.resolve("media").apply { mkdirs() }.absolutePath)
+            .put("logsPath", filesDir.resolve("logs").apply { mkdirs() }.absolutePath)
+        waVersion?.let {
+            cfg.put("waVersion", org.json.JSONArray().put(it[0]).put(it[1]).put(it[2]))
+        }
+        return cfg.toString()
+    }
+
+    /**
+     * Fetch the live web client version the way baileys does: GET sw.js and
+     * pull the version tuple out of the service-worker source. Any failure
+     * returns null and the core falls back to its built-in version.
+     */
+    private fun probeWaVersion(): IntArray? = runCatching {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .build()
+        val resp = client.newCall(
+            Request.Builder()
+                .url("https://web.whatsapp.com/sw.js?version=2.3000.1058503195")
+                .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+                .build()
+        ).execute()
+        resp.use { r ->
+            val body = r.body?.string().orEmpty()
+            val m = Regex("""\[?["'](\d{1,3})["']\s*,\s*["'](\d{1,4})["']\s*,\s*["'](\d{1,12})["']\s*\]?""")
+                .find(body.substringAfterLast("VERSION"))
+                ?: Regex("""["'](\d{1,3})["']\s*,\s*["'](\d{1,4})["']\s*,\s*["'](\d{1,12})["']""")
+                    .findAll(body).lastOrNull()
+            m?.groupValues?.takeIf { it.size >= 4 }?.drop(1)?.map { it.toInt() }?.toIntArray()
+        }
+    }.getOrNull()
 
     private fun startForegroundCompat() {
         val notification = buildNotification()

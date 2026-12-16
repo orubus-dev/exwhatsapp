@@ -42,7 +42,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.orubus.exwa.data.CoreBus
+import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.data.Json
 import app.orubus.exwa.data.Message
 import app.orubus.exwa.data.TimeFmt
@@ -50,6 +52,7 @@ import app.orubus.exwa.ui.components.Avatar
 import app.orubus.exwa.ui.components.ExwaTopBar
 import app.orubus.exwa.ui.glass.blurScreen
 import app.orubus.exwa.ui.glass.glassPanel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -57,13 +60,25 @@ private val reactions = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(chatId: String, onBack: () -> Unit) {
+fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
     var messages by remember { mutableStateOf(listOf<Message>()) }
     var input by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Message?>(null) }
+
+    // ---- snapshot: the half-typed message survives app exit -------------
+    val savedDraft by prefs.chatDraft(chatId).collectAsStateWithLifecycle(initialValue = "")
+    LaunchedEffect(savedDraft) {
+        if (input.isEmpty() && savedDraft.isNotBlank()) input = savedDraft
+    }
+    LaunchedEffect(input) {
+        if (input.isNotEmpty()) {
+            delay(300) // debounce: save after typing settles
+            prefs.setChatDraft(chatId, input)
+        }
+    }
 
     LaunchedEffect(chatId) {
         runCatching {
@@ -165,6 +180,7 @@ fun ChatScreen(chatId: String, onBack: () -> Unit) {
                                             )
                                         }
                                         input = ""
+                                        prefs.clearChatDraft(chatId)
                                     }
                                 }
                             }

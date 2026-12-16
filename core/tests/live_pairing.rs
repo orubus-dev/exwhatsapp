@@ -15,6 +15,7 @@ fn live_pairing() {
         db_path: dir.join("exwa.db").to_string_lossy().into_owned(),
         media_path: dir.join("media").to_string_lossy().into_owned(),
         logs_path: dir.join("logs").to_string_lossy().into_owned(),
+        wa_version: None,
     };
     let port = exwa_core::start(cfg);
     assert!(port > 0, "engine must start");

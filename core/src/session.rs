@@ -34,7 +34,10 @@ pub const EDGE_URL: &str = "wss://web.whatsapp.com/ws/chat";
 pub const ORIGIN: &str = "https://web.whatsapp.com";
 pub const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-pub const WA_VERSION: [u32; 3] = [2, 3000, 1057620564];
+/// Fallback web client version — used only when the app layer could not
+/// probe the live one (baileys-style sw.js fetch). Kept in lockstep with
+/// what the edge currently accepts; the live probe wins whenever present.
+pub const WA_VERSION: [u32; 3] = [2, 3000, 1058503195];
 const KEEPALIVE_SECS: u64 = 30;
 const PBKDF2_ITERS: u32 = 2 << 16; // 131072 — the exact WhatsApp pairing KDF
 static TAG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -167,7 +170,11 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
     let noise_pair = creds.noise_key_pair();
     let enc_noise_pub = hs.encrypt(&noise_pair.public);
     hs.mix_shared(&noise_pair.private, &server_ephemeral);
-    let payload = build_client_payload(&creds);
+    let wa_version = *shared
+        .wa_version
+        .read()
+        .unwrap_or_else(|p| p.into_inner());
+    let payload = build_client_payload(&creds, wa_version);
     let mut payload_buf = Vec::with_capacity(payload.encoded_len());
     payload
         .encode(&mut payload_buf)
@@ -943,13 +950,13 @@ async fn upload_prekeys(
 
 // ---------------- client payload ----------------
 
-fn build_client_payload(creds: &Creds) -> ClientPayload {
+fn build_client_payload(creds: &Creds, wa_version: [u32; 3]) -> ClientPayload {
     let user_agent = proto::UserAgent {
         platform: Some(UaPlatform::Web as i32),
         app_version: Some(proto::AppVersion {
-            primary: Some(WA_VERSION[0]),
-            secondary: Some(WA_VERSION[1]),
-            tertiary: Some(WA_VERSION[2]),
+            primary: Some(wa_version[0]),
+            secondary: Some(wa_version[1]),
+            tertiary: Some(wa_version[2]),
         }),
         mcc: Some("000".into()),
         mnc: Some("000".into()),
@@ -990,7 +997,7 @@ fn build_client_payload(creds: &Creds) -> ClientPayload {
         let md5_of_version = {
             use md5::Digest;
             let mut h = md5::Md5::new();
-            h.update(format!("{}.{}.{}", WA_VERSION[0], WA_VERSION[1], WA_VERSION[2]));
+            h.update(format!("{}.{}.{}", wa_version[0], wa_version[1], wa_version[2]));
             h.finalize().to_vec()
         };
         let device_props = proto::DeviceProps {

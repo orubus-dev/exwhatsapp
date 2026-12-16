@@ -30,12 +30,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.ui.components.Avatar
 import app.orubus.exwa.ui.components.ExwaTopBar
 import app.orubus.exwa.ui.glass.GlassFab
 
 @Composable
-fun UpdatesScreen() {
+fun UpdatesScreen(prefs: ExwaPrefs? = null) {
     var composerOpen by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
@@ -140,6 +141,6 @@ fun UpdatesScreen() {
     }
 
     if (composerOpen) {
-        StatusComposer(onDismiss = { composerOpen = false })
+        StatusComposer(onDismiss = { composerOpen = false }, prefs = prefs)
     }
 }

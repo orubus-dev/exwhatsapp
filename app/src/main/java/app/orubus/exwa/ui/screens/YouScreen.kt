@@ -30,10 +30,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.orubus.exwa.BuildConfig
 import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.ExwaCore
 import app.orubus.exwa.data.ExwaPrefs
@@ -41,9 +45,9 @@ import app.orubus.exwa.ota.OtaManager
 import app.orubus.exwa.ui.components.Avatar
 import app.orubus.exwa.ui.components.ExwaTopBar
 import app.orubus.exwa.glass.ExwaGlass
-import app.orubus.exwa.glass.GlassChip
 import app.orubus.exwa.glass.glassPanel
 import app.orubus.exwa.ui.theme.Accent
+import app.orubus.exwa.ui.theme.Duo
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -59,7 +63,7 @@ fun YouScreen(prefs: ExwaPrefs) {
     val ghostLastSeen by prefs.ghostLastSeen.collectAsStateWithLifecycle(initialValue = true)
     val statusBypass by prefs.statusBypass.collectAsStateWithLifecycle(initialValue = true)
     val stickerSound by prefs.stickerSound.collectAsStateWithLifecycle(initialValue = true)
-    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "moon")
+    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val uiMode by prefs.uiMode.collectAsStateWithLifecycle(initialValue = "glass")
 
@@ -138,50 +142,38 @@ fun YouScreen(prefs: ExwaPrefs) {
         }
 
         item {
-            Section("Appearance")
-            Row(
+            Section("Accent")
+            Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 6.dp)
                     .glassPanel(RoundedCornerShape(20.dp), dark = true)
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(14.dp)
             ) {
-                Accent.entries.forEach { a ->
-                    Box(
-                        Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(a.primary)
-                            .clickable { scope.launch { prefs.setAccent(a.id) } },
-                        contentAlignment = Alignment.Center
+                // default blurple + seven accents + monochrome (ink/paper)
+                Accent.entries.chunked(5).forEach { row ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (a.id == accentId) {
-                            Box(
-                                Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.onPrimary)
-                            )
-                        }
+                        row.forEach { a -> AccentSwatch(
+                            accent = a,
+                            selected = a.id == accentId,
+                            onClick = { scope.launch { prefs.setAccent(a.id) } }
+                        ) }
                     }
+                    Spacer(Modifier.height(10.dp))
                 }
+                Text(
+                    Accent.byId(accentId).label + if (Accent.byId(accentId).isMono) " — pure black & white, alternating" else "",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("glass" to "Liquid Glass", "material" to "Material UI").forEach { (id, label) ->
-                    GlassChip(
-                        label = label,
-                        selected = uiMode == id,
-                        onClick = { scope.launch { prefs.setUiMode(id) } }
-                    )
-                }
-            }
+        }
+        item {
+            Section("Theme")
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -202,6 +194,34 @@ fun YouScreen(prefs: ExwaPrefs) {
                     ) {
                         Text(
                             mode,
+                            fontSize = 13.sp,
+                            color = if (sel) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            // surface language — liquid glass or flat material
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("glass" to "Liquid Glass", "material" to "Material UI").forEach { (id, label) ->
+                    val sel = uiMode == id
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (sel) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            .clickable { scope.launch { prefs.setUiMode(id) } }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            label,
                             fontSize = 13.sp,
                             color = if (sel) MaterialTheme.colorScheme.onPrimary
                                     else MaterialTheme.colorScheme.onSurfaceVariant
@@ -253,7 +273,7 @@ fun YouScreen(prefs: ExwaPrefs) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "exwa 0.1.1",
+                        "exwa " + BuildConfig.VERSION_NAME,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onBackground
@@ -297,7 +317,7 @@ fun YouScreen(prefs: ExwaPrefs) {
             Section("About")
             Column(Modifier.padding(horizontal = 18.dp)) {
                 Text(
-                    "exwa 0.1.1",
+                    "exwa " + BuildConfig.VERSION_NAME,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -360,4 +380,40 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChang
             )
         )
     }
+}
+
+/**
+ * One accent choice. MONO renders as a half-ink / half-paper circle — the
+ * pure black & white mode; colored accents render themselves. A ring marks
+ * the active pick.
+ */
+@Composable
+private fun AccentSwatch(accent: Accent, selected: Boolean, onClick: () -> Unit) {
+    val ring = MaterialTheme.colorScheme.onBackground
+    Box(
+        Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .drawBehind {
+                if (accent.isMono) {
+                    drawCircle(Duo.Paper)
+                    drawArc(
+                        color = Duo.Ink,
+                        startAngle = 180f,
+                        sweepAngle = 180f,
+                        useCenter = true
+                    )
+                } else {
+                    drawCircle(accent.primary)
+                }
+                if (selected) {
+                    drawCircle(
+                        color = ring,
+                        radius = size.minDimension / 2f - 2.dp.toPx(),
+                        style = Stroke(width = 2.5.dp.toPx())
+                    )
+                }
+            }
+            .clickable(onClick = onClick)
+    )
 }

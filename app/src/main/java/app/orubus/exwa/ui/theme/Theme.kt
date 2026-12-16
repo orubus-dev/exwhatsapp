@@ -10,18 +10,37 @@ import androidx.compose.ui.graphics.Color
 /**
  * exwa accents. Default is Blurple — the Discord-referenced accent of the
  * monochrome login. Deliberately NOT WhatsApp green.
+ *
+ * The system is monochrome-first: every surface is ink or paper, and a
+ * single accent colors the wave, the CTA and the live details. MONO turns
+ * the accent off completely — pure black & white, alternating: dark ink on
+ * paper surfaces, paper white on ink surfaces.
  */
 enum class Accent(val id: String, val label: String, val primary: Color, val dim: Color) {
     BLURPLE("blurple", "Blurple", Color(0xFF5865F2), Color(0xFF4752C4)),
+    EMERALD("emerald", "Emerald", Color(0xFF23A559), Color(0xFF1A8348)),
+    AQUA("aqua", "Aqua", Color(0xFF00A8FC), Color(0xFF0283C6)),
+    GOLD("gold", "Gold", Color(0xFFF0B232), Color(0xFFC28D1B)),
+    CRIMSON("crimson", "Crimson", Color(0xFFF23F43), Color(0xFFC42E32)),
+    FUCHSIA("fuchsia", "Fuchsia", Color(0xFFEB459E), Color(0xFFC02F7E)),
+    LAVENDER("lavender", "Lavender", Color(0xFFA970FF), Color(0xFF8A54D9)),
+    MINT("mint", "Mint", Color(0xFF1ABC9C), Color(0xFF149381)),
     MOON("moon", "Moon Chrome", Color(0xFFC9D6E3), Color(0xFF8FA3BC)),
-    EMBER("ember", "Ember", Color(0xFFFF8A5B), Color(0xFFC96A45)),
-    INDIGO("indigo", "Indigo", Color(0xFF8B9CFF), Color(0xFF6474C9)),
-    MINT("mint", "Mint", Color(0xFF7FE0C3), Color(0xFF58B39A)),
-    ROSE("rose", "Rose", Color(0xFFFF8FA3), Color(0xFFC96B7D));
+    MONO("mono", "Monochrome", Color(0xFF14181F), Color(0xFF14181F));
+
+    /** TRUE when this accent is the black-and-white alternating mode. */
+    val isMono: Boolean get() = this == MONO
 
     companion object {
         fun byId(id: String): Accent = entries.firstOrNull { it.id == id } ?: BLURPLE
     }
+}
+
+/** Ink & paper — the fixed duotone every screen is drawn on. */
+object Duo {
+    val Ink = Color(0xFF14181F)
+    val Paper = Color(0xFFF7F8FA)
+    val Muted = Color(0xFF6B7280)
 }
 
 private val DarkBg = Color(0xFF0A0D12)
@@ -64,9 +83,22 @@ private val LightScheme = lightColorScheme(
     outline = LightOutline
 )
 
+/**
+ * Accent color as it should be painted on a DARK (ink) surface: in mono
+ * mode that is paper white — the alternation that keeps the screen pure
+ * black & white. Colored accents stay themselves.
+ */
+fun Accent.onInk(): Color = if (isMono) Duo.Paper else primary
+
+/**
+ * Accent color as it should be painted on a LIGHT (paper) surface: in mono
+ * mode that is near-black ink. Colored accents stay themselves.
+ */
+fun Accent.onPaper(): Color = if (isMono) Duo.Ink else primary
+
 @Composable
 fun ExwaTheme(
-    accent: Accent = Accent.MOON,
+    accent: Accent = Accent.BLURPLE,
     darkMode: String = "dark", // system | dark | light
     content: @Composable () -> Unit
 ) {
@@ -76,20 +108,18 @@ fun ExwaTheme(
         else -> isSystemInDarkTheme()
     }
     val scheme = if (dark) DarkScheme else LightScheme
-    // recolor primary per accent while keeping the dark glass canvas
-    val tinted = if (dark) {
-        scheme.copy(
-            primary = accent.primary,
-            onPrimary = DarkBg,
-            secondary = accent.dim,
-            tertiary = accent.dim
-        )
-    } else {
-        scheme.copy(
-            primary = accent.dim,
-            secondary = accent.dim,
-            tertiary = accent.dim
-        )
+    // mono alternates: near-white accent on the dark canvas, ink on light
+    val primary = when {
+        accent.isMono && dark -> DarkText
+        accent.isMono -> Duo.Ink
+        dark -> accent.primary
+        else -> accent.dim
     }
+    val tinted = scheme.copy(
+        primary = primary,
+        onPrimary = if (accent.isMono && dark) DarkBg else Color.White,
+        secondary = accent.dim,
+        tertiary = accent.dim
+    )
     MaterialTheme(colorScheme = tinted, content = content)
 }

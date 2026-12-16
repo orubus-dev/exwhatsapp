@@ -26,11 +26,22 @@ pub struct EngineConfig {
     pub db_path: String,
     pub media_path: String,
     pub logs_path: String,
+    /// Live web client version probed by the app layer (baileys-style
+    /// sw.js fetch). Falls back to the built-in constant when absent.
+    pub wa_version: Option<[u32; 3]>,
 }
 
 impl EngineConfig {
     pub fn from_json(s: &str) -> Self {
         let v: serde_json::Value = serde_json::from_str(s).unwrap_or_default();
+        let wa_version = v.get("waVersion").and_then(|x| x.as_array()).and_then(|arr| {
+            let n: Vec<u32> = arr.iter().filter_map(|x| x.as_u64().map(|y| y as u32)).collect();
+            if n.len() == 3 {
+                Some([n[0], n[1], n[2]])
+            } else {
+                None
+            }
+        });
         EngineConfig {
             db_path: v
                 .get("dbPath")
@@ -47,6 +58,7 @@ impl EngineConfig {
                 .and_then(|x| x.as_str())
                 .unwrap_or("exwa-logs")
                 .to_string(),
+            wa_version,
         }
     }
 }
@@ -60,6 +72,8 @@ pub struct Shared {
     pub api_port: AtomicU16,
     /// Live session command channel — None whenever the transport is down.
     pub session_api: Mutex<Option<mpsc::UnboundedSender<session::Cmd>>>,
+    /// Web client version the handshake advertises (live-probed, or fallback).
+    pub wa_version: std::sync::RwLock<[u32; 3]>,
 }
 
 impl Shared {
@@ -101,6 +115,15 @@ static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 /// Start the engine: open the store, spawn the API server and the session
 /// manager. Returns the local API port (0 on failure).
 pub fn start(cfg: EngineConfig) -> i32 {
+    // idempotent: if a fully running engine is already live, return its port
+    // instead of spawning a second session (the Kotlin layer retries starts)
+    if let Some(existing) = SHARED.get() {
+        let port = existing.api_port.load(Ordering::SeqCst);
+        if port > 0 {
+            return i32::from(port);
+        }
+    }
+
     // rustls needs an explicit crypto provider — install once (ring)
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -116,6 +139,7 @@ pub fn start(cfg: EngineConfig) -> i32 {
 
     let db = store::Store::open(&cfg.db_path).expect("open session store");
     let privacy = db.load_privacy().ok().unwrap_or_default();
+    let cfg_wa_version = cfg.wa_version;
 
     let shared = Arc::new(Shared {
         config: cfg,
@@ -125,6 +149,7 @@ pub fn start(cfg: EngineConfig) -> i32 {
         connected: AtomicBool::new(false),
         api_port: AtomicU16::new(0),
         session_api: Mutex::new(None),
+        wa_version: std::sync::RwLock::new(cfg_wa_version.unwrap_or(session::WA_VERSION)),
     });
 
     // restore privacy overrides persisted from the UI

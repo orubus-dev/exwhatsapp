@@ -17,7 +17,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.orubus.exwa.data.ExwaPrefs
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,9 +44,18 @@ import org.json.JSONObject
  * server never re-compresses it.
  */
 @Composable
-fun StatusComposer(onDismiss: () -> Unit) {
+fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs? = null) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
+    // snapshot: restore + save the draft while the composer is alive
+    val savedDraft = prefs?.draftStatus?.collectAsStateWithLifecycle(initialValue = "")?.value ?: ""
+    LaunchedEffect(savedDraft) { if (text.isEmpty() && savedDraft.isNotBlank()) text = savedDraft }
+    LaunchedEffect(text) {
+        if (prefs != null && text.isNotEmpty()) {
+            kotlinx.coroutines.delay(300)
+            prefs.setStatusDraft(text)
+        }
+    }
     var posting by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
     var bypass by remember { mutableStateOf(true) }

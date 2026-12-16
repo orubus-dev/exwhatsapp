@@ -22,6 +22,18 @@ jobs:
           wranglerVersion: "3.114.0"
           command: pages deploy site --project-name=exwas
 
+  deploy-exwa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy exwa.pages.dev (product site)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "3.114.0"
+          command: pages deploy site --project-name=exwa
+
   deploy-bot:
     runs-on: ubuntu-latest
     steps:
