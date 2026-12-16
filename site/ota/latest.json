@@ -1,8 +1,8 @@
 {
-  "version": "0.1.2",
-  "code": 3,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.2.apk",
-  "sha256": "62b628ba71b095a36edefa04c91c0655e957be3a68bfc953ace4241f33b37713",
-  "notes": "pairing that actually links: libsignal-exact cert verification, live handshake against the WhatsApp edge, instant spinner on tap, copyable code, engine ready-gating, no more freezes",
+  "version": "0.1.3",
+  "code": 4,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.3.apk",
+  "sha256": "7507c3375df9bd7d425286fe387500959433ba2b8d2613854a466a66f1e0afc5",
+  "notes": "no more warming-stall: the code gate now waits for the engine, not the transport; pairing survives the background (paste in WhatsApp, come back, you're in); full-screen Orubus UI login with glass country bar; monochrome WhatsApp mark; auto-retry on transport hiccups",
   "minCode": 1
 }
