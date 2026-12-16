@@ -31,8 +31,25 @@ cargo-ndk for the core).
 - Screenshots/GIFs for UI changes.
 - State the user-visible behavior change in the PR body.
 
+## Versioning
+
+exwa versions are `MAJOR.MINOR.FEATURE[.PATCH]` — e.g. `0.1.7` or `0.1.6.1`.
+
+- **Feature releases** bump the third number: `0.1.6 → 0.1.7`. Anything that
+  adds or changes user-visible behavior — new features, new screens, new
+  engine capabilities — goes here.
+- **Patch / delta releases** add a fourth number: `0.1.6.1`. They carry
+  **bug fixes only** — no new features, no UI redesigns, no protocol
+  changes. If another bug shows up on the same build, bump again:
+  `0.1.6.1 → 0.1.6.2 → 0.1.6.3 …`. A user should be able to tell from the
+  version alone whether an update changes what the app can do.
+- `versionCode` is a plain monotonic integer — every release increments it
+  by one regardless of kind (OTA and installer both rely on it).
+- The tag is always `v` + full versionName, so a patch release tags as
+  `v0.1.6.1` and the CI release + OTA manifest pick it up unchanged.
+
 ## Release process (maintainers)
 
-Tag `vX.Y.Z` on `main` → GitHub Actions builds and signs the APK → the
-release pins sha256 in `site/ota/latest.json` → site redeploy → in-app OTA
-picks it up.
+Tag `vX.Y.Z` (or `vX.Y.Z.N` for a patch) on `main` → GitHub Actions builds
+and signs the APK → the release pins sha256 in `site/ota/latest.json` →
+site redeploy → in-app OTA picks it up.

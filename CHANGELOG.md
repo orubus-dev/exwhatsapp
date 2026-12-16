@@ -1,7 +1,45 @@
 # Changelog
 
-All notable changes to exwa. Releases are tagged `vX.Y.Z`; the APK each tag
-produces is signed and pinned by sha256 in `site/ota/latest.json`.
+All notable changes to exwa. Releases are tagged `v` + versionName; the APK
+each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
+Patches (bug fixes only) add a fourth number — see the Versioning section in
+CONTRIBUTING.md.
+
+## 0.1.6.1 — the all-versions startup fix (patch)
+
+**No new features. One class of bug, killed at the root.**
+
+After a storage wipe, every version of exwa — old and new, even ones that
+had run fine before — wedged on the loading screen: "app not responding"
+after a few seconds, then "app keeps closing", forever, surviving uninstall,
+reinstall and reboot. The cause was never one APK; it was the one startup
+path every APK shares, and the phone's storage layer going sick underneath
+it.
+
+- Fixed: Application onCreate no longer touches the disk. Creating the
+  `exwa images / exwa documents / exwa videos` folders moved to a worker
+  thread — on a wedged storage stack, `mkdirs` on the main thread froze the
+  app before its first frame, which is precisely the "stuck on the loading
+  screen" symptom. The loading screen now always advances, on any device.
+- Fixed: the notification ledger (SharedPreferences) is read on a worker,
+  not on the main thread at startup.
+- Fixed: the real crash loop behind "app keeps closing". DataStore's
+  corruption handler only covers corruption — a raw I/O error (disk full,
+  sick storage) used to propagate straight into composition and crash every
+  launch on every install. All prefs reads now degrade to defaults and log
+  the reason; all writes are swallowed and logged. Prefs can no longer take
+  the app down, whatever the disk does.
+- New: the crash net. Every uncaught crash and every main-thread stall ≥5s
+  (the ANR evidence Android never shows you) is dumped to a small on-device
+  log with the exact stack. If exwa ever dies or freezes again, the reason
+  is on the phone, not in a void.
+- New: safe mode. Two broken launches in a row and exwa opens a plain,
+  glass-free recovery screen — copy the diagnostic report with one tap, or
+  reset exwa completely with one tap. The streak clears the moment the main
+  thread proves responsive, so safe mode never sticks to a healthy phone.
+- Hardened: backups no longer carry exwa's volatile state (session
+  database, prefs, logs) onto a fresh install — a reinstall now always
+  means a truly clean start.
 
 ## 0.1.6 — the background round
 

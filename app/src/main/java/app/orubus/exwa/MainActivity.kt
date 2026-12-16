@@ -56,6 +56,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.ExwaPrefs
+import app.orubus.exwa.engine.CrashNet
 import app.orubus.exwa.engine.ExEngineService
 import app.orubus.exwa.glass.glassPanel
 import app.orubus.exwa.notify.NotificationEngine
@@ -87,6 +88,14 @@ class MainActivity : ComponentActivity() {
         val prefs = ExwaPrefs(this)
         NotificationEngine.start(this, prefs)
         setContent {
+            if (CrashNet.safeMode) {
+                // two launches in a row died before the main thread even
+                // answered — skip every engine, every theme, every flow and
+                // open the plain recovery screen instead. From here the user
+                // can copy the diagnostics report or reset exwa completely.
+                app.orubus.exwa.ui.screens.RecoveryScreen()
+                return@setContent
+            }
             val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
             val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
             val linked by prefs.linked.collectAsStateWithLifecycle(initialValue = false)

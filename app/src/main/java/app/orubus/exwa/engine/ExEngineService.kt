@@ -113,7 +113,12 @@ class ExEngineService : Service() {
                 // (store lock, fs lag) must never leave the app dead
                 var port = -1
                 repeat(3) { attempt ->
+                    val t0 = android.os.SystemClock.elapsedRealtime()
                     port = runCatching { ExwaCore.start(configJson(waVersion)) }.getOrElse { -1 }
+                    app.orubus.exwa.engine.CrashNet.log(
+                        "engine.start attempt=$attempt port=$port " +
+                            "took=${android.os.SystemClock.elapsedRealtime() - t0}ms"
+                    )
                     if (port > 0) return@repeat
                     kotlinx.coroutines.delay(700L * (attempt + 1))
                 }

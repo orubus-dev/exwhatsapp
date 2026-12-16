@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  API 30 and below: same promise as data_extraction_rules.xml — the session
+  database and volatile prefs never ride a backup onto a fresh install.
+-->
+<full-backup-content>
+    <exclude domain="file" path="datastore" />
+    <exclude domain="file" path="exwa.db" />
+    <exclude domain="file" path="exwa.db-wal" />
+    <exclude domain="file" path="exwa.db-shm" />
+    <exclude domain="file" path="logs" />
+    <exclude domain="file" path="media" />
+    <exclude domain="file" path="crashnet.log" />
+    <exclude domain="sharedpref" path="exwa_notify.xml" />
+    <exclude domain="sharedpref" path="exwa_crashnet.xml" />
+</full-backup-content>

@@ -2,16 +2,20 @@ package app.orubus.exwa.data
 
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import app.orubus.exwa.engine.CrashNet
 
 // A corrupt prefs file (force-stopped mid-write) used to THROW on every read
 // and crash-loop the app on every launch — the "cleared storage, app keeps
@@ -52,66 +56,91 @@ class ExwaPrefs(private val context: Context) {
 
     private fun draftKey(chatId: String) = stringPreferencesKey("draft_chat_${chatId.hashCode()}")
 
-    val linked: Flow<Boolean> = context.dataStore.data.map { it[K.linked] ?: false }
-    val phone: Flow<String> = context.dataStore.data.map { it[K.phone] ?: "" }
-    val accent: Flow<String> = context.dataStore.data.map { it[K.accent] ?: "blurple" }
-    val darkMode: Flow<String> = context.dataStore.data.map { it[K.darkMode] ?: "dark" }
-    val uiMode: Flow<String> = context.dataStore.data.map { it[K.uiMode] ?: "glass" }
-    val wizardDone: Flow<Boolean> = context.dataStore.data.map { it[K.wizardDone] ?: false }
-    val countryIso: Flow<String> = context.dataStore.data.map { it[K.countryIso] ?: "NG" }
-    val pairPhone: Flow<String> = context.dataStore.data.map { it[K.pairPhone] ?: "" }
-    val pairNational: Flow<String> = context.dataStore.data.map { it[K.pairNational] ?: "" }
-    val pairCode: Flow<String> = context.dataStore.data.map { it[K.pairCode] ?: "" }
-    val pairCodeAt: Flow<Long> = context.dataStore.data.map { it[K.pairCodeAt] ?: 0L }
-    val uiTab: Flow<Int> = context.dataStore.data.map { it[K.uiTab] ?: 0 }
-    val draftStatus: Flow<String> = context.dataStore.data.map { it[K.draftStatus] ?: "" }
+    // ------------------------------------------------------------------
+    //  the defusal layer — prefs can NEVER take the app down
+    //
+    //  ReplaceFileCorruptionHandler only covers CorruptionException. A raw
+    //  IOException (disk full, EIO, a storage stack gone sick after a
+    //  storage wipe) used to propagate straight into composition, where
+    //  every collectAsStateWithLifecycle in MainActivity crashes the app —
+    //  on EVERY install, on EVERY version, until the phone healed. This is
+    //  the all-versions-broken loop. Reads now degrade to defaults and log
+    //  the reason; writes are swallowed and logged. The app outlives the
+    //  storage, always.
+    // ------------------------------------------------------------------
+    private val safeData: Flow<Preferences> = context.dataStore.data
+        .catch { e ->
+            CrashNet.log("prefs.read: ${e.javaClass.simpleName}: ${e.message ?: "-"}")
+            emit(emptyPreferences())
+        }
 
-    val antiDelete: Flow<Boolean> = context.dataStore.data.map { it[K.antiDelete] ?: true }
-    val viewOnce: Flow<Boolean> = context.dataStore.data.map { it[K.viewOnce] ?: true }
-    val hideReceipts: Flow<Boolean> = context.dataStore.data.map { it[K.hideReceipts] ?: true }
-    val ghostLastSeen: Flow<Boolean> = context.dataStore.data.map { it[K.ghostLastSeen] ?: true }
-    val statusBypass: Flow<Boolean> = context.dataStore.data.map { it[K.statusBypass] ?: true }
-    val stickerSound: Flow<Boolean> = context.dataStore.data.map { it[K.stickerSound] ?: true }
-    val celebrated: Flow<Boolean> = context.dataStore.data.map { it[K.celebrated] ?: false }
-    val chatLocalJson: Flow<String> = context.dataStore.data.map { it[K.chatLocal] ?: "{}" }
+    private suspend fun edit(mutate: (MutablePreferences) -> Unit) {
+        runCatching { context.dataStore.edit(mutate) }
+            .onFailure { e ->
+                CrashNet.log("prefs.write: ${e.javaClass.simpleName}: ${e.message ?: "-"}")
+            }
+    }
+
+    val linked: Flow<Boolean> = safeData.map { it[K.linked] ?: false }
+    val phone: Flow<String> = safeData.map { it[K.phone] ?: "" }
+    val accent: Flow<String> = safeData.map { it[K.accent] ?: "blurple" }
+    val darkMode: Flow<String> = safeData.map { it[K.darkMode] ?: "dark" }
+    val uiMode: Flow<String> = safeData.map { it[K.uiMode] ?: "glass" }
+    val wizardDone: Flow<Boolean> = safeData.map { it[K.wizardDone] ?: false }
+    val countryIso: Flow<String> = safeData.map { it[K.countryIso] ?: "NG" }
+    val pairPhone: Flow<String> = safeData.map { it[K.pairPhone] ?: "" }
+    val pairNational: Flow<String> = safeData.map { it[K.pairNational] ?: "" }
+    val pairCode: Flow<String> = safeData.map { it[K.pairCode] ?: "" }
+    val pairCodeAt: Flow<Long> = safeData.map { it[K.pairCodeAt] ?: 0L }
+    val uiTab: Flow<Int> = safeData.map { it[K.uiTab] ?: 0 }
+    val draftStatus: Flow<String> = safeData.map { it[K.draftStatus] ?: "" }
+
+    val antiDelete: Flow<Boolean> = safeData.map { it[K.antiDelete] ?: true }
+    val viewOnce: Flow<Boolean> = safeData.map { it[K.viewOnce] ?: true }
+    val hideReceipts: Flow<Boolean> = safeData.map { it[K.hideReceipts] ?: true }
+    val ghostLastSeen: Flow<Boolean> = safeData.map { it[K.ghostLastSeen] ?: true }
+    val statusBypass: Flow<Boolean> = safeData.map { it[K.statusBypass] ?: true }
+    val stickerSound: Flow<Boolean> = safeData.map { it[K.stickerSound] ?: true }
+    val celebrated: Flow<Boolean> = safeData.map { it[K.celebrated] ?: false }
+    val chatLocalJson: Flow<String> = safeData.map { it[K.chatLocal] ?: "{}" }
 
     suspend fun setLinked(v: Boolean, phone: String = "") {
-        context.dataStore.edit {
+        edit {
             it[K.linked] = v
             if (phone.isNotEmpty()) it[K.phone] = phone
         }
     }
 
-    suspend fun setAccent(v: String) { context.dataStore.edit { it[K.accent] = v } }
-    suspend fun setDarkMode(v: String) { context.dataStore.edit { it[K.darkMode] = v } }
-    suspend fun setUiMode(v: String) { context.dataStore.edit { it[K.uiMode] = v } }
-    suspend fun setWizardDone() { context.dataStore.edit { it[K.wizardDone] = true } }
-    suspend fun setCountryIso(v: String) { context.dataStore.edit { it[K.countryIso] = v } }
+    suspend fun setAccent(v: String) { edit { it[K.accent] = v } }
+    suspend fun setDarkMode(v: String) { edit { it[K.darkMode] = v } }
+    suspend fun setUiMode(v: String) { edit { it[K.uiMode] = v } }
+    suspend fun setWizardDone() { edit { it[K.wizardDone] = true } }
+    suspend fun setCountryIso(v: String) { edit { it[K.countryIso] = v } }
 
     /** Snapshot of the half-typed national number — survives app exit. */
-    suspend fun setPairNational(v: String) { context.dataStore.edit { it[K.pairNational] = v } }
+    suspend fun setPairNational(v: String) { edit { it[K.pairNational] = v } }
 
     /** Last opened tab — the app resumes exactly where the user left it. */
-    suspend fun setUiTab(v: Int) { context.dataStore.edit { it[K.uiTab] = v } }
+    suspend fun setUiTab(v: Int) { edit { it[K.uiTab] = v } }
 
     /** Per-chat composer draft, saved as the user types. */
     fun chatDraft(chatId: String): Flow<String> =
-        context.dataStore.data.map { it[draftKey(chatId)] ?: "" }
+        safeData.map { it[draftKey(chatId)] ?: "" }
 
     suspend fun setChatDraft(chatId: String, text: String) {
-        context.dataStore.edit { it[draftKey(chatId)] = text }
+        edit { it[draftKey(chatId)] = text }
     }
 
     suspend fun clearChatDraft(chatId: String) {
-        context.dataStore.edit { it.remove(draftKey(chatId)) }
+        edit { it.remove(draftKey(chatId)) }
     }
 
     /** Status composer draft. */
-    suspend fun setStatusDraft(v: String) { context.dataStore.edit { it[K.draftStatus] = v } }
+    suspend fun setStatusDraft(v: String) { edit { it[K.draftStatus] = v } }
 
     /** Persist the pairing attempt so it survives the app going to the background. */
     suspend fun setPairing(phone: String, code: String) {
-        context.dataStore.edit {
+        edit {
             it[K.pairPhone] = phone
             it[K.pairCode] = code
             it[K.pairCodeAt] = System.currentTimeMillis()
@@ -119,7 +148,7 @@ class ExwaPrefs(private val context: Context) {
     }
 
     suspend fun clearPairing() {
-        context.dataStore.edit {
+        edit {
             it[K.pairCode] = ""
             it[K.pairPhone] = ""
             it[K.pairCodeAt] = 0L
@@ -129,7 +158,7 @@ class ExwaPrefs(private val context: Context) {
     suspend fun setPrivacy(antiDelete: Boolean? = null, viewOnce: Boolean? = null,
                            hideReceipts: Boolean? = null, ghostLastSeen: Boolean? = null,
                            statusBypass: Boolean? = null, stickerSound: Boolean? = null) {
-        context.dataStore.edit {
+        edit {
             if (antiDelete != null) it[K.antiDelete] = antiDelete
             if (viewOnce != null) it[K.viewOnce] = viewOnce
             if (hideReceipts != null) it[K.hideReceipts] = hideReceipts
@@ -140,8 +169,8 @@ class ExwaPrefs(private val context: Context) {
     }
 
     /** Shown once after a successful link. */
-    suspend fun markCelebrated() { context.dataStore.edit { it[K.celebrated] = true } }
+    suspend fun markCelebrated() { edit { it[K.celebrated] = true } }
 
     /** Per-chat local flags (muted / pinned / archived / unread-mark / favorite). */
-    suspend fun setChatLocalJson(v: String) { context.dataStore.edit { it[K.chatLocal] = v } }
+    suspend fun setChatLocalJson(v: String) { edit { it[K.chatLocal] = v } }
 }

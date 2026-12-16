@@ -37,17 +37,24 @@ object NotificationEngine {
     private const val LEDGER_MAX = 250
 
     private var scope: CoroutineScope? = null
+
+    @Volatile
     private var ledger: SharedPreferences? = null
     private val postedIds = ArrayDeque<String>()
 
     fun start(context: Context, prefs: ExwaPrefs) {
         if (scope != null) return
         val ctx = context.applicationContext
-        ledger = ctx.getSharedPreferences("exwa_notify", Context.MODE_PRIVATE)
-        postedIds.addAll(loadLedger())
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scope = s
+        // the ledger lives on disk — load it on a worker, never on the main
+        // thread. Startup I/O on main is exactly what wedged every launch
+        // once the storage layer went sick (the all-versions ANR).
         s.launch {
+            if (ledger == null) {
+                ledger = ctx.getSharedPreferences("exwa_notify", Context.MODE_PRIVATE)
+                runCatching { postedIds.addAll(loadLedger()) }
+            }
             CoreBus.events.collect { ev -> handle(ev, ctx, prefs) }
         }
     }

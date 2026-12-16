@@ -14,11 +14,18 @@ class ExwaApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // FIRST — before anything in this process can die unseen
+        app.orubus.exwa.engine.CrashNet.install(this)
         OtaManager.init(this)
         createChannels()
         // exwa images / exwa documents / exwa videos — created on first start,
-        // recreated silently if the user cleared storage
-        app.orubus.exwa.data.MediaDirs.ensure(this)
+        // recreated silently if the user cleared storage.
+        // OFF the main thread: mkdirs on a sick storage stack is exactly the
+        // wedge that froze every launch on the splash screen. Application
+        // onCreate must never touch disk — the first frame draws regardless.
+        Thread {
+            runCatching { app.orubus.exwa.data.MediaDirs.ensure(this) }
+        }.start()
     }
 
     private fun createChannels() {

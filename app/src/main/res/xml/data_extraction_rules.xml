@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  exwa never travels with its volatile state.
+
+  The session database, the DataStore prefs and the engine logs stay on the
+  device. Restoring them onto a fresh install resurrects exactly the kind of
+  sick state that once made every version of exwa wedge on the loading
+  screen — a fresh install must mean a fresh start.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="datastore" />
+        <exclude domain="file" path="exwa.db" />
+        <exclude domain="file" path="exwa.db-wal" />
+        <exclude domain="file" path="exwa.db-shm" />
+        <exclude domain="file" path="logs" />
+        <exclude domain="file" path="media" />
+        <exclude domain="file" path="crashnet.log" />
+        <exclude domain="sharedpref" path="exwa_notify.xml" />
+        <exclude domain="sharedpref" path="exwa_crashnet.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="datastore" />
+        <exclude domain="file" path="exwa.db" />
+        <exclude domain="file" path="exwa.db-wal" />
+        <exclude domain="file" path="exwa.db-shm" />
+        <exclude domain="file" path="logs" />
+        <exclude domain="file" path="media" />
+        <exclude domain="file" path="crashnet.log" />
+        <exclude domain="sharedpref" path="exwa_notify.xml" />
+        <exclude domain="sharedpref" path="exwa_crashnet.xml" />
+    </device-transfer>
+</data-extraction-rules>
