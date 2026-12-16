@@ -9,3 +9,9 @@
 -dontwarn org.openjsse.**
 # keep native lib entry points
 -keepclasseswithmembernames class * { native <methods>; }
+
+# security-crypto pulls Tink, whose optional compile-only annotations are
+# not on the runtime classpath — harmless, tell R8 to skip the warnings
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn com.google.api.client.**
+-dontwarn org.joda.time.**
