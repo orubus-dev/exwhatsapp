@@ -1,0 +1,8 @@
+{
+  "version": "0.1.6.2",
+  "code": 9,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.6.2.apk",
+  "sha256": "320b6cfb8f20b98fd395bfa594a6f9bc36713083d48dbfbb8c859ef80f8f8192",
+  "notes": "the survival patch: the WhatsApp core now runs in its own process, so a native crash can never take the app down — the UI stays up and self-heals; the UI never loads the native library at all; the glass engine degrades to frost at the first shader failure instead of crashing; recovery mode can restart with the graphics engine fully off; the crash net now sees unclean process deaths too; native core linked for 16KB-page kernels; a second identity ships alongside (exwa2 = app.orubus.whatsapp) for a completely fresh start on sick devices. 11,390,496 B",
+  "minCode": 1
+}

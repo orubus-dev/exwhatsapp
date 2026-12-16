@@ -1,0 +1,19 @@
+{
+  "name": "exwa — WhatsApp, actually yours.",
+  "short_name": "exwa",
+  "description": "A real linked-device WhatsApp client for Android with a Rust core. End-to-end encrypted, everything on-device.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0A0B0D",
+  "theme_color": "#0A0B0D",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

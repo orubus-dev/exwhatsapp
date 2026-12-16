@@ -1,432 +1,336 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>exwa — WhatsApp, on your terms</title>
-<meta name="description" content="exwa is a native Android WhatsApp companion client: pairing-code login instead of QR scanners, an on-device Rust engine, anti-delete, view-once unlock, status bypass and a monochrome liquid-glass UI. No servers.">
+<title>exwa — WhatsApp, actually yours.</title>
+<meta name="description" content="exwa is a real linked-device WhatsApp client for Android with a Rust core. End-to-end encrypted, everything on-device. History sync, anti-delete, view-once bypass, ghost receipts, glass UI. No servers, no telemetry.">
 <meta name="theme-color" content="#0A0B0D">
-<link rel="icon" href="logo192.png">
-<style>
-  :root {
-    --ink: #0A0B0D;
-    --ink-2: #14181F;
-    --paper: #F7F8FA;
-    --white: #FFFFFF;
-    --blurple: #5865F2;
-    --blurple-deep: #4752C4;
-    --muted: #9CA3AF;
-    --muted-2: #6C7280;
-    --line: rgba(255,255,255,0.09);
-    --mono: "SF Mono", ui-monospace, Menlo, monospace;
-  }
-  * { margin:0; padding:0; box-sizing:border-box; font-family:-apple-system,"SF Pro Display","Segoe UI",Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
-  html { scroll-behavior:smooth; }
-  body { background:var(--ink); color:var(--white); overflow-x:hidden; }
-  a { color:inherit; text-decoration:none; }
-  .wrap { max-width:1120px; margin:0 auto; padding:0 24px; }
-  .btn { display:inline-flex; align-items:center; gap:9px; font-weight:700; font-size:15px;
-         padding:14px 22px; border-radius:14px; cursor:pointer; border:0; transition:transform .15s ease, opacity .15s ease; }
-  .btn:active { transform:scale(.97); }
-  .btn-blurple { background:var(--blurple); color:#fff; box-shadow:4px 5px 0 0 rgba(88,101,242,0.28); }
-  .btn-blurple:hover { background:var(--blurple-deep); }
-  .btn-ghost { background:transparent; color:#fff; border:1.5px solid rgba(255,255,255,0.28); }
-  .btn-ghost:hover { border-color:rgba(255,255,255,0.55); }
-  .kicker { font-size:12.5px; font-weight:800; letter-spacing:2.6px; color:var(--blurple); text-transform:uppercase; }
-  section { padding:96px 0; }
-
-  /* ---------- nav ---------- */
-  nav { position:sticky; top:0; z-index:50; backdrop-filter:blur(14px);
-        background:rgba(10,11,13,0.72); border-bottom:1px solid var(--line); }
-  .navrow { display:flex; align-items:center; gap:26px; height:64px; }
-  .brand { display:flex; align-items:center; gap:10px; font-weight:900; font-size:17px; letter-spacing:1.5px; }
-  .brand img { width:26px; height:26px; }
-  .navlinks { display:flex; gap:22px; margin-left:auto; }
-  .navlinks a { font-size:14px; color:rgba(255,255,255,0.72); font-weight:600; }
-  .navlinks a:hover { color:#fff; }
-  .nav-cta { margin-left:8px; padding:9px 16px !important; font-size:13.5px !important; border-radius:11px !important; }
-  @media (max-width:860px) { .navlinks a:not(.btn) { display:none; } }
-
-  /* ---------- hero ---------- */
-  .hero { position:relative; padding:88px 0 0 0; overflow:hidden; }
-  .hero-grid { display:grid; grid-template-columns:1.05fr 0.95fr; gap:48px; align-items:center; }
-  .hero h1 { font-size:clamp(40px,5.6vw,64px); line-height:1.04; font-weight:900; letter-spacing:-1.2px; margin:16px 0 20px; }
-  .hero h1 .acc { color:var(--blurple); }
-  .hero p.sub { font-size:17.5px; line-height:1.65; color:rgba(255,255,255,0.66); max-width:520px; }
-  .hero .actions { display:flex; gap:14px; margin-top:30px; flex-wrap:wrap; }
-  .hero-meta { display:flex; gap:10px; flex-wrap:wrap; margin-top:34px; }
-  .chip { font-size:12.5px; font-weight:700; color:rgba(255,255,255,0.62); border:1px solid rgba(255,255,255,0.16);
-          border-radius:999px; padding:7px 13px; }
-  .chip b { color:var(--blurple); }
-  .hero-shot { position:relative; justify-self:center; }
-  .phone { width:286px; border-radius:38px; border:5px solid #1B2028; box-shadow:0 40px 90px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.06);
-           overflow:hidden; background:#fff; transform:rotate(-1.6deg); }
-  .phone img { display:block; width:100%; }
-  .hero-wave { display:block; width:100%; height:130px; margin-top:-40px; position:relative; z-index:2; }
-
-  /* ---------- strip ---------- */
-  .strip { background:var(--paper); color:var(--ink); padding:26px 0; border-bottom:1px solid #E5E7EB; }
-  .strip .row { display:flex; gap:28px; flex-wrap:wrap; justify-content:center; }
-  .strip span { font-size:13.5px; font-weight:700; color:#3D4350; }
-  .strip b { color:var(--blurple); }
-
-  /* ---------- features ---------- */
-  .features { background:var(--paper); color:var(--ink); padding:96px 0 90px; }
-  .features h2, .uisection h2, .howto h2, .security h2, .faq h2 { font-size:clamp(28px,3.6vw,40px); font-weight:900; letter-spacing:-0.7px; margin:12px 0 14px; }
-  .lead { font-size:16px; line-height:1.65; color:#5B6675; max-width:640px; }
-  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; margin-top:44px; }
-  @media (max-width:900px) { .grid { grid-template-columns:repeat(2,1fr); } .hero-grid { grid-template-columns:1fr; } }
-  @media (max-width:560px) { .grid { grid-template-columns:1fr; } }
-  .card { background:var(--white); border:2px solid var(--ink); border-radius:20px; padding:22px;
-          box-shadow:5px 6px 0 0 var(--ink); transition:transform .16s ease, box-shadow .16s ease; }
-  .card:hover { transform:translate(-2px,-3px); box-shadow:7px 9px 0 0 var(--ink); }
-  .card .ic { width:42px; height:42px; border-radius:12px; background:var(--blurple); display:flex; align-items:center;
-              justify-content:center; margin-bottom:14px; box-shadow:3px 4px 0 0 var(--ink); }
-  .card .ic svg { width:22px; height:22px; fill:#fff; }
-  .card h3 { font-size:16.5px; font-weight:800; margin-bottom:7px; }
-  .card p { font-size:13.8px; line-height:1.6; color:#5B6675; }
-
-  /* ---------- ui section ---------- */
-  .uisection { background:var(--ink); padding:100px 0; border-top:1px solid var(--line); }
-  .ui-grid { display:grid; grid-template-columns:1fr 1fr; gap:52px; align-items:center; margin-top:44px; }
-  @media (max-width:860px) { .ui-grid { grid-template-columns:1fr; } }
-  .shots { display:flex; gap:22px; justify-content:center; }
-  .shot-phone { width:222px; border-radius:30px; border:4px solid #1B2028; box-shadow:0 30px 70px rgba(0,0,0,0.5);
-                overflow:hidden; background:#fff; }
-  .shot-phone:first-child { transform:rotate(-2deg) translateY(14px); }
-  .shot-phone:last-child { transform:rotate(1.6deg); }
-  .shot-phone img { display:block; width:100%; }
-  .swatches { display:flex; gap:12px; margin-top:26px; flex-wrap:wrap; }
-  .swatch { width:34px; height:34px; border-radius:50%; border:2px solid rgba(255,255,255,0.25); position:relative; overflow:hidden; }
-  .swatch.mono::before { content:""; position:absolute; inset:0 50% 0 0; background:#0A0B0D; }
-  .swatch.mono { background:#F7F8FA; }
-  .ui-points { margin-top:26px; display:flex; flex-direction:column; gap:12px; }
-  .ui-point { display:flex; gap:12px; align-items:flex-start; }
-  .ui-point .dot { width:7px; height:7px; border-radius:50%; background:var(--blurple); margin-top:8px; flex:0 0 auto; }
-  .ui-point p { font-size:15px; line-height:1.6; color:rgba(255,255,255,0.7); }
-  .ui-point b { color:#fff; }
-
-  /* ---------- howto ---------- */
-  .howto { background:var(--paper); color:var(--ink); padding:96px 0; }
-  .steps { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin-top:44px; }
-  @media (max-width:860px) { .steps { grid-template-columns:repeat(2,1fr); } }
-  @media (max-width:520px) { .steps { grid-template-columns:1fr; } }
-  .step-card { border:2px solid var(--ink); border-radius:18px; background:var(--white); padding:20px; box-shadow:4px 5px 0 0 var(--ink); }
-  .step-card .n { font-family:var(--mono); font-weight:800; font-size:13px; color:var(--blurple); letter-spacing:1px; }
-  .step-card h3 { font-size:15.5px; font-weight:800; margin:9px 0 6px; }
-  .step-card p { font-size:13.5px; line-height:1.55; color:#5B6675; }
-
-  /* ---------- security ---------- */
-  .security { background:var(--ink); border-top:1px solid var(--line); }
-  .sec-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:16px; margin-top:44px; }
-  @media (max-width:760px) { .sec-grid { grid-template-columns:1fr; } }
-  .sec-card { border:1px solid rgba(255,255,255,0.14); border-radius:18px; padding:22px; background:rgba(255,255,255,0.03); }
-  .sec-card h3 { font-size:15.5px; font-weight:800; margin-bottom:8px; color:#fff; display:flex; align-items:center; gap:9px; }
-  .sec-card h3 svg { width:17px; height:17px; fill:var(--blurple); }
-  .sec-card p { font-size:13.8px; line-height:1.6; color:rgba(255,255,255,0.62); }
-
-  /* ---------- faq ---------- */
-  .faq { background:var(--ink); padding-top:0 !important; }
-  .faq-item { border:1px solid rgba(255,255,255,0.14); border-radius:16px; padding:20px 22px; margin-top:14px; background:rgba(255,255,255,0.03); }
-  .faq-item h3 { font-size:15.5px; font-weight:800; }
-  .faq-item p { font-size:14px; line-height:1.65; color:rgba(255,255,255,0.64); margin-top:8px; }
-
-  /* ---------- footer ---------- */
-  footer { border-top:1px solid var(--line); padding:44px 0 60px; background:#07080A; }
-  .foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:18px; }
-  .foot .made { font-size:13.5px; color:rgba(255,255,255,0.55); font-weight:600; }
-  .foot .made b { color:#fff; }
-  .foot .links { display:flex; gap:20px; flex-wrap:wrap; }
-  .foot .links a { font-size:13.5px; color:rgba(255,255,255,0.6); font-weight:600; }
-  .foot .links a:hover { color:var(--blurple); }
-  .disclaimer { margin-top:22px; font-size:12px; line-height:1.6; color:rgba(255,255,255,0.34); max-width:820px; }
-
-  .ver-pill { font-family:var(--mono); font-size:12px; color:rgba(255,255,255,0.6); border:1px solid rgba(255,255,255,0.16);
-              border-radius:999px; padding:6px 12px; display:inline-flex; gap:8px; align-items:center; }
-  .ver-pill .ok { width:7px; height:7px; border-radius:50%; background:var(--blurple); }
-
-  /* ---------- mobile — the site must fit a 360px screen perfectly ---------- */
-  @media (max-width:560px) {
-    .wrap { padding:0 18px; }
-    nav { background:rgba(10,11,13,0.9); }
-    .navrow { height:56px; gap:12px; }
-    .brand { font-size:15px; }
-    .nav-cta { padding:8px 13px !important; font-size:12.5px !important; border-radius:10px !important; }
-    .btn { padding:13px 18px; font-size:14px; }
-    section { padding:60px 0; }
-    .features { padding:60px 0 54px; }
-    .uisection { padding:64px 0; }
-    .howto { padding:60px 0; }
-    .hero { padding:44px 0 0; }
-    .hero-grid { gap:26px; }
-    .hero h1 { font-size:clamp(34px,9.5vw,44px); letter-spacing:-0.8px; margin:12px 0 16px; }
-    .hero p.sub { font-size:15.5px; }
-    .hero .actions { margin-top:22px; }
-    .hero .actions .btn { flex:1 1 100%; justify-content:center; }
-    .hero-meta { margin-top:24px; }
-    .hero-shot { width:100%; display:flex; justify-content:center; }
-    .phone { width:min(74vw, 250px); transform:none; }
-    .hero-wave { height:64px; margin-top:-14px; }
-    .strip { padding:14px 0; }
-    .strip .row { gap:8px; justify-content:flex-start; }
-    .strip span { font-size:12.5px; }
-    .grid { margin-top:30px; gap:14px; }
-    .card { padding:18px; }
-    .ui-grid { gap:30px; margin-top:28px; }
-    .shots { flex-wrap:wrap; gap:16px; }
-    .shot-phone { width:min(62vw, 220px); }
-    .shot-phone:first-child { transform:none; }
-    .shot-phone:last-child { transform:none; }
-    .ui-points { margin-top:20px; }
-    .ui-point p { font-size:14px; }
-    .swatches { margin-top:20px; gap:10px; }
-    .swatch { width:30px; height:30px; }
-    .steps { margin-top:30px; }
-    .step-card { padding:18px; }
-    .sec-grid { margin-top:30px; }
-    .sec-card { padding:18px; }
-    .faq-item { padding:16px 18px; }
-    .faq-item p { font-size:13.5px; }
-    footer { padding:34px 0 44px; }
-    .foot { flex-direction:column; align-items:flex-start; gap:12px; }
-    .disclaimer { font-size:11.5px; }
-  }
-</style>
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="exwa — WhatsApp, actually yours.">
+<meta property="og:description" content="A real linked-device WhatsApp client with a Rust core. End-to-end encrypted, everything on-device.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://exwa.pages.dev/">
+<meta property="og:site_name" content="exwa">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://exwa.pages.dev/">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='14'%20fill='%230A0B0D'/%3E%3Cpath%20d='M32%2010C19.3%2010%209%2018.6%209%2029.2c0%206%203.4%2011.4%208.7%2014.9L14.5%2054l11.3-6.4c2%20.5%204.1.8%206.2.8%2012.7%200%2023-8.6%2023-19.2S44.7%2010%2032%2010Z'%20fill='%23F7F8FA'/%3E%3Ccircle%20cx='40.5'%20cy='26.5'%20r='3.4'%20fill='%230A0B0D'/%3E%3Cpath%20d='M45%2032.5%2036%2035l7%203.6'%20stroke='%230A0B0D'%20stroke-width='2.6'%20fill='none'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="manifest" href="site.webmanifest">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
 </head>
 <body>
 
-<nav>
-  <div class="wrap navrow">
-    <a class="brand" href="#top"><img src="logo192.png" alt="exwa"> exwa</a>
-    <div class="navlinks">
-      <a href="#features">Features</a>
-      <a href="#ui">Interface</a>
-      <a href="#how">Linking</a>
-      <a href="#security">Security</a>
-      <a href="https://github.com/orubus-dev/exwhatsapp" target="_blank" rel="noopener">GitHub</a>
-      <a class="btn btn-blurple nav-cta" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">Download APK</a>
-    </div>
-  </div>
-</nav>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.74 9.74 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+    <symbol id="i-hash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-ghost" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a13.2 13.2 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="m2 2 20 20"/></symbol>
+    <symbol id="i-type" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></symbol>
+    <symbol id="i-glass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1 1 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-copies" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="i-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 3v12"/></symbol>
+    <symbol id="i-arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></symbol>
+    <symbol id="i-gh" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.27-.01-1.17-.02-2.12-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.59.23 2.76.11 3.05.73.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12 0 1.53-.01 2.76-.01 3.14 0 .31.21.67.8.56A11.52 11.52 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></symbol>
+  </defs>
+</svg>
 
-<header class="hero" id="top">
-  <div class="wrap hero-grid">
-    <div>
-      <div class="kicker">On-device WhatsApp multidevice</div>
-      <h1>WhatsApp,<br>on <span class="acc">your terms</span>.</h1>
-      <p class="sub">
-        exwa links your WhatsApp account with a <b>pairing code</b> — no QR scanner,
-        no second device — and runs the whole session inside a Rust engine on your
-        phone. No servers, no relay, no copy of your session anywhere else.
-      </p>
-      <div class="actions">
-        <a class="btn btn-blurple" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="#fff"><path d="M12 3v10.6l3.8-3.8 1.4 1.4L12 16.4 6.8 11.2l1.4-1.4L12 13.6V3zM5 19h14v2H5z"/></svg>
-          Download APK
-        </a>
-        <a class="btn btn-ghost" href="https://github.com/orubus-dev/exwhatsapp" target="_blank" rel="noopener">Source on GitHub</a>
-      </div>
-      <div class="hero-meta">
-        <span class="ver-pill"><span class="ok"></span><span id="ver">v0.1.5</span></span>
-        <span class="chip"><b>0</b> servers</span>
-        <span class="chip"><b>Rust</b> engine</span>
-        <span class="chip"><b>MIT</b> licensed</span>
-        <span class="chip">Android <b>8.0+</b></span>
-      </div>
-    </div>
-    <div class="hero-shot">
-      <div class="phone"><img src="shots/login.png" alt="exwa login screen — ink half with country picker, paper half with number field and blurple CTA"></div>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap navrow">
+    <a class="brand" href="#top" aria-label="exwa home">
+      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 10C19.3 10 9 18.6 9 29.2c0 6 3.4 11.4 8.7 14.9L14.5 54l11.3-6.4c2 .5 4.1.8 6.2.8 12.7 0 23-8.6 23-19.2S44.7 10 32 10Z" fill="currentColor"/><circle cx="40.5" cy="26.5" r="3.4" fill="var(--ink)"/><path d="M45 32.5 36 35l7 3.6" stroke="var(--ink)" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>exwa</span>
+    </a>
+    <nav class="navlinks" aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#releases">Releases</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="navcta">
+      <a class="gh-link" href="https://github.com/orubus-dev/exwhatsapp" aria-label="exwhatsapp on GitHub" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gh"/></svg></a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">Download</a>
     </div>
   </div>
-  <svg class="hero-wave" viewBox="0 0 1440 130" preserveAspectRatio="none" aria-hidden="true">
-    <path d="M0,130 L0,64 C240,20 420,104 720,58 C1020,16 1200,96 1440,48 L1440,130 Z" fill="#F7F8FA"/>
-    <path d="M0,64 C240,20 420,104 720,58 C1020,16 1200,96 1440,48" fill="none" stroke="#5865F2" stroke-width="3.5"/>
-  </svg>
 </header>
 
-<div class="strip">
-  <div class="wrap row">
-    <span><b>No servers</b> — the engine talks straight to WhatsApp</span>
-    <span><b>Pairing code</b> login in seconds</span>
-    <span><b>Anti-delete</b> &amp; view-once unlock</span>
-    <span><b>Background</b> session that survives reboots</span>
-  </div>
-</div>
+<main id="main">
 
-<section class="features" id="features">
-  <div class="wrap">
-    <div class="kicker">What it does</div>
-    <h2>Everything the official desktop can't.</h2>
-    <p class="lead">exwa is a linked device like WhatsApp Web — except it lives on your phone,
-       keeps the session running in the background, and unlocks what the stock client hides.</p>
-    <div class="grid">
-      <div class="card">
-        <div class="ic"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2zm4.5 13.2c-.2.6-1.2 1.1-1.7 1.2-.4 0-.9.2-3.1-.6-2.6-1-4.3-3.7-4.4-3.9-.1-.2-1.1-1.4-1.1-2.7s.7-1.9.9-2.2c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.4.2.5.7 1.8.8 1.9.1.1.1.3 0 .5-.3.6-.7.9-.5 1.2.7 1.2 1.6 2 2.8 2.6.3.2.5.1.7-.1l.9-1c.2-.3.4-.2.7-.1l1.9.9c.3.1.5.2.5.4 0 .1 0 .6-.2 1z"/></svg></div>
-        <h3>Pairing-code login</h3>
-        <p>Type your number, get an 8-character code in seconds, paste it in WhatsApp → Linked devices. Done — no QR scanner, no desktop browser.</p>
-      </div>
-      <div class="card">
-        <div class="ic"><svg viewBox="0 0 24 24"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm-1 14l-4-4 1.4-1.4L11 13.2l4.6-4.6L17 10l-6 6z"/></svg></div>
-        <h3>Always-on background session</h3>
-        <p>The ex engine is a foreground service with a boot receiver: switch apps, lock the screen, reboot — the session stays alive and reconnects on its own.</p>
-      </div>
-      <div class="card">
-        <div class="ic"><svg viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.7 7.6 1 12c1.7 4.4 6 7.5 11 7.5s9.3-3.1 11-7.5c-1.7-4.4-6-7.5-11-7.5zm0 12.5a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg></div>
-        <h3>Privacy pipeline</h3>
-        <p>Deleted-for-everyone messages stay readable. View-once media opens as often as you like. Blue ticks and last-seen stay yours to give.</p>
-      </div>
-      <div class="card">
-        <div class="ic"><svg viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM7 9h10v2H7V9zm0-3h10v2H7V6zm0 6h7v2H7v-2z"/></svg></div>
-        <h3>Status, uncapped</h3>
-        <p>The status pipeline plans quality and chunking locally before anything is sent — long posts go out in strategy chunks, media keeps its quality.</p>
-      </div>
-      <div class="card">
-        <div class="ic"><svg viewBox="0 0 24 24"><path d="M21 6h-2V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v14a3 3 0 0 0 3 3h13a2 2 0 0 0 2-2V7a1 1 0 0 0-1-1zM6 18a1 1 0 0 1-1-1V5h12v13H6zm11 2v1H6a1 1 0 0 1 0-2h11v1z"/></svg></div>
-        <h3>Snapshot memory</h3>
-        <p>Half-typed numbers, chat drafts, status drafts, the tab you were on — exwa snapshots them as you go. Leave, come back, nothing moved.</p>
-      </div>
-      <div class="card">
-        <div class="ic"><svg viewBox="0 0 24 24"><path d="M12 2l2.4 4.8 5.3.8-3.8 3.7.9 5.3L12 14.1l-4.8 2.5.9-5.3L4.3 7.6l5.3-.8L12 2z"/></svg></div>
-        <h3>Open, verifiable updates</h3>
-        <p>Every release pins its sha256 in a public manifest. The in-app OTA installer verifies before the system installs anything.</p>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section class="uisection" id="ui">
-  <div class="wrap">
-    <div class="kicker">The interface</div>
-    <h2>Monochrome first. One accent. A wave that never stops.</h2>
-    <div class="ui-grid">
-      <div class="shots">
-        <div class="shot-phone"><img src="shots/login.png" alt="exwa login screen"></div>
-        <div class="shot-phone"><img src="shots/code.png" alt="exwa linking code screen"></div>
-      </div>
-      <div>
-        <p class="lead" style="color:rgba(255,255,255,0.66)">
-          The login is a full-screen duotone: ink on top, paper below, and the two halves meet
-          in a flowing, material-3 animated wave traced with the accent. No shaders on the login —
-          it is instant on every device. The liquid-glass engine (real blur + refraction) lives
-          inside the app, switchable to flat Material whenever you want it.
-        </p>
-        <div class="ui-points">
-          <div class="ui-point"><span class="dot"></span><p><b>The home is a 1:1 of WhatsApp on iOS.</b> Floating glass tab bar, blue outgoing bubbles, the grouped You page — and liquid-glass long-press menus on chats and messages.</p></div>
-          <div class="ui-point"><span class="dot"></span><p><b>Ten accents.</b> WhatsApp green by default — the exact-replica look. Blurple (Discord-referenced), Emerald, Aqua, Gold, Crimson, Fuchsia, Lavender, Mint, Moon Chrome.</p></div>
-          <div class="ui-point"><span class="dot"></span><p><b>Monochrome mode.</b> Pure black &amp; white with alternating surfaces — the accent steps aside completely.</p></div>
-          <div class="ui-point"><span class="dot"></span><p><b>Snapshot everything.</b> Settings live in DataStore; the app resumes exactly where you left it.</p></div>
+  <!-- ============================== hero ============================== -->
+  <section class="hero" id="top">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="kicker mono reveal">exwa · an Orubus project</p>
+        <h1 class="reveal">WhatsApp,<br><span class="accent">actually yours.</span></h1>
+        <p class="lede reveal">A real linked-device WhatsApp client with a Rust core. End-to-end encrypted, everything on-device.</p>
+        <div class="actions reveal">
+          <a class="btn btn-primary" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener"><svg class="bic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-dl"/></svg>Download APK</a>
+          <a class="btn btn-ghost" href="https://github.com/orubus-dev/exwhatsapp" target="_blank" rel="noopener"><svg class="bic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gh"/></svg>Source</a>
         </div>
-        <div class="swatches">
-          <span class="swatch" style="background:#00A884" title="WhatsApp"></span>
-          <span class="swatch" style="background:#5865F2" title="Blurple"></span>
-          <span class="swatch" style="background:#23A559" title="Emerald"></span>
-          <span class="swatch" style="background:#00A8FC" title="Aqua"></span>
-          <span class="swatch" style="background:#F0B232" title="Gold"></span>
-          <span class="swatch" style="background:#F23F43" title="Crimson"></span>
-          <span class="swatch" style="background:#EB459E" title="Fuchsia"></span>
-          <span class="swatch" style="background:#A970FF" title="Lavender"></span>
-          <span class="swatch" style="background:#1ABC9C" title="Mint"></span>
-          <span class="swatch" style="background:#C9D6E3" title="Moon Chrome"></span>
-          <span class="swatch mono" title="Monochrome"></span>
+        <p class="ota-note reveal">Already linked? exwa updates itself over <span class="mono ota-chip">OTA</span> — a signed manifest, pinned by sha256. No store, no reinstall.</p>
+        <ul class="chips reveal" aria-label="Key facts">
+          <li>Rust core</li>
+          <li>Signal-protocol E2E</li>
+          <li>On-device</li>
+          <li>No telemetry</li>
+        </ul>
+      </div>
+      <div class="hero-visual reveal" aria-hidden="false">
+        <div class="phones">
+          <figure class="phone p1">
+            <img src="shots/code.png" alt="exwa pairing-code screen — ink and paper duotone with the flowing wave" width="780" height="1688" loading="eager">
+          </figure>
+          <figure class="phone p2">
+            <img src="shots/login.png" alt="exwa login screen — liquid glass over the mono palette" width="780" height="1688" loading="lazy">
+          </figure>
         </div>
       </div>
     </div>
-  </div>
-</section>
 
-<section class="howto" id="how">
-  <div class="wrap">
-    <div class="kicker">Linking</div>
-    <h2>Four steps. Under a minute.</h2>
-    <p class="lead">The same multidevice flow WhatsApp Web uses — the pairing code replaces the QR scanner.
-       You can even leave the app while it works; the engine keeps going in the background.</p>
-    <div class="steps">
-      <div class="step-card"><div class="n">STEP 01</div><h3>Type your number</h3><p>Pick the country, enter the number. exwa fetches a live web client version and opens the secure channel.</p></div>
-      <div class="step-card"><div class="n">STEP 02</div><h3>Get the code</h3><p>The engine performs the real Noise handshake with WhatsApp's edge and shows your 8-character code.</p></div>
-      <div class="step-card"><div class="n">STEP 03</div><h3>Paste in WhatsApp</h3><p>WhatsApp → Settings → Linked devices → Link with phone number instead. Paste, confirm — exwa stays alive in the background with a wake lock until the link lands.</p></div>
-      <div class="step-card"><div class="n">STEP 04</div><h3>You're linked</h3><p>exwa flips to Linked on its own — messages, notifications and the privacy pipeline switch on.</p></div>
+    <!-- live version card -->
+    <div class="wrap">
+      <div class="live-card reveal" id="live-card">
+        <div class="live-head">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span class="mono dim">latest · ota/latest.json</span>
+          <span class="live-status mono" id="ota-status">checking…</span>
+        </div>
+        <div class="live-body" id="ota-body">
+          <div class="live-row"><span class="k mono">version</span><span class="v mono" id="ota-version">—</span></div>
+          <div class="live-row"><span class="k mono">apk sha256</span><button class="v mono hash" id="ota-sha" type="button" title="Copy sha256">—</button></div>
+          <div class="live-row"><span class="k mono">size</span><span class="v mono" id="ota-size">—</span></div>
+          <div class="live-actions">
+            <a id="ota-apk" class="btn btn-primary btn-sm" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">Get the APK</a>
+            <a id="ota-release" class="text-link" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">All releases <svg class="bic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-arr"/></svg></a>
+          </div>
+        </div>
+        <p class="live-fallback" id="ota-fallback" hidden></p>
+      </div>
     </div>
-  </div>
-</section>
 
-<section class="security" id="security">
-  <div class="wrap">
-    <div class="kicker">Security</div>
-    <h2>Your session never leaves the phone.</h2>
-    <div class="sec-grid">
-      <div class="sec-card">
-        <h3><svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.6 3.8 10.7 9 12 5.2-1.3 9-6.4 9-12V5l-9-4zm0 10.9h7c-.5 4.1-3.3 7.9-7 9V12H5V6.3l7-3.1v8.7z"/></svg> Zero infrastructure</h3>
-        <p>No exwa backend exists. The engine connects from your phone straight to WhatsApp's edge with the web origin. The only listener is a WebSocket bound to 127.0.0.1 inside the app process.</p>
-      </div>
-      <div class="sec-card">
-        <h3><svg viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5zm-3 8V7a3 3 0 0 1 6 0v3H9zm3 4a2 2 0 0 1 1 3.7V19h-2v-1.3A2 2 0 0 1 12 14z"/></svg> Pinned certificates</h3>
-        <p>The Noise handshake verifies WhatsApp's server certificate chain against a pinned root public key (libsignal DJB scheme) before a single transport frame is trusted.</p>
-      </div>
-      <div class="sec-card">
-        <h3><svg viewBox="0 0 24 24"><path d="M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm0 16H7V5h10v12z"/></svg> Local-only storage</h3>
-        <p>Identity keys and registration data live in an app-private SQLite store. Preferences and drafts in app-private DataStore. Nothing is backed up to anyone.</p>
-      </div>
-      <div class="sec-card">
-        <h3><svg viewBox="0 0 24 24"><path d="M12 2l9 4v6c0 5.5-3.8 10.7-9 12-5.2-1.3-9-6.5-9-12V6l9-4zm-1 13l6-6-1.4-1.4L11 12.2 8.4 9.6 7 11l4 4z"/></svg> Honest updates</h3>
-        <p>Releases pin sha256 in a public manifest the app reads before installing. Read it, verify it, or skip OTA entirely and install from GitHub releases.</p>
-      </div>
+    <!-- flowing demarcation -->
+    <div class="waves" aria-hidden="true">
+      <svg class="wave-track" viewBox="0 0 2880 80" preserveAspectRatio="none" focusable="false">
+        <path class="w1" d="M0 40C60 20 300 20 360 40S660 60 720 40 1020 20 1080 40 1380 60 1440 40 1740 20 1800 40 2100 60 2160 40 2460 20 2520 40 2820 60 2880 40"/>
+        <path class="w2" d="M0 40C60 60 300 60 360 40S660 20 720 40 1020 60 1080 40 1380 20 1440 40 1740 60 1800 40 2100 20 2160 40 2460 60 2520 40 2820 20 2880 40"/>
+      </svg>
     </div>
-  </div>
-</section>
+  </section>
 
-<section class="faq">
-  <div class="wrap">
-    <div class="kicker">FAQ</div>
-    <h2>Straight answers.</h2>
-    <div class="faq-item">
-      <h3>Is this an official WhatsApp app?</h3>
-      <p>No. exwa is an independent companion client by Orubus, not affiliated with WhatsApp or Meta. WhatsApp doesn't license third-party multidevice clients — non-official use sits outside their Terms of Service and can carry a real risk of account suspension. Use your own number, at your own risk, for personal and educational purposes.</p>
-    </div>
-    <div class="faq-item">
-      <h3>Does exwa send my chats anywhere?</h3>
-      <p>No. exwa processes your messages on your phone because it <i>is</i> your linked device. There is no copy, log or relay beyond the app-private store on the device — the project has no infrastructure to send anything to.</p>
-    </div>
-    <div class="faq-item">
-      <h3>Why does the linked device show as Chrome (Linux)?</h3>
-      <p>The engine presents the same platform identity every WhatsApp Web companion presents — it's what the pairing flow validates against.</p>
-    </div>
-    <div class="faq-item">
-      <h3>What happens if I close the app while pairing?</h3>
-      <p>Nothing breaks. The engine runs as a foreground service; your number, code and countdown are snapshotted. Come back — the code is still on screen and the link completes the moment WhatsApp confirms it.</p>
-    </div>
-  </div>
-</section>
-
-<footer>
-  <div class="wrap">
-    <div class="foot">
-      <div class="made">made by <b>orubus</b> — not Meta</div>
-      <div class="links">
-        <a href="https://github.com/orubus-dev/exwhatsapp" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/orubus-dev/exwhatsapp/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="/ota/latest.json">OTA manifest</a>
-        <a href="https://github.com/orubus-dev/exwhatsapp/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
-        <a href="https://github.com/orubus-dev/exwhatsapp/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+  <!-- ============================== features ============================== -->
+  <section class="sec" id="features">
+    <div class="wrap">
+      <p class="kicker mono reveal">v0.2.0 — Astral</p>
+      <h2 class="reveal">A linked device, done properly.</h2>
+      <p class="lede reveal">Astral is the release where the whole surface landed — real messaging, real sync, real staying power. Every feature below ships in it.</p>
+      <div class="grid" id="feature-grid">
+        <article class="card reveal">
+          <span class="card-num mono">01</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cpu"/></svg></div>
+          <h3>Rust core</h3>
+          <p>The whole WhatsApp session is native Rust — Noise handshake, Signal protocol, SQLite session store. No webview, no browser engine pretending.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">02</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-lock"/></svg></div>
+          <h3>End-to-end encrypted</h3>
+          <p>Full Signal-protocol messaging: send and receive, and groups via sender keys. Your keys never leave the device.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">03</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sync"/></svg></div>
+          <h3>History sync</h3>
+          <p>Link once and your chats and messages land on the device — the backlog arrives with the first link, not piecemeal.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">04</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-hash"/></svg></div>
+          <h3>Pairing-code linking</h3>
+          <p>The 8-digit code flow that actually completes. No QR scanner, no photographing a QR code off another screen.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">05</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pulse"/></svg></div>
+          <h3>Persistent session</h3>
+          <p>A foreground service holds the session. Wi-Fi drops, airplane mode, a reboot — exwa reconnects the moment the network returns.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">06</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-archive"/></svg></div>
+          <h3>Anti-delete archive</h3>
+          <p>Messages deleted for everyone stay in your archive. Nothing vanishes out from under you.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">07</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-eye"/></svg></div>
+          <h3>View-once bypass</h3>
+          <p>View-once photos, videos and statuses open as many times as you actually need them to.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">08</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-ghost"/></svg></div>
+          <h3>Ghost receipts</h3>
+          <p>Read receipts and last seen stay to yourself. You read when you read.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">09</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-type"/></svg></div>
+          <h3>Status length bypass</h3>
+          <p>Write statuses past the official character limit. The words fit.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">10</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-glass"/></svg></div>
+          <h3>Glass UI</h3>
+          <p>A liquid-material interface with the flowing wave demarcation — and a plain material fallback when glass is off.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">11</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-shield"/></svg></div>
+          <h3>CrashNet recovery</h3>
+          <p>Crashes and stalls are caught, logged on-device, and recovered from. The core restarting never has to take the UI down.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-num mono">12</span>
+          <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copies"/></svg></div>
+          <h3>Two identities</h3>
+          <p><span class="mono pkg">app.orubus.exwa</span> for the daily driver, <span class="mono pkg">app.orubus.whatsapp</span> for a completely fresh start on sick devices.</p>
+        </article>
       </div>
     </div>
-    <p class="disclaimer">exwa is an independent project. WhatsApp is a trademark of Meta Platforms, Inc.;
-       this project is neither endorsed by nor affiliated with it. Third-party multidevice clients operate
-       outside WhatsApp's Terms of Service — account suspension is a real possibility. Use at your own risk.
-       Screenshots are illustrative; numbers and codes shown are fake.</p>
+  </section>
+
+  <!-- ============================== releases ============================== -->
+  <section class="sec" id="releases">
+    <div class="wrap">
+      <div class="rel-plate reveal">
+        <p class="kicker mono">Releases</p>
+        <h2>Major releases carry a name.</h2>
+        <p class="lede">A name marks a release worth remembering. Patch releases stay plain numbers — fixes only, no fanfare. Everything is logged in the changelog.</p>
+        <div class="rel-ver">
+          <span class="rel-num mono">0.2.0</span>
+          <span class="rel-name">Astral</span>
+          <span class="rel-tag mono">current major release</span>
+        </div>
+        <div class="rel-patches" aria-label="Patch releases">
+          <span class="mono chip-x">0.1.6.2</span>
+          <span class="mono chip-x">0.1.6.1</span>
+          <span class="mono chip-x">0.1.6</span>
+          <span class="mono chip-x">0.1.5</span>
+          <span class="mono chip-x">0.1.4</span>
+          <span class="mono chip-x">0.1.0</span>
+        </div>
+        <p class="rel-cap">patches: plain numbers, fixes only</p>
+        <a class="text-link strong" href="https://github.com/orubus-dev/exwhatsapp/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Read the CHANGELOG <svg class="bic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-arr"/></svg></a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== ink → paper edge ============================== -->
+  <div class="edge" aria-hidden="true">
+    <svg viewBox="0 0 1440 90" preserveAspectRatio="none" focusable="false">
+      <path class="edge-fill" d="M0 0H1440V52C1320 28 1200 76 1080 52C960 28 840 76 720 52C600 28 480 76 360 52C240 28 120 76 0 52Z"/>
+      <path class="edge-stroke" d="M1440 52C1320 28 1200 76 1080 52C960 28 840 76 720 52C600 28 480 76 360 52C240 28 120 76 0 52"/>
+    </svg>
+  </div>
+
+  <!-- ============================== privacy (paper) ============================== -->
+  <section class="sec paper-sec" id="privacy">
+    <div class="wrap">
+      <p class="kicker mono reveal">Privacy</p>
+      <h2 class="reveal">Nothing leaves your phone.</h2>
+      <p class="lede reveal">exwa talks to WhatsApp directly. There is no exwa server, no relay, no account to create.</p>
+      <div class="priv-grid">
+        <div class="priv reveal">
+          <h3>No middleman servers</h3>
+          <p>Your session connects straight to WhatsApp's own infrastructure. There is no exwa backend — there is nothing to breach.</p>
+        </div>
+        <div class="priv reveal">
+          <h3>No telemetry</h3>
+          <p>No analytics, no crash uploads, no identifiers. CrashNet reports stay on the device — yours to read, copy, or delete.</p>
+        </div>
+        <div class="priv reveal">
+          <h3>Loopback-only API</h3>
+          <p>The local API exwa's UI speaks to is bound to <span class="mono pkg">127.0.0.1</span>. Unreachable from the network, by anyone, ever.</p>
+        </div>
+      </div>
+      <p class="priv-line mono reveal">listener → 127.0.0.1 · nothing else</p>
+    </div>
+  </section>
+
+  <!-- ============================== paper → ink edge ============================== -->
+  <div class="edge exit" aria-hidden="true">
+    <svg viewBox="0 0 1440 90" preserveAspectRatio="none" focusable="false">
+      <path class="edge-fill" d="M0 0H1440V52C1320 28 1200 76 1080 52C960 28 840 76 720 52C600 28 480 76 360 52C240 28 120 76 0 52Z"/>
+      <path class="edge-stroke" d="M1440 52C1320 28 1200 76 1080 52C960 28 840 76 720 52C600 28 480 76 360 52C240 28 120 76 0 52"/>
+    </svg>
+  </div>
+
+  <!-- ============================== faq ============================== -->
+  <section class="sec" id="faq">
+    <div class="wrap faq-wrap">
+      <p class="kicker mono reveal">FAQ</p>
+      <h2 class="reveal">Short answers.</h2>
+      <div class="faq reveal">
+        <details>
+          <summary>What do I need to link?</summary>
+          <p>Your main WhatsApp phone, once. Open WhatsApp → Linked devices → Link with phone number, and type the code exwa shows. After the handshake, exwa runs as a full linked device of its own.</p>
+        </details>
+        <details>
+          <summary>What about battery optimization?</summary>
+          <p>exwa keeps a foreground service so your session stays connected. During setup it asks you to allow background activity — say yes. If Android puts the engine to sleep anyway, messages simply arrive the next time you open the app.</p>
+        </details>
+        <details>
+          <summary>What is OTA?</summary>
+          <p>In-app updates. exwa fetches a small manifest (<span class="mono pkg">ota/latest.json</span>), verifies the new APK against its pinned sha256, and installs it — no store, no reinstalling over your session.</p>
+        </details>
+        <details>
+          <summary>exwa or exwa2 — which package?</summary>
+          <p>Same app, two identities: <span class="mono pkg">app.orubus.exwa</span> is the daily driver and updates in place; <span class="mono pkg">app.orubus.whatsapp</span> gives devices with a sick per-package state a completely fresh start. Pick one — or run both.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============================== footer ============================== -->
+<footer class="footer">
+  <div class="wrap foot-grid">
+    <div class="foot-brand">
+      <a class="brand" href="#top" aria-label="exwa home">
+        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 10C19.3 10 9 18.6 9 29.2c0 6 3.4 11.4 8.7 14.9L14.5 54l11.3-6.4c2 .5 4.1.8 6.2.8 12.7 0 23-8.6 23-19.2S44.7 10 32 10Z" fill="currentColor"/><circle cx="40.5" cy="26.5" r="3.4" fill="var(--ink)"/><path d="M45 32.5 36 35l7 3.6" stroke="var(--ink)" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>exwa</span>
+      </a>
+      <p class="foot-tag">Built by Orubus. Rust core, glass UI, honest software.</p>
+    </div>
+    <nav class="foot-col" aria-label="Project">
+      <h3>Project</h3>
+      <a href="https://github.com/orubus-dev/exwhatsapp" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/orubus-dev/exwhatsapp/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
+      <a href="/ota/latest.json">OTA manifest</a>
+    </nav>
+    <nav class="foot-col" aria-label="For developers">
+      <h3>For developers</h3>
+      <a href="https://jitpack.io/#orubus-dev/orubus-graphics-ui" target="_blank" rel="noopener">orubus-graphics-ui · JitPack</a>
+      <a href="https://github.com/orubus-dev/exwhatsapp/blob/main/PROTOCOL.md" target="_blank" rel="noopener">PROTOCOL.md</a>
+    </nav>
+  </div>
+  <div class="wrap foot-bottom">
+    <span>© <span id="year">2025</span> Orubus</span>
+    <span class="foot-legal">exwa is not affiliated with WhatsApp or Meta. WhatsApp is a trademark of Meta Platforms, Inc.</span>
+    <span class="mono dim">exwa.pages.dev</span>
   </div>
 </footer>
 
-<script>
-  // show the real pinned release from the OTA manifest when reachable
-  (function () {
-    var el = document.getElementById('ver');
-    fetch('/ota/latest.json', { cache: 'no-store' })
-      .then(function (r) { if (!r.ok) throw 0; return r.json(); })
-      .then(function (j) {
-        if (j && j.version) el.textContent = 'v' + j.version;
-      })
-      .catch(function () { /* keep the static version */ });
-  })();
-</script>
 </body>
 </html>
