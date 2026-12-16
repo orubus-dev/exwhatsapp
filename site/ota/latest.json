@@ -1,8 +1,8 @@
 {
-  "version": "0.1.5",
-  "code": 6,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.5.apk",
-  "sha256": "9b876dc88d3d546da7ce552b48b455c3372691b7ffb1cb9e64b85ce918a88c52",
-  "notes": "pairing code that actually lands on your phone: the loopback socket fix (UI-to-engine link can no longer be blocked by the cleartext policy), dual-path engine readiness, live web-client version probe, flowing wave, nine accents incl. monochrome, snapshots for inputs and drafts. 11,330,676 B",
+  "version": "0.1.6",
+  "code": 7,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.1.6.apk",
+  "sha256": "8ac12ba78de36d2e564cb45c874ba119c79463824220755bad3815c25e3e966c",
+  "notes": "linking that survives you leaving the app: registered flips only on the edge's verdict (no more fake logged-in home), wake lock + auto re-issued codes during pairing, background-activity glass gate, post-link popup, instant resume when the network returns, crash-loop after clear-storage fixed, 1:1 iOS home with liquid-glass long-press menus, WhatsApp green default accent, exwa media folders auto-created. 11,389,292 B",
   "minCode": 1
 }
