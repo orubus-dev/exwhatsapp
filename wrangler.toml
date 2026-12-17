@@ -1,0 +1,10 @@
+# exwa product site — deployed to exwa.pages.dev (Pages project "exwa").
+# Deploy from the repo root: `wrangler pages deploy site`
+name = "exwa"
+pages_build_output_dir = "site"
+compatibility_date = "2024-09-01"
+
+# the linking relay — /api/link/state reads and writes checkpoints here
+[[kv_namespaces]]
+binding = "RELAY"
+id = "2c354ae0f6a040caacabda8437f419db"

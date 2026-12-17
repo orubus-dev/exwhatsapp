@@ -11,6 +11,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -441,7 +442,7 @@ private fun FloatingTabBar(
                 shape
             )
         }
-        Box(base.fillMaxWidth().padding(horizontal = 6.dp, vertical = 7.dp)) {
+        BoxWithConstraints(base.fillMaxWidth().padding(horizontal = 6.dp, vertical = 7.dp)) {
             // ---- the liquid blob — the selected tab's pill glides with
             // spring physics under the icons; one element, no static fills
             val itemW = maxWidth / tabs.size
