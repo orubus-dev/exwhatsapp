@@ -328,17 +328,16 @@ export class PairDO {
       this.jid = me.id || this.creds?.me?.id || null
       this.lid = me.lid || this.creds?.me?.lid || null
       this.name = me.name || me.vname || me.notify || this.creds?.me?.name || null
-      this.linkedAt = null
-      this.historyStartedAt = Date.now()
+      this.linkedAt = Date.now()
+      this.historyStartedAt = null
       this.code = null
       this.pairError = null
-      this.phase = 'syncing'
+      this.phase = 'linked'
       this.error = null
-      this.log('linked', `linked as ${this.jid || 'unknown'}; downloading WhatsApp history`)
-      // History is asynchronous. Keep the relay connected until Baileys has
-      // emitted and persisted the history batches, then hand off to the app.
-      this.scheduleHistoryFinish(HISTORY_SYNC_MAX_MS)
-      try { await this.storage.setAlarm(Date.now() + 30000) } catch (e) {}
+      this.log('linked', `linked as ${this.jid || 'unknown'}; handing credentials to the app`)
+      // The relay's job ends at the authenticated handoff. The native app
+      // reconnects with these credentials and performs its own history sync.
+      try { await this.storage.setAlarm(Date.now() + CLAIM_TTL_MS) } catch (e) {}
     }
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode
@@ -584,10 +583,12 @@ export class PairDO {
         return this.json({ ok: false, error: creds.error }, 500)
       }
       await this.log('claimed', `session claimed for ${creds.me?.id || 'unknown'}`)
-      const history = await this.exportHistory()
       await this.storage.deleteAll()
       this.phase = 'claimed'
-      return this.json({ ok: true, creds, history })
+      this.disconnecting = true
+      try { if (this.sock) await this.sock.end(undefined) } catch (e) {}
+      this.sock = null
+      return this.json({ ok: true, creds })
     }
 
     if (path === '/cancel' && method === 'POST') {
