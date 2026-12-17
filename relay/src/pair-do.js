@@ -24,7 +24,7 @@ import makeWASocket, {
 const LINK_TTL_MS = 10 * 60 * 1000    // pairing window — codes and retries live this long
 const CLAIM_TTL_MS = 30 * 60 * 1000   // a linked-but-unclaimed session dies after this
 const CODE_GRACE_MS = 45 * 1000       // reuse an existing code instead of re-requesting
-const HISTORY_SYNC_MAX_MS = 90 * 1000 // hard ceiling if WhatsApp stalls history
+const HISTORY_SYNC_MAX_MS = 5 * 60 * 1000 // bounded ceiling if WhatsApp stalls history
 
 export class PairDO {
   constructor(state, env) {
@@ -134,7 +134,6 @@ export class PairDO {
         keepAliveIntervalMs: 25000,
         markOnlineOnConnect: true,
         syncFullHistory: true,
-        shouldSyncHistoryMessage: () => true,
         emitOwnEvents: false,
         printQRInTerminal: false,
       })
