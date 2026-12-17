@@ -1569,8 +1569,6 @@ fn import_relay_history(
     shared: &Arc<Shared>,
     history: &serde_json::Value,
 ) -> (usize, usize) {
-    use base64::Engine as _;
-
     if !history.is_object() {
         return (0, 0);
     }
@@ -1648,10 +1646,10 @@ fn import_relay_history(
             Some(value) if !value.is_empty() => value,
             _ => continue,
         };
-        let bytes = match base64::engine::general_purpose::STANDARD.decode(payload) {
-            Ok(bytes) => bytes,
-            Err(_) => continue,
-        };
+        let bytes = crate::creds::b64_decode(payload);
+        if bytes.is_empty() {
+            continue;
+        }
         let wmi = match proto::WebMessageInfo::decode(bytes.as_slice()) {
             Ok(message) => message,
             Err(error) => {
