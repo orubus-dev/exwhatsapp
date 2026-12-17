@@ -40,6 +40,32 @@ function registryDO(env) {
   return env.REGISTRY.get(env.REGISTRY.idFromName('pair:registry'))
 }
 
+// Enforce the limit even when Transfer-Encoding is chunked.
+async function readBody(req) {
+  if (!req.body || Number(req.headers.get('content-length')) > 1024) return null
+  const reader = req.body.getReader()
+  const bytes = new Uint8Array(1024)
+  let used = 0
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (used + value.length > bytes.length) {
+        await reader.cancel()
+        return null
+      }
+      bytes.set(value, used)
+      used += value.length
+    }
+    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, used)))
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : null
+  } catch {
+    return null
+  } finally {
+    reader.releaseLock()
+  }
+}
+
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url)
@@ -52,10 +78,15 @@ export default {
       return json({ ok: true, service: 'exwa-relay', time: new Date().toISOString() })
     }
 
+    if (v2 && path === '/pair/ready' && req.method === 'GET') {
+      if (!env.PAIR_DO || !env.REGISTRY) return json({ ok: false }, 503)
+      return json({ ok: true, version: 2 })
+    }
+    if (v2 && url.search) return json({ ok: false, error: 'use request body' }, 400)
     if (path === '/pair/start' && req.method === 'POST') {
-      const body = await req.json().catch(() => ({}))
-      const phone = String(body.phone || '').replace(/[^0-9]/g, '')
-      if (phone.length < 7 || phone.length > 15) {
+      const body = await readBody(req)
+      const phone = typeof body?.phone === 'string' ? body.phone.replace(/^\+/, '') : ''
+      if (!/^[1-9][0-9]{6,14}$/.test(phone)) {
         return json({ ok: false, error: 'phone must be 7-15 international digits, e.g. 2348012345678' }, 400)
       }
       try {
@@ -66,7 +97,7 @@ export default {
           body: JSON.stringify({ phone }),
         })
         const data = await r.json().catch(() => null)
-        if (!data) return json({ ok: false, error: 'registry did not answer' }, 500)
+        if (!data || r.status >= 500) return json({ ok: false, error: 'registry did not answer' }, 500)
         // every optional field stays a STRING — Android's org.json optString()
         // renders JSON null as the literal text "null", which the pairing UI
         // once showed as the code. Never emit null here.
@@ -81,15 +112,18 @@ export default {
           reused: data.reused === true,
         }, data.phase === 'busy' ? 409 : r.status)
       } catch (e) {
-        return json({ ok: false, error: e && e.message }, 500)
+        return json({ ok: false, error: 'relay unavailable' }, 503)
       }
     }
 
     const m = path.match(/^\/pair\/(state|claim|cancel)\/?$/)
     if (m) {
       if (req.method !== (!v2 && m[1] === 'state' ? 'GET' : 'POST')) return json({ ok: false }, 405)
-      const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {}
-      const sid = String(body.sid || (!v2 && url.searchParams.get('sid')) || '')
+      const body = req.method === 'POST' ? await readBody(req) : {}
+      const sid = typeof body?.sid === 'string' ? body.sid : (!v2 && url.searchParams.get('sid')) || ''
+      if (m[1] === 'claim' && (typeof body?.pin !== 'string' || !/^[0-9]{6}$/.test(body.pin))) {
+        return json({ ok: false, error: 'bad handoff pin' }, 400)
+      }
       if (!SID_RE.test(sid) || (v2 && sid.length !== 32)) return json({ ok: false, error: 'bad sid' }, 400)
       try {
         const action = m[1]
@@ -97,6 +131,7 @@ export default {
         if (action === 'claim') init.body = JSON.stringify({ pin: String(body.pin || '') })
         const r = await pairDO(env, sid).fetch(`https://do/${action}`, init)
         const data = await r.json().catch(() => ({ ok: false, error: 'bad relay response' }))
+        if (!data || r.status >= 500) return json({ ok: false, error: 'relay unavailable' }, 503)
         // a finished or abandoned session frees its registry slot so the next
         // link for this phone starts clean instead of inheriting a dead sid
         if (action === 'claim' && data && data.ok) {
@@ -113,7 +148,7 @@ export default {
         }
         return json(data, r.status)
       } catch (e) {
-        return json({ ok: false, error: e && e.message }, 500)
+        return json({ ok: false, error: 'relay unavailable' }, 503)
       }
     }
 

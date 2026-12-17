@@ -468,9 +468,12 @@ pub fn decode_frame_plaintext(bytes: &[u8]) -> Result<Node, String> {
     let flag = bytes[0];
     if flag & 0x02 != 0 {
         let mut out = Vec::new();
-        let mut dec = flate2::read::DeflateDecoder::new(&bytes[1..]);
-        std::io::Read::read_to_end(&mut dec, &mut out)
-            .map_err(|e| format!("inflate: {e}"))?;
+        // WhatsApp uses zlib-framed DEFLATE for compressed query responses.
+        use std::io::Read;
+        const MAX: u64 = 16 * 1024 * 1024;
+        let dec = flate2::read::ZlibDecoder::new(&bytes[1..]);
+        dec.take(MAX+1).read_to_end(&mut out).map_err(|e|format!("inflate: {e}"))?;
+        if out.len() as u64 > MAX { return Err("oversized compressed frame".into()); }
         decode_node_plain(&out)
     } else {
         decode_node_plain(&bytes[1..])
@@ -499,6 +502,16 @@ mod tests {
             }
             other => panic!("content mismatch: {other:?}"),
         }
+    }
+
+    #[test]
+    fn compressed_contact_response_roundtrip() {
+        use std::io::Write;
+        let n=Node::new("iq",vec![("id","fixture"),("type","result")]);
+        let mut z=flate2::write::ZlibEncoder::new(vec![2u8],flate2::Compression::fast());
+        z.write_all(&encode_node(&n)[1..]).unwrap();
+        let wire=z.finish().unwrap();
+        assert_eq!(decode_frame_plaintext(&wire).unwrap(),n);
     }
 
     #[test]

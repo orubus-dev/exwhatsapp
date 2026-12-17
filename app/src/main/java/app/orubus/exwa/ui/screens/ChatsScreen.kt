@@ -463,8 +463,10 @@ private fun ChatRow(
                 val numberTitle = chat.name.startsWith("+") && chat.name.filter(Char::isDigit) == phone.drop(1)
                 val detail = when {
                     chat.localMatch -> app.orubus.exwa.data.HistoryReader.formatted(phone) + " · Local match"
-                    !numberTitle -> app.orubus.exwa.data.HistoryReader.formatted(phone)
-                    chat.profile.isNotBlank() && chat.profile.filter(Char::isDigit) != phone.drop(1) -> "~" + chat.profile
+                    !numberTitle -> app.orubus.exwa.data.HistoryReader.formatted(phone) +
+                        if (chat.profile.isNotBlank() && !chat.name.equals(chat.profile,true))
+                            "  ~" + chat.profile.removePrefix("~") else ""
+                    chat.profile.isNotBlank() && chat.profile.filter(Char::isDigit) != phone.drop(1) -> "~" + chat.profile.removePrefix("~")
                     else -> null
                 }
                 if (detail != null) Text(detail, fontSize = 12.sp, color = p.textDim,

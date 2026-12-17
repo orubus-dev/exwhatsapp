@@ -467,6 +467,21 @@ impl Store {
         Ok(changed > 0)
     }
 
+    pub fn contact_candidates(&self) -> rusqlite::Result<(Vec<String>,std::collections::BTreeSet<String>)> {
+        let mut query=self.conn.prepare("SELECT substr(k,9) AS pn FROM prefs WHERE k LIKE 'contact:%@s.whatsapp.net'
+            UNION SELECT jid FROM chats WHERE jid LIKE '%@s.whatsapp.net'")?;
+        let numbers=query.query_map([],|r|r.get::<_,String>(0))?.filter_map(Result::ok).filter(|pn| {
+            let raw=pn.split('@').next().unwrap_or("");
+            (7..=15).contains(&raw.len()) && !raw.starts_with('0') && raw.bytes().all(|c|c.is_ascii_digit())
+        }).collect();
+        let mut ids=self.conn.prepare("SELECT jid FROM chats WHERE jid LIKE '%@lid' UNION
+            SELECT DISTINCT sender FROM messages WHERE sender LIKE '%@lid'")?;
+        let wanted=ids.query_map([],|r|r.get::<_,String>(0))?.filter_map(Result::ok)
+            .map(|v|crate::pipeline::strip_device(&v))
+            .filter(|v|self.load_pref(&format!("number:{v}")).is_err()).collect();
+        Ok((numbers,wanted))
+    }
+
     pub fn next_unused_prekey(&self) -> Result<u32,String> {
         self.conn.query_row("SELECT coalesce(max(cast(substr(k,8) AS integer)),0)+1
             FROM prefs WHERE k GLOB 'prekey:[0-9]*'",[],|row| row.get(0))
@@ -542,6 +557,12 @@ impl Store {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         format!("EXWA-{ts}-{n}")
+    }
+
+    pub(crate) fn save_sessions(&self, updates: &[(String,String)]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (key,value) in updates { self.save_pref(key,value)?; }
+        tx.commit()
     }
 
     pub fn save_pref(&self, key: &str, value: &str) -> Result<(), rusqlite::Error> {

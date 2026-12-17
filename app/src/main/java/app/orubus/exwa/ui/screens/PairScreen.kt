@@ -120,7 +120,8 @@ private fun shortError(raw: String): String = when {
         "WhatsApp is rate-limiting pairing — wait a few minutes, then get a new code"
     raw.contains("not registered on WhatsApp", true) || raw.contains("not-registered", true) || raw.contains("bad-request", true) -> "That number is not on WhatsApp"
     raw.contains("core socket", true) -> "Engine starting"
-    raw.contains("Relay update required", true) -> "The server needs the Moonrise update before linking."
+    raw.contains("invalid channel", true) -> "Invalid pairing response. Wait a moment, then try again."
+    raw.contains("Relay update required", true) -> "Secure linking is temporarily unavailable. Try again shortly."
     raw.contains("already in progress", true) -> "A link is active. Return to the original device or wait for it to expire."
     raw.contains("History storage failed", true) -> "Could not save history. Please try linking again."
     raw.contains("not running", true) -> "Engine starting"
@@ -202,13 +203,13 @@ fun PairScreen(prefs: ExwaPrefs) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
 
-    var localReady by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(Unit) {
-        if (PairRelay.localTest) {
-            while (isActive) {
-                localReady = PairRelay.localAvailable()
-                delay(15_000)
-            }
+    var availability by remember { mutableStateOf<PairRelay.Availability?>(null) }
+    var probe by remember { mutableStateOf(0) }
+    val localReady = availability?.let { it == PairRelay.Availability.READY }
+    LaunchedEffect(probe) {
+        while (isActive) {
+            availability = PairRelay.readiness()
+            delay(if (availability == PairRelay.Availability.READY) 30_000 else 10_000)
         }
     }
     var showPicker by remember { mutableStateOf(false) }
@@ -468,7 +469,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                     busy = false
                     syncProgress = -1
                     error = when (phaseNow) {
-                        "unavailable" -> "The server needs the Moonrise update before linking."
+                        "unavailable" -> "Secure linking is temporarily unavailable. Try again shortly."
                         "expired" -> "Pairing window expired — get a new code"
                         "canceled" -> "Channel canceled"
                         "claimed" -> "Session already claimed"
@@ -492,7 +493,7 @@ fun PairScreen(prefs: ExwaPrefs) {
      * paste the code can no longer kill the handshake.
      */
     fun beginPairing() {
-        if (busy) return
+        if (busy || localReady != true) return
         val previous = relaySid
         error = null
         val digits = normalizedDigits()
@@ -519,13 +520,11 @@ fun PairScreen(prefs: ExwaPrefs) {
             // keeps running until the channel is real or the retries are
             // spent — the error and the stopped spinner always land together.
             var res: JSONObject? = null
-            var transportErr: String? = null
             for (attempt in 0 until 3) {
                 if (attempt > 0) delay(1_500)
                 val r = runCatching { PairRelay.start(digits) }
                 val jr = r.getOrNull()
                 if (jr == null) {
-                    transportErr = r.exceptionOrNull()?.message ?: "offline"
                     continue
                 }
                 res = jr
@@ -533,19 +532,19 @@ fun PairScreen(prefs: ExwaPrefs) {
                 val errTxt = jr.optString("error", "")
                 // definite refusals (bad number, rate limit) are terminal —
                 // surface them now; 5xx-style bodies get one more try
-                val refused = jr.optInt("httpCode") == 404 || jr.optString("phase") == "busy" || errTxt.contains("bad phone", true) ||
+                val refused = jr.optInt("httpCode") in 400..499 || jr.optString("phase") == "busy" || errTxt.contains("bad phone", true) ||
                     errTxt.contains("rate", true) ||
                     errTxt.contains("not registered", true)
                 if (refused) break
-                transportErr = errTxt.ifBlank { "relay hiccup" }
             }
             val start = res
             if (start == null || !start.optBoolean("ok")) {
                 busy = false
                 error = if (start == null)
-                    "Couldn't reach the relay — ${transportErr ?: "offline"}. Check your data, then tap again."
+                    "Couldn't reach the relay. Check your connection and try again."
                 else
                     shortError(start.optString("error", "relay refused"))
+                probe++
                 status = "Channel not opened"
                 return@launch
             }
@@ -566,10 +565,10 @@ fun PairScreen(prefs: ExwaPrefs) {
 
     /** Sessions started on the website: paste the sid.pin handoff and claim. */
     fun importHandoff(raw: String) {
-        val parts = raw.trim().replace("\n", "").split(".", ":")
-        val sid = parts.getOrNull(0)?.replace(Regex("[^0-9a-f]"), "") ?: ""
-        val pin = parts.getOrNull(1)?.replace(Regex("[^0-9]"), "") ?: ""
-        if (sid.length != 32 || pin.length != 6) {
+        val parts = raw.trim().split(".", ":")
+        val sid = parts.getOrNull(0).orEmpty()
+        val pin = parts.getOrNull(1).orEmpty()
+        if (parts.size != 2 || !PairRelay.validHandoff(sid, pin)) {
             error = "That handoff doesn't look right — it is sid.pin"
             return
         }
@@ -669,7 +668,7 @@ fun PairScreen(prefs: ExwaPrefs) {
             // 1.5s. Now it only fills the quiet moments: while a relay effort
             // is in flight (spinner on, no code yet) the relay's own status
             // lines own the pill.
-            if (registered || (!busy && code == null && relaySid == null && !showHandoff)) {
+            if (registered || (error == null && !busy && code == null && relaySid == null && !showHandoff)) {
                 // v0.2.5.4 — the false alarm is gone. For an UNREGISTERED
                 // engine `connected` is ALWAYS false — that is normal while
                 // the relay holds the WhatsApp channel, but the old mapping
@@ -1033,10 +1032,10 @@ fun PairScreen(prefs: ExwaPrefs) {
                                     cornerRadius = CornerRadius(16.dp.toPx())
                                 )
                             }
-                            .background(if (national.length >= 7 && !busy && (!PairRelay.localTest || localReady == true)) accentOnPaper else accentOnPaper.copy(alpha = 0.45f), ctaShape)
+                            .background(if (national.length >= 7 && !busy && localReady == true) accentOnPaper else accentOnPaper.copy(alpha = 0.45f), ctaShape)
                             .border(2.dp, Ink, ctaShape)
                             .clip(ctaShape)
-                            .clickable(enabled = national.length >= 7 && !busy && (!PairRelay.localTest || localReady == true)) {
+                            .clickable(enabled = national.length >= 7 && !busy && localReady == true) {
                                 // no battery gate, no background permission dance —
                                 // the pairing channel is on the server now; the
                                 // app can be closed the moment the code appears
@@ -1184,7 +1183,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                 }
 
                 // ---- live status pill ----
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (error == null || busy) Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier
                             .size(7.dp)
@@ -1199,7 +1198,13 @@ fun PairScreen(prefs: ExwaPrefs) {
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        status,
+                        when {
+                            busy || code != null || relaySid != null || status == "Linked" -> status
+                            availability == null -> "Checking secure linking…"
+                            availability == PairRelay.Availability.INCOMPATIBLE -> "Secure linking unavailable. Retrying shortly…"
+                            localReady != true -> "Relay offline. Check your connection. Retrying…"
+                            else -> status
+                        },
                         fontSize = 12.sp,
                         color = Muted
                     )

@@ -157,7 +157,7 @@ export class PairDO {
       code: this.phase === 'waiting' && now - this.codeAt < CODE_GRACE_MS ? this.nz(this.code) : '',
       codeExpired: !!this.code && this.phase === 'waiting' && now - this.codeAt >= CODE_GRACE_MS,
       error: this.nz(this.error),
-      pairError: this.nz(this.pairError),
+      pairError: this.pairError ? 'Pairing could not complete' : '',
       phone: this.nz(this.phone),
       jid: this.nz(this.jid),
       name: this.nz(this.name),
@@ -282,7 +282,7 @@ export class PairDO {
               ? 'WhatsApp is rate-limiting pairing requests for this number — wait a few minutes, then get a new code'
               : this.pairError.includes('not-registered') || this.pairError.includes('bad-request')
                 ? 'That number is not registered on WhatsApp'
-                : `WhatsApp refused the pairing request — ${this.pairError}`
+                : 'WhatsApp refused the pairing request'
             this.log('failed', this.error)
             return
           }
@@ -378,7 +378,7 @@ export class PairDO {
         if (visible?.length) enqueue({ messages: visible })
       })
     } catch (e) {
-      this.error = e && e.message
+      this.error = 'Pairing connection closed. Try again shortly.'
       this.log('socket_error', e && e.message)
       this.phase = 'failed'
     } finally {
@@ -635,7 +635,7 @@ export class PairDO {
         }, this.accepted ? 500 : 3000)
       } else {
         this.phase = 'failed'
-        this.error = errMsg || `connection dropped ${this.closeAttempts} times — start a new link`
+        this.error = `connection dropped ${this.closeAttempts} times — start a new link`
         this.log('failed', this.error)
       }
     }

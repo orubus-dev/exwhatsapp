@@ -32,11 +32,10 @@ export async function onRequest(context) {
       headers: { 'content-type': 'application/json' },
     };
     if (request.method === 'POST') {
-      init.body = await request.text();
+      init.body = request.body;
     }
     const resp = await fetch(upstream, init);
-    const text = await resp.text();
-    return new Response(text, {
+    return new Response(resp.body, {
       status: resp.status,
       headers: {
         'Content-Type': 'application/json',
@@ -46,7 +45,7 @@ export async function onRequest(context) {
     });
   } catch (e) {
     return new Response(
-      JSON.stringify({ ok: false, error: 'relay unreachable: ' + (e && e.message) }),
+      JSON.stringify({ ok: false, error: 'relay unreachable' }),
       { status: 502, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors } }
     );
   }

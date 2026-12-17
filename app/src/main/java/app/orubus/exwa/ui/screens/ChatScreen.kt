@@ -175,7 +175,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         chatId.endsWith("@g.us") -> "Group"
         chat?.phone != null && chat.localMatch -> "Local match · " + HistoryReader.formatted(chat.phone)
         chat?.phone != null && chatTitle.startsWith("+") -> chat.profile.takeIf { it.isNotBlank() }?.let { "~$it" } ?: "Direct chat"
-        chat?.phone != null -> HistoryReader.formatted(chat.phone)
+        chat?.phone != null -> HistoryReader.formatted(chat.phone) +
+            if (chat.profile.isNotBlank() && !chatTitle.equals(chat.profile,true))
+                "  ~" + chat.profile.removePrefix("~") else ""
         chatId.endsWith("@lid") -> "Tap to match a contact"
         else -> "Number unavailable"
     }
@@ -382,7 +384,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         color = cp.text
                     )
                     Text(
-                        subtitle, maxLines = 1,
+                        subtitle, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         fontSize = 12.sp,
                         color = cp.textDim
                     )
@@ -508,7 +510,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
                 Spacer(Modifier.width(7.dp))
                 if (input.isBlank() && editing == null && replyTo == null &&
-                    (chatId.endsWith("@lid") || chatId.endsWith("@s.whatsapp.net"))) {
+                    (chatId.endsWith("@lid") || chatId.endsWith("@s.whatsapp.net") || chatId.endsWith("@g.us"))) {
                     VoiceRecorder(chatId, accent, onSent = {
                         sendError = null
                         scope.launch { loadPage(false) }
@@ -520,9 +522,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         .background(accent)
                         .combinedClickableCompat(onClick = {
                             val text = input.trim()
-                            if (text.isNotEmpty() && chatId.endsWith("@g.us")) {
-                                sendError = "Group sending isn’t supported in this build. Your draft is saved here."
-                            } else if (text.isNotEmpty() && !sending) {
+                            if (text.isNotEmpty() && !sending) {
                                 val quote = replyTo
                                 val edit = editing
                                 val payload = JSONObject().put("text", text)

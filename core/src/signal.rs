@@ -222,6 +222,7 @@ pub fn decrypt_signal_message(
 ) -> Result<Vec<u8>, SignalError> {
     let mut staged = session.clone();
     let plaintext = decrypt_next(&mut staged, wire)?;
+    staged.fresh = false;
     *session = staged;
     Ok(plaintext)
 }
@@ -445,7 +446,7 @@ pub fn encrypt_message(session: &mut Session, plaintext: &[u8]) -> EncryptOut {
         &[0x02],
     ));
     chain.counter += 1;
-    session.fresh = false;
+    // Repeat the prekey envelope until the peer authenticates a reply.
 
     let (aes, mac, iv) = message_keys(&mk);
     let padded = pad_random_max16(plaintext);
@@ -605,10 +606,9 @@ pub fn sender_key_from_distribution(skd: &proto::SigSenderKeyDistribution) -> Se
 }
 
 /// Create our own sender key for a group (used when we first send there).
-#[cfg(test)]
-fn new_sender_key_state() -> SenderKeyState {
+pub(crate) fn new_sender_key_state() -> SenderKeyState {
     SenderKeyState {
-        id: (crypto::random_bytes(1)[0] as u32) << 8 | crypto::random_bytes(1)[0] as u32,
+        id: u32::from_be_bytes(crypto::random_bytes(4).try_into().unwrap()) & 0x7fff_ffff,
         iteration: 0,
         chain_key: hex::encode(crypto::random_bytes(32)),
         signing_key: hex::encode(crypto::random_bytes(32)),
@@ -617,8 +617,7 @@ fn new_sender_key_state() -> SenderKeyState {
 }
 
 /// Encrypt a group message with our own sender key state (advances it).
-#[cfg(test)]
-fn encrypt_group_message(state: &mut SenderKeyState, plaintext: &[u8]) -> Vec<u8> {
+pub(crate) fn encrypt_group_message(state: &mut SenderKeyState, plaintext: &[u8]) -> Vec<u8> {
     let seed = crypto::hmac_sha256(&hex::decode(&state.chain_key).expect("ck"), &[0x01]);
     let next = crypto::hmac_sha256(&hex::decode(&state.chain_key).expect("ck"), &[0x02]);
     let iteration = state.iteration;

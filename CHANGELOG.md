@@ -5,6 +5,14 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.6.3 — Moonrise (review patch)
+
+- Verify secure relay availability before starting a link. Validate handoff fields and limit malformed requests.
+- Encrypt direct messages separately for each recipient and linked device. Bound decryption retries and compressed contact responses.
+- Add encrypted group text, quoted replies and voice note submission. Check membership, posting privileges and member devices before sending. Wait for server acknowledgment.
+- Resolve missing numbers for existing conversations using WhatsApp-provided identifiers. Recognize local-format saved contacts by full international number.
+- Keep the saved name, phone and distinct profile name together in direct chats.
+
 ## 0.2.6.2 — Moonrise (review patch)
 
 - Repair live message decoding and direct session establishment. Wait for send results and preserve drafts on failure.

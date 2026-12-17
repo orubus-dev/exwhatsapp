@@ -16,7 +16,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Test session handoff and history
         working-directory: relay
@@ -24,7 +24,7 @@ jobs:
 
       - name: Install relay deps (postinstall patches baileys for workerd)
         working-directory: relay
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Deploy exwa-relay worker
         uses: cloudflare/wrangler-action@v3

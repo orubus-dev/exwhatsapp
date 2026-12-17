@@ -178,7 +178,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             let seconds = params.get("seconds").and_then(|v| v.as_u64()).unwrap_or(0);
             let bytes = params.get("recording").and_then(|v| v.as_str()).unwrap_or("");
             if !(1..=300).contains(&seconds) || bytes.len() > 4 * 1024 * 1024 ||
-                !(chat.ends_with("@s.whatsapp.net") || chat.ends_with("@lid")) {
+                !(chat.ends_with("@s.whatsapp.net") || chat.ends_with("@lid") || chat.ends_with("@g.us")) {
                 return Err("Invalid voice note".into());
             }
             crate::session::send_voice(shared, chat, seconds as u32, crate::session::decode_base64(bytes)?).await

@@ -63,6 +63,7 @@ class HistoryReader(private val context: Context, private val file: File = conte
     private var previousResult: Map<String,Saved> = emptyMap()
     private var validUntil = 0L
 
+    @Synchronized
     private fun savedNames(numbers: Set<String>): Map<String,Saved> {
         if (numbers.isEmpty() || context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyMap()
         val now = android.os.SystemClock.elapsedRealtime()
@@ -83,6 +84,31 @@ class HistoryReader(private val context: Context, private val file: File = conte
                     }
                 }
             }
+        }
+        // Some SIM and locally stored entries have no normalized column.
+        // Compare full international numbers only. Never guess from a suffix.
+        if (result.size < numbers.size) runCatching {
+            val telephony = context.getSystemService(android.telephony.TelephonyManager::class.java)
+            val country = telephony?.simCountryIso.orEmpty().ifBlank {
+                telephony?.networkCountryIso.orEmpty()
+            }.ifBlank { Locale.getDefault().country }.uppercase(Locale.ROOT)
+            val missing = numbers - result.keys
+            val ambiguous = mutableSetOf<String>()
+            context.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER,ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI),
+                "(data4 IS NULL OR data4='')",null,null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val raw = cursor.getString(0) ?: continue
+                    val key = PhoneNumberUtils.formatNumberToE164(raw,country) ?: continue
+                    if (key !in missing) continue
+                    val name = cursor.getString(1).orEmpty().trim()
+                    if (name.isBlank()) continue
+                    if (result[key]?.name?.let { it != name } == true) ambiguous += key
+                    result[key] = Saved(name, cursor.getString(2)?.takeIf { it.startsWith("content://com.android.contacts/") })
+                }
+            }
+            ambiguous.forEach { result.remove(it) }
         }
         previousQuery = numbers
         previousResult = result
@@ -145,8 +171,10 @@ class HistoryReader(private val context: Context, private val file: File = conte
         rows.map { row ->
             val contact = row.phone?.let { names[it] }
             val fromAlias = row.phone?.let { imported[it.drop(1) + "@s.whatsapp.net"] }.orEmpty()
-            val profile = row.name.ifBlank { fromAlias }.trim().take(120)
-                .takeUnless { it == row.id || it == "null" || it.endsWith("@lid") || it.endsWith("@s.whatsapp.net") }.orEmpty()
+            val profile = sequenceOf(row.name,fromAlias).map { it.trim().take(120) }.firstOrNull {
+                it.isNotBlank() && it != row.id && it != "null" && !it.endsWith("@lid") &&
+                    !it.endsWith("@s.whatsapp.net") && (row.phone == null || it.filter(Char::isDigit) != row.phone.drop(1))
+            }.orEmpty()
             // A push name is self-reported. Unsaved people are identified by the
             // shared number. Only a saved contact or user label takes priority.
             val name = contact?.name ?: when {

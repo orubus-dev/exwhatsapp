@@ -31,6 +31,9 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+mod group;
+mod retry;
+
 pub const EDGE_URL: &str = "wss://web.whatsapp.com/ws/chat";
 pub const ORIGIN: &str = "https://web.whatsapp.com";
 pub const USER_AGENT: &str =
@@ -47,6 +50,10 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Commands the rest of the app (API router) can send into the live session.
 pub enum Cmd {
+    SendEncrypted {
+        plan: Box<group::Plan>,
+        reply: oneshot::Sender<Result<proto::Node, String>>,
+    },
     SendNode {
         node: proto::Node,
         reply: Option<oneshot::Sender<Result<proto::Node, String>>>,
@@ -63,15 +70,6 @@ pub enum Cmd {
     /// A pairing attempt failed — clear the stale pairing creds so the next
     /// handshake goes out as registration, not login.
     PairReset,
-    /// Send a text message to a chat (E2E, X3DH initiator when needed).
-    SendMessage {
-        to: String,
-        text: String,
-        audio: Option<proto::AudioMessage>,
-        /// optional quoted reply: (id, author, body)
-        quote: Option<(String, String, String)>,
-        reply: oneshot::Sender<Result<serde_json::Value, String>>,
-    },
     /// Delete for everyone (protocol revoke).
     SendRevoke {
         chat: String,
@@ -294,7 +292,6 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
 
     let mut pending: HashMap<String, oneshot::Sender<Result<proto::Node, String>>> = HashMap::new();
     // outbound sends waiting for a prekey bundle (tag -> request)
-    let mut pending_sends: HashMap<String, OutboundSend> = HashMap::new();
     // the tag of the in-flight companion_finish IQ — its iq result is the
     // edge's verdict on the whole pairing; before that lands the device is
     // NOT linked and the UI must never treat it as such
@@ -335,6 +332,24 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
             }
             cmd = cmd_rx.recv() => {
                 match cmd {
+                    Some(Cmd::SendEncrypted { plan, reply }) => {
+                        if reply.is_closed() { continue; }
+                        let sealed = plan.seal(&db_of(shared), &creds);
+                        match sealed {
+                            Err(e) => { let _ = reply.send(Err(e)); }
+                            Ok(node) => {
+                                let id = node.attr("id").unwrap_or_default();
+                                if reply.is_closed() { continue; }
+                                match send_node(&mut io, &mut transport, &node).await {
+                                    Ok(()) => {
+                                        pending.retain(|_, waiter| !waiter.is_closed());
+                                        pending.insert(format!("message-ack:{id}"), reply);
+                                    }
+                                    Err(e) => { let _ = reply.send(Err(e)); }
+                                }
+                            }
+                        }
+                    }
                     Some(Cmd::SendNode { node, reply }) => {
                         let id = node.attr("id").unwrap_or("").to_string();
                         match send_node(&mut io, &mut transport, &node).await {
@@ -459,24 +474,6 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                         creds.me = None;
                         save_creds(shared, &creds);
                     }
-                    Some(Cmd::SendMessage { to, text, quote, audio, reply }) => {
-                        match try_send_text(shared, &creds, &mut io, &mut transport, &mut pending_sends, &to, &text, quote, audio, &mut tag_epoch, &tag_prefix).await {
-                            Ok(v) => {
-                                let _ = reply.send(Ok(v));
-                            }
-                            Err(SendError::Fatal(e)) => {
-                                let _ = reply.send(Err(e));
-                            }
-                            Err(SendError::WaitingForBundle(req)) => {
-                                // the prekey fetch is in flight — the send
-                                // completes when its iq result arrives
-                                let mut req = req;
-                                req.reply = Some(reply);
-                                pending_sends.retain(|_, pending| pending.reply.as_ref().is_some_and(|r| !r.is_closed()));
-                                pending_sends.insert(req.bundle_tag.clone(), req);
-                            }
-                        }
-                    }
                     Some(Cmd::SendRead { chat, author, ids }) => {
                         let hide = shared.privacy.read().unwrap().hide_read_receipts;
                         if !hide {
@@ -539,7 +536,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                                     continue;
                                 }
                             };
-                            if let Err(e) = handle_node(shared, &mut creds, &mut io, &mut transport, &mut pending, &mut pending_sends, &mut pair_finish_tag, &mut tag_epoch, &tag_prefix, &node).await {
+                            if let Err(e) = handle_node(shared, &mut creds, &mut io, &mut transport, &mut pending, &mut pair_finish_tag, &mut tag_epoch, &tag_prefix, &node).await {
                                 result = Err(e);
                                 break;
                             }
@@ -658,7 +655,6 @@ async fn handle_node(
     io: &mut SessionIo,
     transport: &mut Transport,
     pending: &mut HashMap<String, oneshot::Sender<Result<proto::Node, String>>>,
-    pending_sends: &mut HashMap<String, OutboundSend>,
     pair_finish_tag: &mut Option<String>,
     tag_epoch: &mut u32,
     tag_prefix: &str,
@@ -666,7 +662,7 @@ async fn handle_node(
 ) -> Result<(), String> {
     debug!("CB node: {} attrs={} children={}", node.tag, node.attr_str_summary(), node.child_tags_summary());
     match node.tag.as_str() {
-        "iq" => handle_iq(shared, creds, io, transport, pending, pending_sends, pair_finish_tag, tag_epoch, tag_prefix, node).await,
+        "iq" => handle_iq(shared, creds, io, transport, pending, pair_finish_tag, tag_epoch, tag_prefix, node).await,
         "success" => {
             info!("CB:success — connection fully open");
             shared.emit("connection.state", json!({ "state": "open" }));
@@ -690,6 +686,13 @@ async fn handle_node(
             if crate::pipeline::now_millis().saturating_sub(last) >= 12 * 3600 * 1000 {
                 let service = Arc::clone(shared);
                 tokio::spawn(async move { refresh_group_participants(&service).await; });
+            }
+            let last_contacts = db_of(shared).load_pref("contacts_sync_v2_ts").ok()
+                .and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            if crate::pipeline::now_millis().saturating_sub(last_contacts) >= 24 * 3600 * 1000 {
+                let _ = db_of(shared).save_pref("contacts_sync_v2_ts",&crate::pipeline::now_millis().to_string());
+                let service = Arc::clone(shared);
+                tokio::spawn(async move { group::refresh_contacts(&service).await; });
             }
             // presence available — the account is live on this device
             let presence = proto::Node::new("presence", vec![("type", "available")]);
@@ -741,6 +744,12 @@ async fn handle_node(
         "message" => {
             handle_message_stanza(shared, creds, io, transport, tag_epoch, tag_prefix, node).await
         }
+        "ack" if node.attr("class") == Some("message") => {
+            if let Some(tx) = node.attr("id").and_then(|id| pending.remove(&format!("message-ack:{id}"))) {
+                let _ = tx.send(Ok(node.clone()));
+            }
+            Ok(())
+        }
         "call" => {
             if let Some(data) = call_alert(node) { shared.emit("call.alert", data); }
             Ok(())
@@ -768,7 +777,6 @@ async fn handle_iq(
     io: &mut SessionIo,
     transport: &mut Transport,
     pending: &mut HashMap<String, oneshot::Sender<Result<proto::Node, String>>>,
-    pending_sends: &mut HashMap<String, OutboundSend>,
     pair_finish_tag: &mut Option<String>,
     tag_epoch: &mut u32,
     tag_prefix: &str,
@@ -786,26 +794,6 @@ async fn handle_iq(
                 if ecode != "" || etext != "" {
                     info!("iq error detail: code={ecode} text={etext}");
                 }
-            }
-            // an outbound send waiting for this prekey bundle?
-            if let Some(mut req) = pending_sends.remove(&id) {
-                if req.reply.as_ref().is_some_and(|reply| reply.is_closed()) { return Ok(()); }
-                match iq_type {
-                    "result" => {
-                        match complete_send(shared, creds, io, transport, &mut req, node, tag_epoch, tag_prefix).await {
-                            Ok(v) => {
-                                if let Some(tx) = req.reply.take() { let _ = tx.send(Ok(v)); }
-                            }
-                            Err(e) => {
-                                if let Some(tx) = req.reply.take() { let _ = tx.send(Err(e)); }
-                            }
-                        }
-                    }
-                    _ => {
-                        if let Some(tx) = req.reply.take() { let _ = tx.send(Err("No key".into())); }
-                    }
-                }
-                return Ok(());
             }
             if let Some(tx) = pending.remove(&id) {
                 if iq_type == "error" {
@@ -1935,51 +1923,15 @@ pub async fn send_voice(shared: &Arc<Shared>, to: &str, seconds: u32, bytes: Vec
             media_key_ts: Some(crate::pipeline::now_millis()/1000), ..Default::default()
         })
     }).await.map_err(|_| "Upload interrupted")??;
-    let tx = wait_session(shared, 5).await.ok_or("Offline")?;
-    let (reply, rx) = oneshot::channel();
-    tx.send(Cmd::SendMessage {
-        to: to.to_owned(), text: String::new(), quote: None, audio: Some(audio), reply
-    }).map_err(|_| "Offline")?;
-    tokio::time::timeout(std::time::Duration::from_secs(18), rx)
-        .await.map_err(|_| "Timed out")?.map_err(|_| "Closed")?
+    group::send(shared,to,"",None,Some(audio)).await
 }
 
-/// Public entry: send a text message through the live session.
 pub async fn send_text(shared: &Arc<Shared>, to: &str, text: &str) -> Result<serde_json::Value, String> {
-    let tx = wait_session(shared, 10)
-        .await
-        .ok_or("Offline")?;
-    let (reply_tx, reply_rx) = oneshot::channel();
-    tx.send(Cmd::SendMessage {
-        to: to.to_string(),
-        text: text.to_string(),
-        audio: None,
-        quote: None,
-        reply: reply_tx,
-    })
-    .map_err(|_| "Offline")?;
-    tokio::time::timeout(std::time::Duration::from_secs(45), reply_rx)
-        .await
-        .map_err(|_| "Timed out".to_string())?
-        .map_err(|_| "Closed".to_string())?
+    group::send(shared,to,text,None,None).await
 }
 
-/// Public entry: send a quoted reply.
 pub async fn send_reply(shared: &Arc<Shared>, to: &str, text: &str, qid: &str, qauthor: &str, qbody: &str) -> Result<serde_json::Value, String> {
-    let tx = wait_session(shared, 10).await.ok_or("Offline")?;
-    let (reply_tx, reply_rx) = oneshot::channel();
-    tx.send(Cmd::SendMessage {
-        to: to.to_string(),
-        text: text.to_string(),
-        audio: None,
-        quote: Some((qid.to_string(), qauthor.to_string(), qbody.to_string())),
-        reply: reply_tx,
-    })
-    .map_err(|_| "Offline")?;
-    tokio::time::timeout(std::time::Duration::from_secs(45), reply_rx)
-        .await
-        .map_err(|_| "Timed out".to_string())?
-        .map_err(|_| "Closed".to_string())?
+    group::send(shared,to,text,Some((qid,qauthor,qbody)),None).await
 }
 
 /// Public entry: delete-for-everyone (protocol revoke).
@@ -2170,30 +2122,6 @@ fn _header_ref() -> Vec<u8> {
 
 // ---------------- outbound text (X3DH initiator path) ----------------
 
-/// An outbound send parked while its prekey bundle is being fetched.
-pub struct OutboundSend {
-    pub to: String,
-    pub text: String,
-    pub quote: Option<(String, String, String)>,
-    pub audio: Option<proto::AudioMessage>,
-    pub bundle_tag: String,
-    pub reply: Option<oneshot::Sender<Result<serde_json::Value, String>>>,
-}
-
-pub enum SendError {
-    Fatal(String),
-    WaitingForBundle(OutboundSend),
-}
-
-fn chat_jid(to: &str) -> String {
-    let raw = to.replace(['+', ' ', '-', '(', ')'], "");
-    if raw.contains('@') {
-        raw
-    } else {
-        format!("{raw}@s.whatsapp.net")
-    }
-}
-
 /// Build + transmit a protocol-message stanza (revoke/edit/reaction).
 /// `key_fn` fills the TARGET key inside the protocol payload; `msg_fn`
 /// assembles the Message content.
@@ -2237,75 +2165,6 @@ where
         ..Default::default()
     };
     send_encrypted(shared, creds, io, transport, &base, device, &mut session, &wmi, false).await
-}
-
-/// Fast path: session already exists. Returns Ok(json) when sent, or
-/// WaitingForBundle when a fresh session must be built from a prekey fetch.
-#[allow(clippy::too_many_arguments)]
-async fn try_send_text(
-    shared: &Arc<Shared>,
-    creds: &Creds,
-    io: &mut SessionIo,
-    transport: &mut Transport,
-    pending_sends: &mut HashMap<String, OutboundSend>,
-    to: &str,
-    text: &str,
-    quote: Option<(String, String, String)>,
-    audio: Option<proto::AudioMessage>,
-    tag_epoch: &mut u32,
-    tag_prefix: &str,
-) -> Result<serde_json::Value, SendError> {
-    let chat = chat_jid(to);
-    let device = crate::pipeline::device_of(&chat);
-    let base = crate::pipeline::strip_device(&chat);
-    let mut session = signal::load_session(&db_of(shared), &base, device)
-        .unwrap_or_default();
-    let has_session = !session.local_identity.is_empty();
-    if !has_session {
-        // ask the edge for the peer's key bundle; the send completes in
-        // complete_send when the iq result lands
-        *tag_epoch += 1;
-        let tag = format!("{tag_prefix}kb{}", *tag_epoch);
-        let user = proto::Node::new("user", vec![("jid", chat.as_str())]);
-        let key = proto::Node {
-            tag: "key".into(),
-            attrs: vec![],
-            content: proto::NodeContent::Children(vec![user]),
-        };
-        let iq = proto::Node::new("iq", vec![
-            ("to", "@s.whatsapp.net"),
-            ("type", "get"),
-            ("id", tag.as_str()),
-            ("xmlns", "encrypt"),
-        ]);
-        let iq = proto::Node {
-            tag: iq.tag,
-            attrs: iq.attrs,
-            content: proto::NodeContent::Children(vec![key]),
-        };
-        send_node(io, transport, &iq).await.map_err(SendError::Fatal)?;
-        return Err(SendError::WaitingForBundle(OutboundSend {
-            to: chat,
-            text: text.to_string(),
-            quote,
-            audio,
-            bundle_tag: tag,
-            reply: None,
-        }));
-    }
-
-    let ts = crate::pipeline::now_millis();
-    let mut wmi = crate::pipeline::build_text_wmi(&chat, text, ts);
-    if let Some(audio) = audio {
-        wmi.message = Some(proto::Message { audio_message: Some(audio), ..Default::default() });
-    }
-    if let Some((qid, qauthor, qbody)) = &quote {
-        apply_quote(&mut wmi, qid, qauthor, qbody);
-    }
-    let out = send_encrypted(shared, creds, io, transport, &base, device, &mut session, &wmi, true)
-        .await
-        .map_err(SendError::Fatal)?;
-    Ok(out)
 }
 
 fn direct_content(base: &str, device: u32, enc: proto::Node, identity: &str)
@@ -2393,48 +2252,6 @@ async fn send_encrypted(
     }
     info!("sent {msg_id} ({}) to {base_jid}", out.enc_type);
     Ok(json!({ "id": msg_id, "ts": ts }))
-}
-
-/// Complete an outbound send once the peer's prekey bundle iq result arrived.
-#[allow(clippy::too_many_arguments)]
-async fn complete_send(
-    shared: &Arc<Shared>,
-    creds: &Creds,
-    io: &mut SessionIo,
-    transport: &mut Transport,
-    req: &mut OutboundSend,
-    result: &proto::Node,
-    tag_epoch: &mut u32,
-    tag_prefix: &str,
-) -> Result<serde_json::Value, String> {
-    let bundle = parse_key_bundle(result).ok_or("Bad bundle")?;
-    // verify the signed prekey against their identity (libsignal DJB scheme)
-    {
-        let mut sig_msg = vec![5u8];
-        sig_msg.extend_from_slice(&bundle.signed_prekey);
-        let ident = signal::strip(&bundle.identity);
-        if !crate::crypto::djb_verify(&ident, &sig_msg, &bundle.signed_prekey_sig) {
-            return Err("Bad signature".into());
-        }
-    }
-    let chat = req.to.clone();
-    let device = crate::pipeline::device_of(&chat);
-    let base = crate::pipeline::strip_device(&chat);
-    let mut session = signal::Session::default();
-    let ident_pair = creds.identity_key_pair();
-    let remote: signal::RemoteBundle = (&bundle).into();
-    signal::initiate_session(&mut session, &remote, &ident_pair);
-    session.one_time_id = bundle.prekey_id;
-    let ts = crate::pipeline::now_millis();
-    let mut wmi = crate::pipeline::build_text_wmi(&chat, &req.text, ts);
-    if let Some(audio) = req.audio.take() {
-        wmi.message = Some(proto::Message { audio_message: Some(audio), ..Default::default() });
-    }
-    if let Some((qid, qauthor, qbody)) = &req.quote {
-        apply_quote(&mut wmi, qid, qauthor, qbody);
-    }
-    let _ = (tag_epoch, tag_prefix);
-    send_encrypted(shared, creds, io, transport, &base, device, &mut session, &wmi, true).await
 }
 
 /// Attach a quoted reply (extendedTextMessage + contextInfo) to a built WMI.
@@ -2682,7 +2499,7 @@ async fn handle_message_stanza(
                         match signal::decrypt_signal_message(&mut session, &payload) {
                             Ok(pt) => pt,
                             Err(e) => {
-                                warn!("msg decrypt failed from {}: {e}", mref.author);
+                                warn!("msg decrypt failed: {e}");
                                 continue;
                             }
                         }
@@ -2718,39 +2535,12 @@ async fn handle_message_stanza(
         handled = true;
     }
 
-    if !handled && !mref.is_status {
-        // could not decrypt anything in this stanza — ask for a retry.
-        // whatsmeow SendRetryReceipt parity: the edge re-encrypts the message
-        // to one of our registered prekeys only when the receipt carries our
-        // registration id and a decryption error class — a bare retry node is
-        // ignored. The re-encrypted redelivery arrives as a PreKeyMessage,
-        // which is exactly how a device that lost its session state (or was
-        // adopted from the relay) rebuilds its peer sessions organically.
-        let id = node.attr("id").unwrap_or("").to_string();
-        if !id.is_empty() {
-            let to = if mref.is_group {
-                mref.chat_id.clone()
-            } else {
-                mref.author.clone()
-            };
-            if !to.is_empty() {
-                let mut retry = proto::Node::new("receipt", vec![
-                    ("id", id.as_str()),
-                    ("to", to.as_str()),
-                    ("type", "retry"),
-                ]);
-                if mref.is_group && !mref.author.is_empty() {
-                    retry.attrs.push(("participant".into(), mref.author.clone()));
-                }
-                let mut err = proto::Node::new("error", vec![("type", "decryption")]);
-                err.content = proto::NodeContent::None;
-                retry.content = proto::NodeContent::Children(vec![
-                    child_bytes("registration", &be32(creds.registration_id)),
-                    err,
-                ]);
-                let _ = send_node(io, transport, &retry).await;
-                info!("retry receipt sent for {id}");
-            }
+    if !handled && !mref.is_status && node.children().iter().any(|c|
+        c.tag == "enc" && matches!(c.attr("type"), Some("pkmsg" | "msg" | "skmsg"))) {
+        let receipt = retry::request(&db_of(shared), creds, node);
+        if let Some(receipt) = receipt {
+            send_node(io, transport, &receipt).await?;
+            info!("retry receipt sent");
         }
     }
     Ok(())

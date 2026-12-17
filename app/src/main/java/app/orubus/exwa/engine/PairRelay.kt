@@ -76,14 +76,33 @@ object PairRelay {
         }
     }
 
-    suspend fun localAvailable(): Boolean = withContext(Dispatchers.IO) {
-        localTest && runCatching {
-            client.newCall(Request.Builder().url("$base/ready").build()).execute().use { it.code == 204 }
-        }.getOrDefault(false)
+    enum class Availability { READY, OFFLINE, INCOMPATIBLE }
+    private val sidPattern = Regex("[0-9a-f]{32}")
+    fun validHandoff(sid: String, pin: String) =
+        sidPattern.matches(sid) && pin.matches(Regex("[0-9]{6}"))
+
+    suspend fun readiness(): Availability = withContext(Dispatchers.IO) {
+        runCatching {
+            val call = client.newCall(Request.Builder().url("$base/ready").build())
+            call.timeout().timeout(6, TimeUnit.SECONDS)
+            call.execute().use { r ->
+                when {
+                    localTest && r.code == 204 -> Availability.READY
+                    r.code == 404 -> Availability.INCOMPATIBLE
+                    r.code != 200 -> Availability.OFFLINE
+                    else -> {
+                        val reply = JSONObject(r.peekBody(1024).string())
+                        if (reply.opt("ok") == true && reply.optInt("version") == 2)
+                            Availability.READY else Availability.INCOMPATIBLE
+                    }
+                }
+            }
+        }.getOrDefault(Availability.OFFLINE)
     }
 
     /** Open a pairing session for [phone] (international digits). */
     suspend fun start(phone: String): JSONObject = withContext(Dispatchers.IO) {
+        require(phone.matches(Regex("[1-9][0-9]{6,14}")))
         val body = JSONObject().put("phone", phone).toString()
             .toRequestBody(jsonType)
         val req = Request.Builder()
@@ -95,7 +114,12 @@ object PairRelay {
             val obj = runCatching { JSONObject(text) }.getOrElse {
                 JSONObject().put("ok", false).put("error", "relay offline (HTTP ${resp.code})")
             }
+            if (!resp.isSuccessful || obj.opt("ok") != true) obj.put("ok", false)
+            if (resp.code == 429) obj.put("error", "rate-limit")
             if (resp.code == 404) obj.put("error", "Relay update required")
+            if (obj.optBoolean("ok") && !validHandoff(obj.opt("sid") as? String ?: "", obj.opt("pin") as? String ?: "")) {
+                return@withContext JSONObject().put("ok", false).put("httpCode", 422).put("error", "invalid channel")
+            }
             obj.put("httpCode", resp.code)
             obj
         }
@@ -103,7 +127,7 @@ object PairRelay {
 
     /** Poll the channel: phase issuing → waiting → linked (or failed/expired). */
     suspend fun state(sid: String): JSONObject = withContext(Dispatchers.IO) {
-        if (sid.length != 32) return@withContext JSONObject().put("ok", true).put("phase", "expired")
+        if (!sidPattern.matches(sid)) return@withContext JSONObject().put("ok", true).put("phase", "expired")
         val req = Request.Builder()
             .url("$base/state")
             .post(JSONObject().put("sid", sid).toString().toRequestBody(jsonType))
@@ -113,7 +137,8 @@ object PairRelay {
                 return@withContext JSONObject().put("ok", true)
                     .put("phase", if (resp.code == 404) "unavailable" else "expired")
             }
-            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) return@withContext JSONObject().put("ok", false)
+            val text = resp.peekBody(16384).string()
             runCatching { JSONObject(text) }.getOrElse {
                 JSONObject().put("ok", false).put("error", "state unreachable (HTTP ${resp.code})")
             }
@@ -126,6 +151,7 @@ object PairRelay {
      * 410 = already claimed.
      */
     suspend fun claim(sid: String, pin: String): JSONObject = withContext(Dispatchers.IO) {
+        require(validHandoff(sid, pin))
         val body = JSONObject()
             .put("sid", sid)
             .put("pin", pin)
@@ -140,6 +166,8 @@ object PairRelay {
             val obj = runCatching { JSONObject(text) }.getOrElse {
                 JSONObject().put("ok", false).put("error", "claim failed (HTTP ${resp.code})")
             }
+            if (!resp.isSuccessful || obj.opt("ok") != true) obj.put("ok", false)
+            if (resp.code == 429) obj.put("error", "rate-limit")
             if (resp.code == 404) obj.put("error", "Relay update required")
             obj.put("httpCode", resp.code)
             obj
@@ -149,6 +177,7 @@ object PairRelay {
     /** Kill a session (user tapped "get a new code" / abandoned the flow). */
     suspend fun cancel(sid: String) = withContext(Dispatchers.IO) {
         runCatching {
+            if (!sidPattern.matches(sid)) return@runCatching
             val body = JSONObject().put("sid", sid).toString().toRequestBody(jsonType)
             val req = Request.Builder()
                 .url("$base/cancel")

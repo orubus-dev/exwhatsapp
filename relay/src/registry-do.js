@@ -193,7 +193,7 @@ export class SessionRegistry {
     } catch (e) {
       // the channel never came up — free the slot so a retry allocates fresh
       await this.release(sid)
-      return { ok: false, reused: false, sid: '', pin: '', phase: 'failed', code: '', error: (e && e.message) || 'channel start failed', phone }
+      return { ok: false, reused: false, sid: '', pin: '', phase: 'failed', code: '', error: 'channel start failed', phone }
     }
   }
 }

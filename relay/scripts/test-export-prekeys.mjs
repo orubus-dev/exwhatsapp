@@ -272,3 +272,31 @@ test('new handoffs include a signed public device identity and tolerate older se
   p.creds.account = {deviceSignature: Buffer.alloc(64,3), accountSignatureKey: Buffer.alloc(32,4)}
   assert.equal((await p.exportCreds()).device_identity, '03'.repeat(64))
 })
+
+const { default: worker } = await import('../src/index.js')
+const call = (path, payload, env = { PAIR_DO: {}, REGISTRY: {} }) =>
+  worker.fetch(new Request('https://relay.test/pair/v2/' + path,
+    payload === undefined ? {} : {method: 'POST', body: JSON.stringify(payload)}), env, {})
+test('v2 readiness requires bindings and does not allocate a session', async () => {
+  const response = await call('ready')
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), {ok:true, version:2})
+  assert.equal((await call('ready', undefined, {})).status, 503)
+})
+test('invalid inputs stop before allocating a session or attempting a claim', async () => {
+  for (const phone of [null, ['123456789'], 123456789, '0'.repeat(12), 'abc123456789', '1'.repeat(2048)]) {
+    assert.equal((await call('start', {phone})).status, 400)
+  }
+  const sid = 'a'.repeat(32)
+  assert.equal((await call('state?sid=' + sid, {})).status, 400)
+  assert.equal((await call('state', {sid:'g'.repeat(32)})).status, 400)
+  for (const pin of ['00000', '12345x', 123456, ['123456']]) {
+    assert.equal((await call('claim', {sid, pin})).status, 400)
+  }
+})
+test('worker does not expose internal exception text', async () => {
+  const r = await call('start', {phone:'12025550123'}, {REGISTRY:{idFromName(){throw Error('private')}}})
+  assert.equal(r.status, 503)
+  assert.doesNotMatch(await r.text(), /private/)
+})
