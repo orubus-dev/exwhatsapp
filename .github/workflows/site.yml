@@ -20,7 +20,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "3.114.0"
-          command: pages deploy site --project-name=exwas
+          workingDirectory: site
+          command: pages deploy . --project-name=exwas
 
   deploy-exwa:
     runs-on: ubuntu-latest
@@ -32,7 +33,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "3.114.0"
-          command: pages deploy site --project-name=exwa
+          workingDirectory: site
+          command: pages deploy . --project-name=exwa
 
   deploy-bot:
     runs-on: ubuntu-latest

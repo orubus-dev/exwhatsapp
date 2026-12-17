@@ -1,7 +1,9 @@
 # exwa product site — deployed to exwa.pages.dev (Pages project "exwa").
-# Deploy from the repo root: `wrangler pages deploy site`
+# Deploy FROM THIS DIRECTORY: `wrangler pages deploy . --project-name exwa`
+# (Pages Functions are discovered relative to the working directory —
+# running the deploy from anywhere else drops the /api relay.)
 name = "exwa"
-pages_build_output_dir = "site"
+pages_build_output_dir = "."
 compatibility_date = "2024-09-01"
 
 # the linking relay — /api/link/state reads and writes checkpoints here
