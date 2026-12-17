@@ -1,50 +1,57 @@
-# 0.2.5.2 — Undertow patch (the pairing spinner + channel deaths)
+# 0.2.5.3 — One WhatsApp channel per phone (the registry fix)
 
-**The spinner died before the answer did.** This patch makes code generation
-one continuous, unclickable, self-healing effort — and gives every failure an
-honest name.
+**The system bug is gone.** Every "get linking code" — a tap, a retry, the
+app and the website at once — now shares ONE live WhatsApp channel per
+number. The account can no longer be rate-limited by the app itself.
 
 ## What broke
 
-Tapping "Get linking code" started the spinner, but the poll loop cleared it
-the moment the relay said `issuing` — before any code existed. The screen
-then sat silent: no code, no error, no spinner. Users tapped again (the
-button had re-enabled itself), and every tap opened a fresh channel and
-fired another requestPairingCode at WhatsApp. A few taps later the account
-hit rate-overlimit, the channel finally reported `failed`, and the app
-printed a bare "Try again" under "Channel closed" — minutes after the
-spinner had died. Sometimes the relay itself hammered WhatsApp: a
-requestPairingCode that resolved empty fell through its retry loop with no
-delay, six rapid-fire IQs into the rate limiter. The engine's ping loop
-stomped the status line every 1.5 s, and a hung engine socket froze the
-whole pill indefinitely.
+Every POST /pair/start minted a fresh session id, a fresh pairing object on
+the relay, a fresh WhatsApp socket with fresh credentials — and fired a fresh
+requestPairingCode IQ at WhatsApp. Re-taps, transport retries, silent
+reopens, and the app racing the website all opened **parallel pairing
+channels for the same number**. That is what faltered: codes that worked on
+one channel while another was being opened, "try again" / "failed to
+connect" that came and went, and the account drifting into rate-overlimit
+after a few taps. An earlier fix throttled the retries *inside one channel*;
+nothing stopped the system from opening several channels at once.
 
-## Fixed
+## What changed
 
-- **The spinner rule.** The button spins from the tap until a code is on
-  screen or a real error lands — the two always land together, and a
-  spinning button cannot be re-clicked. A waiting channel can no longer be
-  rate-limited by its own user. The rule holds across relaunches (a
-  restored channel without a code keeps the CTA busy while checked) and on
-  the website.
-- **Silent self-healing.** Transient channel deaths (dropped connections,
-  codes that never issued, evicted channels) reopen themselves —
-  depth-bounded, spinner still running — instead of surfacing as errors.
-  Rate limits, unregistered numbers and logged-out devices stay terminal.
-- **Honest copy everywhere.** Every failure class says what happened and
-  what to do; OkHttp's raw "Failed to connect to…" never reaches the screen
-  (transport starts are retried twice first).
-- **Status pill ownership.** The relay's pairing status owns the pill while
-  an effort is in flight; the ping loop only fills quiet moments; pings are
-  bounded by a 4-second timeout so a stuck engine can never freeze the UI.
-- **Relay hygiene.** Every pairing retry path waits its turn (no more
-  zero-delay hammering), dead sockets are re-established between attempts,
-  two bounded extra rounds follow a stalled issuing, and mid-pairing drops
-  get six reconnects instead of four.
-- **Website parity.** exwa.pages.dev/link retries failed opens and shows
-  "Start a new link" on the code card when a channel dies — no more
-  stranded pages.
+- **One channel per phone.** A session registry on the relay now owns the
+  phone→channel map. While a session lives, every start returns the SAME
+  sid, pin and code — no matter how many times it is called, from the app
+  or the site, in parallel or in sequence. Session creation happens inside
+  the registry, serialized; an in-flight start is trusted rather than
+  probed (a state probe can outrun the start across two objects and
+  wrongly open a second channel).
+- **Rate-limit cooldown.** If WhatsApp rate-limits a number, the registry
+  holds it for 90 s: any new "get linking code" in that window gets the
+  honest countdown message with **zero** new pairing requests.
+- **Fail fast on refused numbers.** `bad-request` (number not on WhatsApp)
+  now ends the attempt immediately with "That number is not on WhatsApp"
+  instead of burning eight more requests against a hard no.
+- **Honest code lifetime.** The reuse window for an on-screen code now
+  matches WhatsApp's real code lifetime (45 s → 90 s): a re-tap past the
+  old grace burned a fresh IQ for nothing.
+- **History download progress bar.** The user-visible request: while the
+  relay holds the channel and pulls the message history, a progress bar
+  sits at the top of the pairing screen — indeterminate while the channel
+  warms up or the claim imports, a real 0-100 percentage once WhatsApp
+  reports progress.
+- **Claim/cancel free the slot.** A claimed or canceled session releases
+  its registry entry so the next link for that number starts clean.
 
-Same linking architecture: the channel lives on the relay, the session is
-claimed once through the handoff code, and the app does all the talking
-after the claim. No new permissions, no protocol changes.
+## Architecture, stated plainly
+
+The **server** (exwa-relay on Cloudflare, Baileys 7.2.3 — the same shape as
+botexcalibur) generates the pairing code and holds the WhatsApp channel
+open while the user types the code into their phone. The server then keeps
+that channel until the message history (chats, contacts, messages) has
+finished streaming, and hands credentials **plus** the captured history to
+the app in one claim. The Rust core never generates pairing codes; it
+adopts the finished session and takes over the device slot. This has not
+changed — what changed is that the system can no longer open a second
+channel behind your back.
+
+versionCode 18 — exwa 0.2.5.3 (13,8xx,xxx B).
