@@ -1,10 +1,18 @@
 package app.orubus.exwa.data
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
 
@@ -28,8 +36,16 @@ object CoreBus {
     @Volatile
     private var appCtx: Context? = null
 
-    private val _idleEvents = MutableSharedFlow<JSONObject>(extraBufferCapacity = 8)
-    val idleEvents: SharedFlow<JSONObject> = _idleEvents
+    // One stable stream for the lifetime of this process. Returning
+    // attached?.events from a getter is unsafe: a collector can subscribe
+    // before attach() and remain bound to an idle flow forever.
+    private val _events = MutableSharedFlow<JSONObject>(extraBufferCapacity = 256)
+    val events: SharedFlow<JSONObject> = _events
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var eventForwarder: Job? = null
 
     /** Called once from Application.onCreate in every process. */
     fun init(ctx: Context) {
@@ -37,11 +53,20 @@ object CoreBus {
     }
 
     fun attach(socket: ExwaSocket) {
+        if (attached === socket) return
+        eventForwarder?.cancel()
+        eventForwarder = null
+        attached?.stop()
         attached = socket
         socket.start()
+        eventForwarder = scope.launch {
+            socket.events.collect { event -> _events.emit(event) }
+        }
     }
 
     fun detach() {
+        eventForwarder?.cancel()
+        eventForwarder = null
         attached?.stop()
         attached = null
     }
@@ -50,8 +75,7 @@ object CoreBus {
         get() = attached?.isConnected == true
 
     /** Every live event pushed by the core (message.new, pair.updated, ...). */
-    val events: SharedFlow<JSONObject>
-        get() = attached?.events ?: idleEvents
+    // This never changes identity when the socket attaches or reconnects.
 
     /**
      * Make sure this process holds a socket to the live engine: read the
@@ -74,9 +98,22 @@ object CoreBus {
     }
 
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {
-        if (attached == null) ensureEngineSocket()
-        val s = attached ?: throw IllegalStateException("core socket not connected")
-        return s.request(method, params)
+        // The engine runs in a separate process and publishes its port only
+        // after the native server is listening. Wait for both that port and
+        // the WebSocket handshake instead of failing the first UI request.
+        val socket = withTimeout(20_000) {
+            while (true) {
+                ensureEngineSocket()
+                val candidate = attached
+                if (candidate != null) {
+                    candidate.awaitConnected()
+                    return@withTimeout candidate
+                }
+                delay(150)
+            }
+            error("unreachable")
+        }
+        return socket.request(method, params)
     }
 
     fun apiPort(): Int = attached?.port ?: -1
