@@ -114,6 +114,40 @@ export class PairDO {
     }
   }
 
+  async issuePairingCode() {
+    if (this.pairing || this.code || !this.sock || this.creds?.registered || !this.phone) return
+    this.pairing = true
+    this.phase = 'issuing'
+    this.pairError = null
+    this.log('pair_code_request', 'requesting phone pairing code from WhatsApp')
+    try {
+      for (let i = 0; i < 6 && !this.code; i++) {
+        try {
+          const code = await this.sock.requestPairingCode(this.phone)
+          if (code) {
+            this.code = code
+            this.codeAt = Date.now()
+            this.phase = 'waiting'
+            this.pairError = null
+            this.log('pair_code', 'pairing code issued by WhatsApp')
+            break
+          }
+        } catch (e) {
+          this.pairError = e && e.message ? e.message : String(e)
+          this.log('pair_code_error', this.pairError)
+          if (i < 5) await new Promise((r) => setTimeout(r, 2500))
+        }
+      }
+      if (!this.code && this.phase === 'issuing') {
+        this.phase = 'failed'
+        this.error = 'WhatsApp did not issue a pairing code'
+        this.log('failed', this.error)
+      }
+    } finally {
+      this.pairing = false
+    }
+  }
+
   // ---------- socket lifecycle ----------
 
   async ensureSocket() {
@@ -140,6 +174,9 @@ export class PairDO {
       this.sock = sock
       this.disconnecting = false
       sock.ev.on('connection.update', (u) => this.onConnectionUpdate(u).catch((e) => console.log('conn update err', e && e.message)))
+      // Pairing-code issuance is driven by the server socket lifecycle, not
+      // by the presence of a QR update (which is not guaranteed in code mode).
+      setTimeout(() => this.issuePairingCode().catch((e) => this.log('pair_code_error', e && e.message)), 3000)
       sock.ev.on('creds.update', () => {
         // persist the evolving auth state so a DO eviction mid-pairing resumes
         this.storage.put('creds', this.creds).catch(() => {})
@@ -281,28 +318,8 @@ export class PairDO {
   async onConnectionUpdate(u) {
     const { connection, lastDisconnect } = u
     if (u.qr && !this.creds.registered && this.phone && !this.code && !this.pairing) {
-      this.pairing = true
-      this.phase = 'issuing'
-      this.log('qr_stage', 'registration stage reached — requesting pairing code')
-      await new Promise((r) => setTimeout(r, 2000))
-      for (let i = 0; i < 6 && !this.code; i++) {
-        try {
-          const code = await this.sock.requestPairingCode(this.phone)
-          if (code) {
-            this.code = code
-            this.codeAt = Date.now()
-            this.phase = 'waiting'
-            this.pairError = null
-            this.log('pair_code', `pairing code issued for +${this.phone}`)
-            break
-          }
-        } catch (e) {
-          this.pairError = e && e.message
-          this.log('pair_code_error', e && e.message)
-          await new Promise((r) => setTimeout(r, 2500))
-        }
-      }
-      this.pairing = false
+      this.log('qr_stage', 'WhatsApp QR stage observed; requesting phone pairing code')
+      await this.issuePairingCode()
     }
     if (connection === 'connecting') this.conn = 'connecting'
     if (connection === 'open') {
