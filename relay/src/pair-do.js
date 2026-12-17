@@ -21,6 +21,20 @@ import makeWASocket, {
   proto,
 } from 'baileys'
 
+// v0.2.5.4 — phases a spent channel may never be re-armed from. Before this
+// set existed, a bad-request failure left phase='failed' and BOTH the 3s
+// ensureSocket timer and the close-path reconnect kept calling
+// issuePairingCode(), firing pairing IQ after pairing IQ into a closed door
+// until WhatsApp answered rate-overlimit — the relay was the hammer.
+const TERMINAL_PHASES = ['failed', 'expired', 'canceled', 'claimed', 'linked', 'syncing']
+// the pairing IQ is only legal once the noise handshake is fully provisioned;
+// an IQ sent mid-handshake gets bad-request, which the UI reads as "that
+// number is not on WhatsApp" even for a perfectly real number
+const OPEN_WAIT_MS = 20000
+// hard ceiling of real requestPairingCode calls per channel — re-arming the
+// same credentials over and over is exactly what earns a rate limit
+const MAX_PAIR_IQS = 4
+
 const LINK_TTL_MS = 10 * 60 * 1000    // pairing window — codes and retries live this long
 const CLAIM_TTL_MS = 30 * 60 * 1000   // a linked-but-unclaimed session dies after this
 // v0.2.6 — the reuse window matches WhatsApp's real code lifetime (~90s), not
@@ -59,6 +73,8 @@ export class PairDO {
     this.historyTimer = null
     this.historyWrite = Promise.resolve()
     this.historyProgress = 0
+    this.pairIqs = 0
+    this.lastIqAt = 0
   }
 
   // ---------- helpers ----------
@@ -126,20 +142,61 @@ export class PairDO {
     }
   }
 
+  /** poll until the noise handshake is provisioned (conn === 'open'). */
+  async waitUntilOpen(ms) {
+    const deadline = Date.now() + ms
+    while (Date.now() < deadline) {
+      if (TERMINAL_PHASES.includes(this.phase)) return false
+      if (this.conn === 'open') return true
+      if (!this.sock && !this.starting) await this.ensureSocket()
+      await new Promise((r) => setTimeout(r, 500))
+    }
+    return this.conn === 'open'
+  }
+
   async issuePairingCode() {
-    if (this.pairing || this.code || !this.sock || this.creds?.registered || !this.phone) return
+    // v0.2.5.4 — the re-arm hole. Every entry point (qr hook, ensureSocket
+    // timer, /start) funnels here; a spent or terminal channel must return
+    // before ANY of them can fire another IQ.
+    if (this.pairing || this.code) return
+    if (!this.sock || this.creds?.registered || !this.phone) return
+    if (TERMINAL_PHASES.includes(this.phase)) return
+    if (this.pairIqs >= MAX_PAIR_IQS) {
+      this.phase = 'failed'
+      this.error = 'WhatsApp did not issue a pairing code — the channel spent its attempts, start a new link'
+      this.log('failed', this.error)
+      return
+    }
     this.pairing = true
     this.phase = 'issuing'
     this.pairError = null
-    this.log('pair_code_request', 'requesting phone pairing code from WhatsApp')
     try {
-      // v0.2.5.2 — the old loop only slept in the catch branch: a
-      // requestPairingCode() that RESOLVED empty (baileys timeout) fell
-      // straight through and fired again immediately — six rapid-fire IQs is
-      // exactly how accounts got rate-limited. Every path now waits its turn,
-      // and a dead socket is re-established between attempts instead of
-      // burning requests into a closed wire.
-      for (let i = 0; i < 8 && !this.code; i++) {
+      // v0.2.5.4 — THE bad-request fix. The old code sent the very first
+      // requestPairingCode ~300ms after the QR stage, while the handshake was
+      // still mid-flight (conn='connecting'). WhatsApp answers a pairing IQ
+      // from an unprovisioned device with bad-request — which surfaced as
+      // "That number is not registered on WhatsApp" for perfectly valid
+      // numbers. botexcalibur.pages.dev pauses at this exact stage and never
+      // misses; we now wait for the channel to be genuinely open first.
+      const opened = await this.waitUntilOpen(OPEN_WAIT_MS)
+      if (!opened) {
+        if (this.issueRounds < 2) {
+          this.issueRounds++
+          this.log('pair_code_deferred', 'channel never opened — scheduling another round')
+          setTimeout(() => this.issuePairingCode().catch((e) => this.log('pair_code_error', e && e.message)), 8000)
+        } else {
+          this.phase = 'failed'
+          this.error = 'The channel to WhatsApp never opened — check the relay, then start a new link'
+          this.log('failed', this.error)
+        }
+        return
+      }
+      this.log('pair_code_request', 'channel open — requesting phone pairing code from WhatsApp')
+      // v0.2.5.2 — every attempt waits its turn; a dead socket is
+      // re-established between attempts instead of burning requests into a
+      // closed wire. v0.2.5.4 — 3 real attempts per round, all counted in
+      // pairIqs, spaced so a burst can never stack.
+      for (let i = 0; i < 3 && !this.code; i++) {
         if (i > 0) {
           await new Promise((r) => setTimeout(r, 2500))
           if (!this.sock || this.conn !== 'open') {
@@ -147,6 +204,13 @@ export class PairDO {
             if (!this.sock || this.conn !== 'open') continue
           }
         }
+        if (TERMINAL_PHASES.includes(this.phase)) return
+        const sinceLast = Date.now() - this.lastIqAt
+        if (this.lastIqAt && sinceLast < 8000) {
+          await new Promise((r) => setTimeout(r, 8000 - sinceLast))
+        }
+        this.pairIqs++
+        this.lastIqAt = Date.now()
         try {
           const code = await this.sock.requestPairingCode(this.phone)
           if (code) {
@@ -162,12 +226,9 @@ export class PairDO {
         } catch (e) {
           this.pairError = e && e.message ? e.message : String(e)
           this.log('pair_code_error', this.pairError)
-          // v0.2.5.1 — WhatsApp rate-limits pairing-code requests (and refuses
-          // unregistered numbers). Hammering the endpoint burns the budget and
-          // widens the cooldown: stop immediately and surface a clear reason.
-          // v0.2.6 — bad-request is WhatsApp refusing the number itself (not
-          // on WhatsApp / malformed): retrying eight times against a hard no
-          // just wastes the window. Fail fast like the other terminals.
+          // rate-overlimit / not-registered / bad-request are hard nos —
+          // retrying only widens the cooldown. On a fully OPEN channel a
+          // bad-request genuinely means the number is malformed or absent.
           if (/rate-overlimit|not-registered|conflict|too many|blocked|bad-request/i.test(this.pairError)) {
             this.phase = 'failed'
             this.error = /rate-overlimit|too many/i.test(this.pairError)
@@ -212,7 +273,10 @@ export class PairDO {
       if (!this.creds) this.creds = initAuthCreds()
       const sock = makeWASocket({
         auth: this.makeAuth(),
-        browser: Browsers.macOS('Desktop'),
+        // v0.2.5.4 — the fingerprint of the proven reference implementation
+        // (botexcalibur.pages.dev links reliably with this exact browser on
+        // the same Workers runtime); macOS('Desktop') drew bad-requests.
+        browser: Browsers.ubuntu('Chrome'),
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
         keepAliveIntervalMs: 25000,
@@ -226,7 +290,11 @@ export class PairDO {
       sock.ev.on('connection.update', (u) => this.onConnectionUpdate(u).catch((e) => console.log('conn update err', e && e.message)))
       // Pairing-code issuance is driven by the server socket lifecycle, not
       // by the presence of a QR update (which is not guaranteed in code mode).
-      setTimeout(() => this.issuePairingCode().catch((e) => this.log('pair_code_error', e && e.message)), 3000)
+      // v0.2.5.4 — only live pairing phases may re-arm; a failed channel
+      // respawned from the alarm loop must NEVER issue another IQ.
+      if (!TERMINAL_PHASES.includes(this.phase)) {
+        setTimeout(() => this.issuePairingCode().catch((e) => this.log('pair_code_error', e && e.message)), 3000)
+      }
       sock.ev.on('creds.update', () => {
         // persist the evolving auth state so a DO eviction mid-pairing resumes
         this.storage.put('creds', this.creds).catch(() => {})
@@ -429,11 +497,13 @@ export class PairDO {
       // mid-pairing drop: reconnect and re-request — the channel stays alive
       // v0.2.5.2 — six attempts instead of four: WhatsApp's edge drops
       // connections in bursts; four was not enough for a bad evening
+      // v0.2.5.4 — a FAILED channel is a dead end: reconnecting into it only
+      // respawned the socket so the timer could fire another pairing IQ.
       if (this.closeAttempts < 6) {
         this.closeAttempts++
         this.code = null
         this.log('reconnect', `channel dropped (code ${statusCode ?? '?'}), re-establishing`)
-        setTimeout(() => { if (!this.disconnecting && this.phase !== 'linked' && this.phase !== 'syncing') this.ensureSocket().catch(() => {}) }, 3000)
+        setTimeout(() => { if (!this.disconnecting && !TERMINAL_PHASES.includes(this.phase)) this.ensureSocket().catch(() => {}) }, 3000)
       } else {
         this.phase = 'failed'
         this.error = errMsg || `connection dropped ${this.closeAttempts} times — start a new link`
@@ -638,8 +708,11 @@ export class PairDO {
       this.error = null
       this.pairError = null
       this.closeAttempts = 0
+      // v0.2.5.4 — re-arm is legal ONLY from fresh or from a channel that
+      // never actually IQed (pairIqs===0). Re-arming a spent channel just
+      // stacks more pairing IQs onto the same credentials — the hammer.
       this.issueRounds = 0
-      if (this.phase === 'new' || this.phase === 'failed' || this.phase === 'expired' || this.phase === 'canceled') {
+      if (this.phase === 'new' || ((this.phase === 'failed' || this.phase === 'expired' || this.phase === 'canceled') && this.pairIqs === 0)) {
         this.phase = 'issuing'
         this.code = null
       }

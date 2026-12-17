@@ -1,57 +1,88 @@
-# 0.2.5.3 — One WhatsApp channel per phone (the registry fix)
+# 0.2.5.4 — The relay stops shooting itself (bad-request at the root)
 
-**The system bug is gone.** Every "get linking code" — a tap, a retry, the
-app and the website at once — now shares ONE live WhatsApp channel per
-number. The account can no longer be rate-limited by the app itself.
+**Answering the question directly: the server maintains the connection and
+Baileys — on the server — generates the code.** The app never generates it;
+the Rust core never generates it (its legacy `pair.request` path is unused).
+That division is correct and unchanged. What was broken is *how* the server
+asked WhatsApp for the code.
 
-## What broke
+## What broke (read from the relay's own event logs)
 
-Every POST /pair/start minted a fresh session id, a fresh pairing object on
-the relay, a fresh WhatsApp socket with fresh credentials — and fired a fresh
-requestPairingCode IQ at WhatsApp. Re-taps, transport retries, silent
-reopens, and the app racing the website all opened **parallel pairing
-channels for the same number**. That is what faltered: codes that worked on
-one channel while another was being opened, "try again" / "failed to
-connect" that came and went, and the account drifting into rate-overlimit
-after a few taps. An earlier fix throttled the retries *inside one channel*;
-nothing stopped the system from opening several channels at once.
+The live relay's Durable Object event log showed the truth for a real
+Nigerian number:
+
+```
+start            pairing requested for +2348092773002
+qr_stage         WhatsApp QR stage observed; requesting phone pairing code
+pair_code_error  bad-request            ← 300ms after QR, mid-handshake
+failed           That number is not registered on WhatsApp
+pair_code_request  (2s later — a re-armed timer, no terminal guard)
+pair_code_error  rate-overlimit         ← the account is now rate-limited
+```
+
+Three system bugs, one root:
+
+1. **The pairing IQ fired while the channel was still `connecting`.** The
+   very first `requestPairingCode` went out ~300ms after the QR stage —
+   before WhatsApp finished provisioning the companion device. WhatsApp
+   answers an IQ from an unprovisioned device with `bad-request`, and the UI
+   printed **"That number is not registered on WhatsApp" for a perfectly
+   real number**. The reference implementation (botexcalibur.pages.dev)
+   pauses at this exact stage — that is why it works and exwa didn't.
+
+2. **A failed channel re-armed itself.** `issuePairingCode` had no
+   terminal-phase guard: the 3-second socket timer, the QR hook and the
+   close-path reconnect all called back into it after a `failed`, stacking
+   pairing IQ after pairing IQ onto the same credentials until WhatsApp
+   answered `rate-overlimit`. The relay was the hammer.
+
+3. **Every panicked re-tap minted fresh credentials.** A refused number fell
+   straight through the registry into a brand-new session — new sid, new
+   WhatsApp socket, new identity — and another IQ. The credentials churn,
+   not the taps themselves, is what locked the account out.
+
+And two app-side bugs that made it look insane:
+
+4. **The number was assembled raw.** Typing the local trunk zero
+   (`0809…`) produced `23408092773002` — genuinely not on WhatsApp; pasting
+   a full international number glued the dial code on twice. Both read back
+   as "that number is not on WhatsApp" for a real one.
+
+5. **"Reaching WhatsApp" was a false alarm.** The engine's `connected` flag
+   is *always* false for an unregistered engine — that is normal while the
+   server holds the channel — but the status pill printed "Reaching
+   WhatsApp" for it forever, flip-flopping against "Opening the channel…",
+   and sat frozen on "Opening the channel…" for a full minute when WhatsApp
+   was simply slow.
 
 ## What changed
 
-- **One channel per phone.** A session registry on the relay now owns the
-  phone→channel map. While a session lives, every start returns the SAME
-  sid, pin and code — no matter how many times it is called, from the app
-  or the site, in parallel or in sequence. Session creation happens inside
-  the registry, serialized; an in-flight start is trusted rather than
-  probed (a state probe can outrun the start across two objects and
-  wrongly open a second channel).
-- **Rate-limit cooldown.** If WhatsApp rate-limits a number, the registry
-  holds it for 90 s: any new "get linking code" in that window gets the
-  honest countdown message with **zero** new pairing requests.
-- **Fail fast on refused numbers.** `bad-request` (number not on WhatsApp)
-  now ends the attempt immediately with "That number is not on WhatsApp"
-  instead of burning eight more requests against a hard no.
-- **Honest code lifetime.** The reuse window for an on-screen code now
-  matches WhatsApp's real code lifetime (45 s → 90 s): a re-tap past the
-  old grace burned a fresh IQ for nothing.
-- **History download progress bar.** The user-visible request: while the
-  relay holds the channel and pulls the message history, a progress bar
-  sits at the top of the pairing screen — indeterminate while the channel
-  warms up or the claim imports, a real 0-100 percentage once WhatsApp
-  reports progress.
-- **Claim/cancel free the slot.** A claimed or canceled session releases
-  its registry entry so the next link for that number starts clean.
+- **The relay waits for the channel to be genuinely `open`** (bounded 20s)
+  before the first pairing IQ — the botexcalibur behavior. `bad-request` can
+  now only mean the number itself.
+- **Terminal phases are terminal.** A failed/expired/canceled/synced channel
+  can never re-arm: not from the timer, not from the QR hook, not from the
+  close-path reconnect, not from a re-start.
+- **A hard per-channel IQ budget (4)** with 8s minimum spacing between real
+  requests — one channel physically cannot hammer.
+- **Refused numbers cool down in the registry (45s)** — same sid, same
+  error, zero new WhatsApp traffic — instead of minting fresh credentials
+  per tap. Rate-limited numbers keep their 90s cooldown.
+- **The browser fingerprint matches the proven reference**
+  (`ubuntu('Chrome')`, the exact setup botexcalibur links with on the same
+  Workers runtime).
+- **The number is assembled in exactly one place** in the app: `00` prefixes
+  stripped, pasted international numbers never double-glued, trunk zeros
+  dropped, impossible lengths refused locally without burning an IQ. The
+  /link page on exwa.pages.dev got the same hygiene.
+- **The status pill is honest.** A live relay effort owns it end to end; the
+  false "Reaching WhatsApp" is gone (unregistered engine now reads "Ready —
+  get your code" in the quiet moments); an opening that outlives 20s says
+  "Still opening the channel — WhatsApp is slow right now (Ns)…".
 
-## Architecture, stated plainly
+## Files
 
-The **server** (exwa-relay on Cloudflare, Baileys 7.2.3 — the same shape as
-botexcalibur) generates the pairing code and holds the WhatsApp channel
-open while the user types the code into their phone. The server then keeps
-that channel until the message history (chats, contacts, messages) has
-finished streaming, and hands credentials **plus** the captured history to
-the app in one claim. The Rust core never generates pairing codes; it
-adopts the finished session and takes over the device slot. This has not
-changed — what changed is that the system can no longer open a second
-channel behind your back.
-
-versionCode 18 — exwa 0.2.5.3 (13,8xx,xxx B).
+- `relay/src/pair-do.js` — open-gate, terminal guards, IQ budget, fingerprint
+- `relay/src/registry-do.js` — refused-number cooldown
+- `app/.../ui/screens/PairScreen.kt` — number normalization, honest pill
+- `site/link.html` — same number hygiene

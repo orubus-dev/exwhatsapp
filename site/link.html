@@ -235,7 +235,13 @@
   };
 
   const begin = async () => {
-    const phone = $('phone').value.replace(/[^0-9]/g, '');
+    // v0.2.5.4 — the same hygiene the app ships: a 00-international prefix
+    // and the local trunk zero (0809… → 809…) must go before the number
+    // travels, or WhatsApp answers the pairing IQ with bad-request and the
+    // page prints "not on WhatsApp" for a perfectly real number.
+    let phone = $('phone').value.replace(/[^0-9]/g, '');
+    if (phone.startsWith('00')) phone = phone.slice(2);
+    phone = phone.replace(/^0+/, '');
     const err = $('start-err');
     hide(err);
     if (phone.length < 7 || phone.length > 15) {

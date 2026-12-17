@@ -26,6 +26,7 @@
 
 const LINK_TTL_MS = 10 * 60 * 1000        // matches PairDO's pairing window
 const RATE_COOLDOWN_MS = 90 * 1000        // hold after a WhatsApp rate limit
+const REFUSED_COOLDOWN_MS = 45 * 1000     // v0.2.5.4 — hold after a bad-request / not-registered
 const START_INFLIGHT_MS = 45 * 1000       // a /start still in flight is trusted this long
 const LIVE_PHASES = ['issuing', 'waiting', 'syncing', 'linked']
 
@@ -154,6 +155,30 @@ export class SessionRegistry {
           error: 'WhatsApp is rate-limiting pairing requests for this number — wait ~90s, then get a new code',
           rateLimited: true,
           retryAfter: Math.ceil(RATE_COOLDOWN_MS / 1000),
+        }
+      }
+      // v0.2.5.4 — a REFUSED number (bad-request / not-registered) cools down
+      // too, just shorter. Before this branch every panicked re-tap minted a
+      // fresh sid with FRESH credentials and fired another pairing IQ — the
+      // credentials churn is what actually pushed the account into
+      // rate-overlimit. 45s of held breath, same sid and error returned, no
+      // new WhatsApp traffic.
+      if (/bad-request|not-registered|not registered/i.test(errText)) {
+        await this.state.storage.put(`phone:${phone}`, {
+          sid: entry.sid,
+          pin: entry.pin,
+          createdAt: entry.createdAt,
+          rateLimitedUntil: Date.now() + REFUSED_COOLDOWN_MS,
+        })
+        return {
+          ok: false,
+          reused: true,
+          phase: 'failed',
+          sid: entry.sid,
+          code: '',
+          error: 'That number is not registered on WhatsApp',
+          refused: true,
+          retryAfter: Math.ceil(REFUSED_COOLDOWN_MS / 1000),
         }
       }
     } else if (entry) {

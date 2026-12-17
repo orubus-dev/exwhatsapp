@@ -218,6 +218,28 @@ fun PairScreen(prefs: ExwaPrefs) {
     // relay reports 0-100 while it captures the chats, and the top of the
     // screen carries a progress bar for it. -1 = no sync in flight.
     var syncProgress by remember { mutableIntStateOf(-1) }
+    // v0.2.5.4 — when the current "Opening the channel…" effort started, so
+    // the pill can be honest when WhatsApp is simply slow instead of sitting
+    // silent for a minute looking frozen.
+    var openingSince by remember { mutableStateOf(0L) }
+
+    /**
+     * v0.2.5.4 — the digits that actually travel to the relay. WhatsApp
+     * refuses the pairing IQ when the number is malformed, and two shapes
+     * read as "that number is not on WhatsApp" for a perfectly real one:
+     * the local trunk zero (Nigerians type 0809… — the dial code must NOT
+     * be glued onto it, the 0 has to go), and a pasted full international
+     * number (the dial code must not be glued on twice). This is the ONLY
+     * place the number is assembled.
+     */
+    fun normalizedDigits(): String {
+        val dial = country.dial.filter { it.isDigit() }
+        var raw = national.filter { it.isDigit() }
+        if (raw.startsWith("00")) raw = raw.drop(2)
+        if (raw.length > dial.length && raw.startsWith(dial)) return raw
+        raw = raw.dropWhile { it == '0' }
+        return dial + raw
+    }
 
     /** Display a code the relay issued and remember it across relaunches. */
     fun showCode(c: String, expiresAt: Long = 0L) {
@@ -229,7 +251,7 @@ fun PairScreen(prefs: ExwaPrefs) {
         secondsLeft = if (expiresAt > 0L) {
             ((expiresAt - System.currentTimeMillis()) / 1000L).toInt().coerceIn(10, 600)
         } else 600
-        val full = "+${country.dial}${national}"
+        val full = "+${normalizedDigits()}"
         scope.launch { prefs.setPairing(full, c) }
     }
 
@@ -333,7 +355,14 @@ fun PairScreen(prefs: ExwaPrefs) {
                         else "WhatsApp linked — receiving your message history…"
                         else -> if (!c.isNullOrBlank())
                             "Channel alive on the server — enter the code in WhatsApp (safe to leave the app)"
-                        else "Opening the channel…"
+                        else {
+                            // v0.2.5.4 — an opening that outlives ~20s says so,
+                            // instead of one frozen line for a whole minute
+                            val waitedS = ((System.currentTimeMillis() - openingSince) / 1000L).toInt()
+                            if (openingSince > 0L && waitedS > 20)
+                                "Still opening the channel — WhatsApp is slow right now (${waitedS}s)…"
+                            else "Opening the channel…"
+                        }
                     }
                     // the sync window is not a countdown — keep the TTL ring
                     // for the pairing code itself
@@ -401,9 +430,17 @@ fun PairScreen(prefs: ExwaPrefs) {
     fun beginPairing() {
         if (busy) return
         error = null
+        val digits = normalizedDigits()
+        // v0.2.5.4 — refuse impossible numbers locally instead of burning a
+        // WhatsApp IQ on them (the relay's 7-15 gate, enforced before travel)
+        if (digits.length < 8 || digits.length > 15) {
+            error = "That number doesn't look right for +${country.dial} — use the full number without the leading 0"
+            status = "Check the number"
+            return
+        }
         busy = true
         status = "Opening the channel…"
-        val digits = "${country.dial}${national}"
+        openingSince = System.currentTimeMillis()
         val full = "+$digits"
         scope.launch {
             // v0.2.5.2 — transport retry: one flaky moment on the relay or a
@@ -533,6 +570,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                     secondsLeft = ((10 * 60_000L - ageMs) / 1000L).toInt().coerceIn(10, 600)
                 }
                 status = "Channel alive on the server — checking…"
+                openingSince = System.currentTimeMillis()
                 // while we check the saved channel with no code on screen the
                 // CTA stays busy — the spinner rule holds across relaunches too
                 if (code == null) busy = true
@@ -559,15 +597,21 @@ fun PairScreen(prefs: ExwaPrefs) {
             // 1.5s. Now it only fills the quiet moments: while a relay effort
             // is in flight (spinner on, no code yet) the relay's own status
             // lines own the pill.
-            if (registered || (!busy && code == null)) {
+            if (registered || (!busy && code == null && relaySid == null && !showHandoff)) {
+                // v0.2.5.4 — the false alarm is gone. For an UNREGISTERED
+                // engine `connected` is ALWAYS false — that is normal while
+                // the relay holds the WhatsApp channel, but the old mapping
+                // printed "Reaching WhatsApp" for it forever, flip-flopping
+                // against the relay flow's own lines. A live relay flow (busy,
+                // code on screen, sid held, handoff import) owns the pill;
+                // the engine only speaks in the quiet moments after it.
                 status = when {
                     registered -> "Linked"
-                    transport && alive -> "Ready — get your code"
-                    alive -> "Reaching WhatsApp"
+                    alive -> "Ready — get your code"
                     else -> "Starting engine"
                 }
             }
-            if (registered) prefs.setLinked(true, "+${country.dial}${national}")
+            if (registered) prefs.setLinked(true, "+${normalizedDigits()}")
             // self-heal: two unanswered cycles in a row -> nudge the service
             // (the engine runs in its own process and restarts cleanly)
             if (snap == null) pingFailures++ else pingFailures = 0
@@ -606,17 +650,17 @@ fun PairScreen(prefs: ExwaPrefs) {
                         error = null
                         secondsLeft = 120
                         scope.launch {
-                            prefs.setPairing("+${country.dial}${national}", c)
+                            prefs.setPairing("+${normalizedDigits()}", c)
                         }
                         // relay checkpoint: the channel is live and a code is
                         // on screen — the site's /link page mirrors it
-                        RelaySync.checkpoint(ctx, "code", "+${country.dial}${national}")
+                        RelaySync.checkpoint(ctx, "code", "+${normalizedDigits()}")
                     }
                 }
                 "pair.linked" -> {
                     busy = false
-                    prefs.setLinked(true, "+${country.dial}${national}")
-                    RelaySync.checkpoint(ctx, "linked", "+${country.dial}${national}")
+                    prefs.setLinked(true, "+${normalizedDigits()}")
+                    RelaySync.checkpoint(ctx, "linked", "+${normalizedDigits()}")
                     scope.launch { prefs.clearPairing() }
                 }
                 "pair.failed" -> {
@@ -629,7 +673,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         reason == "unlinked" -> "Unlinked — pair again"
                         else -> reason
                     }
-                    RelaySync.checkpoint(ctx, "failed", "+${country.dial}${national}")
+                    RelaySync.checkpoint(ctx, "failed", "+${normalizedDigits()}")
                     scope.launch { prefs.clearPairing() }
                 }
             }
