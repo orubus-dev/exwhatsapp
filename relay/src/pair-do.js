@@ -48,6 +48,7 @@ export class PairDO {
     this.starting = false
     this.disconnecting = false
     this.closeAttempts = 0
+    this.issueRounds = 0
     this.events = []
     this.historyStartedAt = null
     this.lastHistoryAt = null
@@ -129,7 +130,20 @@ export class PairDO {
     this.pairError = null
     this.log('pair_code_request', 'requesting phone pairing code from WhatsApp')
     try {
-      for (let i = 0; i < 6 && !this.code; i++) {
+      // v0.2.5.2 — the old loop only slept in the catch branch: a
+      // requestPairingCode() that RESOLVED empty (baileys timeout) fell
+      // straight through and fired again immediately — six rapid-fire IQs is
+      // exactly how accounts got rate-limited. Every path now waits its turn,
+      // and a dead socket is re-established between attempts instead of
+      // burning requests into a closed wire.
+      for (let i = 0; i < 8 && !this.code; i++) {
+        if (i > 0) {
+          await new Promise((r) => setTimeout(r, 2500))
+          if (!this.sock || this.conn !== 'open') {
+            if (!this.starting) await this.ensureSocket()
+            if (!this.sock || this.conn !== 'open') continue
+          }
+        }
         try {
           const code = await this.sock.requestPairingCode(this.phone)
           if (code) {
@@ -140,6 +154,8 @@ export class PairDO {
             this.log('pair_code', 'pairing code issued by WhatsApp')
             break
           }
+          this.pairError = 'WhatsApp did not issue a pairing code'
+          this.log('pair_code_error', 'empty resolve')
         } catch (e) {
           this.pairError = e && e.message ? e.message : String(e)
           this.log('pair_code_error', this.pairError)
@@ -156,13 +172,20 @@ export class PairDO {
             this.log('failed', this.error)
             return
           }
-          if (i < 5) await new Promise((r) => setTimeout(r, 2500))
         }
       }
       if (!this.code && this.phase === 'issuing') {
-        this.phase = 'failed'
-        this.error = 'WhatsApp did not issue a pairing code'
-        this.log('failed', this.error)
+        // the socket may have spent every attempt still mid-handshake — give
+        // the issuing two bounded extra rounds before declaring failure
+        if (this.issueRounds < 2) {
+          this.issueRounds++
+          this.log('pair_code_retry', `scheduling pairing round ${this.issueRounds + 1}`)
+          setTimeout(() => this.issuePairingCode().catch((e) => this.log('pair_code_error', e && e.message)), 8000)
+        } else {
+          this.phase = 'failed'
+          this.error = 'WhatsApp did not issue a pairing code'
+          this.log('failed', this.error)
+        }
       }
     } finally {
       this.pairing = false
@@ -398,7 +421,9 @@ export class PairDO {
         return
       }
       // mid-pairing drop: reconnect and re-request — the channel stays alive
-      if (this.closeAttempts < 4) {
+      // v0.2.5.2 — six attempts instead of four: WhatsApp's edge drops
+      // connections in bursts; four was not enough for a bad evening
+      if (this.closeAttempts < 6) {
         this.closeAttempts++
         this.code = null
         this.log('reconnect', `channel dropped (code ${statusCode ?? '?'}), re-establishing`)
@@ -607,6 +632,7 @@ export class PairDO {
       this.error = null
       this.pairError = null
       this.closeAttempts = 0
+      this.issueRounds = 0
       if (this.phase === 'new' || this.phase === 'failed' || this.phase === 'expired' || this.phase === 'canceled') {
         this.phase = 'issuing'
         this.code = null

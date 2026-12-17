@@ -117,6 +117,7 @@
       <li>Type the code above. Keep this page open — the channel is alive on the server.</li>
     </ol>
     <div class="status-row"><span class="dot" id="dot"></span><span id="status">Opening the channel to WhatsApp…</span></div>
+    <button id="restart" class="btn ghost hidden" style="margin-top:14px">Start a new link</button>
   </section>
 
   <!-- step 3 — linked -->
@@ -185,6 +186,7 @@
     $('phone').disabled = false;
     $('go').disabled = false;
     $('go').textContent = 'Get linking code';
+    hide($('restart'));
   };
 
   const setStatus = (cls, text) => {
@@ -222,8 +224,9 @@
         if (d.phase === 'failed' || d.phase === 'expired') {
           stop();
           setStatus('err', d.error || d.pairError || 'The channel dropped — start a new link');
-          $('go').disabled = false;
-          $('go').textContent = 'Try again';
+          // the failure affordance lives where the user is looking — the code
+          // card — so a dead channel never dead-ends the page
+          show($('restart'));
         }
       } catch (e) {
         setStatus('', 'Reconnecting to the relay…');
@@ -240,37 +243,51 @@
       show(err);
       return;
     }
+    // the spinner rule: the button stays busy until the final answer — a code
+    // on the next card, or an error printed right here. Both land together
+    // with the spinner stopping, so there is never a dead gap that invites a
+    // second click (second clicks are how WhatsApp rate-limits accounts).
     $('go').disabled = true;
     $('go').textContent = 'Opening channel…';
     $('phone').disabled = true;
-    try {
-      const r = await fetch(API + 'start', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ phone }),
-      });
-      const d = await r.json();
-      if (!d.ok || !d.sid) throw new Error(d.error || 'relay did not accept the request');
-      sid = d.sid;
-      pin = d.pin;
-      hide($('card-start'));
-      show($('card-code'));
-      if (d.code) $('code').innerHTML = fmtCode(d.code);
-      setStatus('', d.code ? 'Channel open — enter the code in WhatsApp' : 'Opening the channel to WhatsApp…');
-      startTtl(d.expiresAt);
-      poll();
-    } catch (e) {
-      show(err);
-      err.textContent = 'Could not open the channel: ' + (e && e.message ? e.message : 'offline') + ' — check the number and try again.';
-      $('go').disabled = false;
-      $('go').textContent = 'Try again';
-      $('phone').disabled = false;
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+        const r = await fetch(API + 'start', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ phone }),
+        });
+        const d = await r.json();
+        if (d.ok && d.sid) {
+          sid = d.sid;
+          pin = d.pin;
+          hide($('card-start'));
+          show($('card-code'));
+          if (d.code) $('code').innerHTML = fmtCode(d.code);
+          setStatus('', d.code ? 'Channel open — enter the code in WhatsApp' : 'Opening the channel to WhatsApp…');
+          startTtl(d.expiresAt);
+          poll();
+          return;
+        }
+        lastError = d.error || 'relay did not accept the request';
+        if (r.status >= 400 && r.status < 500) break; // a refusal is final
+      } catch (e) {
+        lastError = 'could not reach the relay — check your connection';
+      }
     }
+    show(err);
+    err.textContent = 'Could not open the channel: ' + lastError + ' — check the number and try again.';
+    $('go').disabled = false;
+    $('go').textContent = 'Try again';
+    $('phone').disabled = false;
   };
 
   $('go').addEventListener('click', begin);
   $('phone').addEventListener('keydown', (e) => { if (e.key === 'Enter') begin(); });
   $('again').addEventListener('click', reset);
+  $('restart').addEventListener('click', reset);
 })();
 </script>
 </body>

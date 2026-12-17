@@ -5,6 +5,53 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.5.2 — Undertow patch (the pairing spinner + channel deaths)
+
+**The spinner died before the answer did.** Tap "Get linking code" and the
+button spun only until the relay's first state poll said "issuing" — then
+the spinner stopped with no code on screen and no error. Users read that as
+a dead tap and clicked again, and again; every click fired a fresh
+requestPairingCode at WhatsApp until the account tripped rate-overlimit,
+and minutes later the honest failure ("Channel closed", a bare "Try again")
+surfaced to an already-burned number.
+
+### Fixed
+- **The spinner rule.** The pairing button spins from the tap until a code
+  is on screen or a real error lands — never a dead gap in between. Errors
+  and a stopped spinner always arrive together; a spinning button cannot be
+  re-clicked, so a waiting channel can no longer be rate-limited by its own
+  user. The rule holds across relaunches: a restored channel without a code
+  keeps the CTA busy while it is checked.
+- **Transient channel deaths reopen silently.** A dropped or never-issued
+  channel is a normal event on WhatsApp's edge, not an error for the user:
+  the app now reopens the channel (depth-bounded to two reopens) while the
+  spinner keeps running. Rate limits, unregistered numbers and logged-out
+  devices stay terminal and surface immediately.
+- **Honest failure copy.** The bare "Try again" fallback is gone: every
+  failure class names what happened and what to do — "WhatsApp didn't issue
+  a code — tap to try again", "The channel to WhatsApp dropped — tap to
+  reopen it", "WhatsApp is rate-limiting pairing — wait a few minutes, then
+  get a new code", and a catch-all that owns the hiccup instead of blaming
+  the user.
+- **Transport retries.** A flaky moment reaching the relay ("Relay
+  unreachable — Failed to connect to exwa.pages.dev…") no longer lands as
+  an error on the first packet loss; the start call retries twice while the
+  spinner runs. OkHttp's raw exception text never reaches the screen.
+- **The status pill belongs to the pairing effort.** The engine ping loop
+  used to stomp the relay's status line every 1.5 s; now it only fills the
+  quiet moments. A hung engine socket can no longer freeze the pill or the
+  self-heal loop — pings are bounded by a 4-second timeout.
+- **The relay stops hammering itself.** A requestPairingCode that resolved
+  empty (baileys timeout) fell through the old retry loop with no delay —
+  six rapid-fire IQs straight into WhatsApp's rate limiter. Every retry
+  path now waits its turn, a dead socket is re-established between
+  attempts, two bounded extra rounds follow a fully stalled issuing, and
+  mid-pairing connection drops get six reconnects instead of four.
+- **The website gets the same rules.** exwa.pages.dev/link retries a
+  failed channel open twice before showing anything, and a dead channel
+  shows "Start a new link" right where the user is looking instead of
+  leaving the code card stranded.
+
 ## 0.2.5.1 — Undertow patch (pairing-code null fix)
 
 **The code on the pairing screen said "null" — every time.** Three defects,

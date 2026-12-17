@@ -83,6 +83,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 // ---------------------------------------------------------------------------
@@ -107,10 +108,15 @@ private val Muted = Color(0xFF6C7280)
 private fun relStr(raw: String?): String? =
     raw?.takeIf { it.isNotBlank() && it != "null" && it != "NULL" }
 
+/**
+ * v0.2.5.2 — the old fallback was a bare "Try again", which read like the
+ * app blaming the user. Every relay failure class now says what actually
+ * happened and what to do next; unknown failures get the honest catch-all.
+ */
 private fun shortError(raw: String): String = when {
-    raw.contains("rate-limit", true) || raw.contains("rate-overlimit", true) ->
+    raw.contains("rate-limit", true) || raw.contains("rate-overlimit", true) || raw.contains("rate limiting", true) ->
         "WhatsApp is rate-limiting pairing — wait a few minutes, then get a new code"
-    raw.contains("not registered on WhatsApp", true) -> "That number is not on WhatsApp"
+    raw.contains("not registered on WhatsApp", true) || raw.contains("not-registered", true) -> "That number is not on WhatsApp"
     raw.contains("core socket", true) -> "Engine starting"
     raw.contains("not running", true) -> "Engine starting"
     raw.contains("not permitted", true) -> "Engine starting"
@@ -120,8 +126,27 @@ private fun shortError(raw: String): String = when {
     raw.contains("already claimed", true) -> "Session already claimed"
     raw.contains("Bad number", true) || raw.contains("bad phone", true) -> "Bad number"
     raw.contains("expired", true) -> "Pairing window expired"
-    raw.contains("Closed", true) || raw.contains("closed", true) -> "Reconnecting"
-    else -> "Try again"
+    raw.contains("did not issue", true) -> "WhatsApp didn't issue a code — tap to try again"
+    raw.contains("dropped", true) || raw.contains("terminated", true) || raw.contains("connection closed", true) ->
+        "The channel to WhatsApp dropped — tap to reopen it"
+    raw.contains("conflict", true) -> "WhatsApp says another session is pairing — wait a moment, then retry"
+    raw.contains("logged out", true) -> "WhatsApp logged this device out — pair again"
+    raw.contains("stream", true) || raw.contains("precondition", true) || raw.contains("unavailable", true) ||
+        raw.contains("internal", true) -> "WhatsApp hiccupped — tap to try again"
+    else -> "Connection hiccup — tap to try again"
+}
+
+/**
+ * TRUE dead ends end the spinner immediately: rate limits (retrying widens
+ * the cooldown), numbers that are not on WhatsApp, and logged-out devices.
+ * Every other channel failure is transient — the app reopens the channel
+ * silently instead of throwing an error at the user.
+ */
+private fun pairingErrorIsTerminal(raw: String): Boolean = when {
+    raw.contains("rate", true) || raw.contains("overlimit", true) -> true
+    raw.contains("not registered", true) || raw.contains("not-registered", true) -> true
+    raw.contains("logged out", true) -> true
+    else -> false
 }
 
 /**
@@ -134,7 +159,10 @@ private fun shortError(raw: String): String = when {
  */
 private suspend fun engineAlive(): Boolean {
     return runCatching {
-        withContext(Dispatchers.IO) { CoreBus.request("ping").optBoolean("ok", true) }
+        withContext(Dispatchers.IO) {
+            // a hung engine socket used to freeze this loop forever — bound it
+            withTimeoutOrNull(4_000) { CoreBus.request("ping").optBoolean("ok", true) } ?: false
+        }
     }.getOrDefault(false)
 }
 
@@ -144,7 +172,10 @@ private suspend fun engineAlive(): Boolean {
  */
 private suspend fun pingSnapshot(): JSONObject? {
     return runCatching {
-        withContext(Dispatchers.IO) { CoreBus.request("ping") }
+        withContext(Dispatchers.IO) {
+            // same bound — a stuck engine must never freeze the status pill
+            withTimeoutOrNull(4_000) { CoreBus.request("ping") }
+        }
     }.getOrNull()
 }
 
@@ -261,15 +292,27 @@ fun PairScreen(prefs: ExwaPrefs) {
         return true
     }
 
-    /** Watch the server-held channel until WhatsApp accepts the link. */
-    suspend fun relayPoll(sid: String, pin: String, full: String) {
+    /**
+     * Watch the server-held channel until WhatsApp accepts the link.
+     *
+     * v0.2.5.2 — the two rules the old loop broke:
+     *  · the button spinner runs from the tap until a code is on screen OR a
+     *    real error lands — never a dead gap in between (that gap is what
+     *    made users re-click "Get linking code" and rate-limit their account);
+     *  · transient channel deaths are reopened silently (depth-bounded), so
+     *    the user sees ONE continuous effort instead of a wall of errors.
+     */
+    suspend fun relayPoll(sid: String, pin: String, full: String, depth: Int = 0) {
         while (kotlin.coroutines.coroutineContext.isActive) {
             delay(3_000)
             val st = runCatching { PairRelay.state(sid) }.getOrNull() ?: continue
             if (!st.optBoolean("ok")) continue
             when (st.optString("phase")) {
                 "issuing", "waiting", "syncing" -> {
-                    busy = false
+                    // spinner rule: busy is NOT cleared here — showCode (a real
+                    // code on screen) or a terminal state below owns that. The
+                    // old loop spun the spinner down the moment the channel
+                    // said "issuing", leaving nothing on screen to wait for.
                     val c = relStr(st.optString("code"))
                     if (c != null && c != code) showCode(c)
                     val prog = st.optInt("historyProgress", 0).coerceIn(0, 100)
@@ -292,12 +335,40 @@ fun PairScreen(prefs: ExwaPrefs) {
                 "linked" -> {
                     if (claimAndImport(sid, pin, full)) return
                 }
-                "failed", "expired", "canceled" -> {
+                "failed", "expired", "canceled", "new", "claimed" -> {
+                    val phaseNow = st.optString("phase")
+                    val rawErr = (st.optString("error") + " " + st.optString("pairError")).trim()
+                    // "new" = the DO was evicted before the channel opened;
+                    // both it and plain "failed" get a silent reopen while the
+                    // spinner keeps running. Rate limits / unregistered numbers
+                    // / logged-out devices surface immediately. The reopen needs
+                    // a number: the caller's, or the one the relay still holds.
+                    val reopenDigits = full.removePrefix("+").ifBlank { st.optString("phone", "") }
+                    val recoverable = (phaseNow == "failed" || phaseNow == "new") &&
+                        depth < 2 && reopenDigits.length >= 7 && !pairingErrorIsTerminal(rawErr)
+                    if (recoverable) {
+                        status = "The channel dropped — reopening it…"
+                        val again = runCatching { PairRelay.start(reopenDigits) }.getOrNull()
+                        val nsid = again?.optString("sid").orEmpty()
+                        if (again != null && again.optBoolean("ok") && nsid.isNotBlank()) {
+                            val npin = again.optString("pin")
+                            relaySid = nsid
+                            relayPin = npin
+                            scope.launch { prefs.setPairRelay(nsid, npin) }
+                            relStr(again.optString("code"))?.let { showCode(it) }
+                            relayPoll(nsid, npin, full, depth + 1)
+                            return
+                        }
+                        // the reopen itself hiccupped — keep watching the old
+                        // sid; the DO's alarm revives closed channels on its own
+                        continue
+                    }
                     busy = false
-                    error = when (st.optString("phase")) {
+                    error = when (phaseNow) {
                         "expired" -> "Pairing window expired — get a new code"
                         "canceled" -> "Channel canceled"
-                        else -> shortError(st.optString("error", "") + " " + st.optString("pairError", ""))
+                        "claimed" -> "Session already claimed"
+                        else -> shortError(rawErr)
                     }
                     status = "Channel closed"
                     relaySid = null
@@ -323,19 +394,43 @@ fun PairScreen(prefs: ExwaPrefs) {
         val digits = "${country.dial}${national}"
         val full = "+$digits"
         scope.launch {
-            val res = runCatching { PairRelay.start(digits) }.getOrElse { e ->
-                busy = false
-                error = "Relay unreachable — ${e.message ?: "offline"}"
-                return@launch
+            // v0.2.5.2 — transport retry: one flaky moment on the relay or a
+            // half-second data drop must not land as an error. The spinner
+            // keeps running until the channel is real or the retries are
+            // spent — the error and the stopped spinner always land together.
+            var res: JSONObject? = null
+            var transportErr: String? = null
+            for (attempt in 0 until 3) {
+                if (attempt > 0) delay(1_500)
+                val r = runCatching { PairRelay.start(digits) }
+                val jr = r.getOrNull()
+                if (jr == null) {
+                    transportErr = r.exceptionOrNull()?.message ?: "offline"
+                    continue
+                }
+                res = jr
+                if (jr.optBoolean("ok")) break
+                val errTxt = jr.optString("error", "")
+                // definite refusals (bad number, rate limit) are terminal —
+                // surface them now; 5xx-style bodies get one more try
+                val refused = errTxt.contains("bad phone", true) ||
+                    errTxt.contains("rate", true) ||
+                    errTxt.contains("not registered", true)
+                if (refused) break
+                transportErr = errTxt.ifBlank { "relay hiccup" }
             }
-            if (!res.optBoolean("ok")) {
+            val start = res
+            if (start == null || !start.optBoolean("ok")) {
                 busy = false
-                error = shortError(res.optString("error", "relay refused"))
+                error = if (start == null)
+                    "Couldn't reach the relay — ${transportErr ?: "offline"}. Check your data, then tap again."
+                else
+                    shortError(start.optString("error", "relay refused"))
                 status = "Channel not opened"
                 return@launch
             }
-            val sid = res.optString("sid")
-            val pin = res.optString("pin")
+            val sid = start.optString("sid")
+            val pin = start.optString("pin")
             if (sid.isBlank()) {
                 busy = false
                 error = "Relay gave no channel id"
@@ -345,7 +440,7 @@ fun PairScreen(prefs: ExwaPrefs) {
             relayPin = pin
             scope.launch { prefs.setPairRelay(sid, pin) }
             RelaySync.checkpoint(ctx, "start", full)
-            relStr(res.optString("code"))?.let { showCode(it) }
+            relStr(start.optString("code"))?.let { showCode(it) }
             relayPoll(sid, pin, full)
         }
     }
@@ -426,6 +521,9 @@ fun PairScreen(prefs: ExwaPrefs) {
                     secondsLeft = ((10 * 60_000L - ageMs) / 1000L).toInt().coerceIn(10, 600)
                 }
                 status = "Channel alive on the server — checking…"
+                // while we check the saved channel with no code on screen the
+                // CTA stays busy — the spinner rule holds across relaunches too
+                if (code == null) busy = true
                 relayPoll(savedRelaySid, savedRelayPin, savedPhone)
             } else {
                 scope.launch { prefs.clearPairing() }
@@ -445,12 +543,17 @@ fun PairScreen(prefs: ExwaPrefs) {
             val transport = snap?.optBoolean("connected", false) == true
             val registered = snap?.optJSONObject("result")?.optBoolean("registered", false) == true ||
                 snap?.optBoolean("registered", false) == true
-            status = when {
-                registered -> "Linked"
-                code != null -> "Waiting for WhatsApp to confirm…"
-                transport && alive -> "Ready — get your code"
-                alive -> "Reaching WhatsApp"
-                else -> "Starting engine"
+            // v0.2.5.2 — the ping loop used to stomp the pairing status every
+            // 1.5s. Now it only fills the quiet moments: while a relay effort
+            // is in flight (spinner on, no code yet) the relay's own status
+            // lines own the pill.
+            if (registered || (!busy && code == null)) {
+                status = when {
+                    registered -> "Linked"
+                    transport && alive -> "Ready — get your code"
+                    alive -> "Reaching WhatsApp"
+                    else -> "Starting engine"
+                }
             }
             if (registered) prefs.setLinked(true, "+${country.dial}${national}")
             // self-heal: two unanswered cycles in a row -> nudge the service
