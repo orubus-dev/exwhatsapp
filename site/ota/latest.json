@@ -1,9 +1,9 @@
 {
-  "version": "0.2.5.1",
-  "code": 16,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.5.1/exwa-0.2.5.1.apk",
-  "sha256": "0f27b7c0b12b14b555cd0b1ad1b8df5201d4dc9f59b69fe096bff915cffaa96b",
+  "version": "0.2.5.2",
+  "code": 17,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.5.2/exwa-0.2.5.2.apk",
+  "sha256": "88d42c9ff2e9f708f3947d25b73239e29c9835251d9f954948af4c44e5630016",
   "sizeBytes": 13812248,
-  "notes": "Undertow patch \u2014 the pairing screen said \"null\" every time. WhatsApp now enforces the client protocol version and terminated the relay's every connection (428) before a code could be issued; the relay then answered JSON null, which Android's org.json turned into the literal text \"null\" on screen. The relay rides baileys 7.2.0 -> 7.2.3 (protocol 2,3000,1058448691, new companion-platform fields, one-byte pairing nonce) so connections hold and codes issue again; pairing responses never emit JSON null anymore and the app null-guards every relay string before display or persistence (stale saved \"null\" codes are cleared on relaunch). Rate limits fail fast in plain words: wait a few minutes, then get a new code. 13,812,248 B.",
+  "notes": "Undertow patch — the pairing spinner died before the answer did: the poll loop cleared it the moment the channel said 'issuing', leaving no code, no error, no spinner, so users re-tapped 'Get linking code' and rate-limited their own account. Now the button spins from the tap until a code is on screen or a real error lands — the two always arrive together and a spinning button cannot be re-clicked. Transient channel deaths (drops, never-issued codes) reopen silently while the spinner runs; rate limits, unregistered numbers and logged-out devices surface immediately with honest copy (the bare 'Try again' is gone). Transport retries cover flaky moments reaching the relay, the engine ping loop no longer stomps the pairing status or hangs on a stuck socket (4s bound), and the relay itself stops hammering WhatsApp: every retry path waits its turn, dead sockets are re-established between attempts, two bounded extra issuing rounds follow a stall, and mid-pairing drops get six reconnects instead of four. The website gets the same rules, with a 'Start a new link' affordance where a dead channel used to strand the page. 13,812,248 B.",
   "minCode": 1
 }
