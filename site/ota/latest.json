@@ -1,9 +1,9 @@
 {
-  "version": "0.2.3",
-  "code": 13,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.3/exwa-0.2.3.apk",
-  "sha256": "25ec20dc2c5427e33d38c40ec59545c973cda333df0121ff0e75b5bd3d225c2b",
-  "sizeBytes": 13738632,
-  "notes": "Tideglass \u2014 nothing can silently log you out anymore. Going offline is safe: data off, airplane mode, a reboot \u2014 the app stays exactly as you left it. Conflicts (409/440) reconnect instead of wiping the session; the relay signs off within 400ms of the link so the app never races it; the session store survives transient locks. The You page shows your REAL name and avatar (cached offline) with the ++ number bug dead. Liquid glass v3: the frost finally reads as glass in every tier. Light mode is global with proper contrast. Icon-only tabs, no black bottom bar, accent send button, and a real Log out in Settings. 13,738,632 B.",
+  "version": "0.2.4",
+  "code": 14,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.4/exwa-0.2.4.apk",
+  "sha256": "0f673093f8e39bdc01ff856b11f577f853c6ffe98bbd2ce16d15a29a08451db1",
+  "sizeBytes": 13757928,
+  "notes": "Confluence — the sync actually lands. The relay's session handoff now carries the one-time prekeys (the keys every inbound PreKeyMessage is encrypted to): first messages, chats, groups, communities, statuses, calls and history decrypt from the first connected minute. Retry receipts carry registration id + decryption error class, so the edge re-encrypts anything undecryptable and peer sessions rebuild organically. Media and history blobs verify their MAC again (HKDF class names + iv||ct layout). Liquid glass v3: every panel owns its graphics layer — real backdrop blur chained into an AGSL shader with lens refraction, dispersion and specular rim; no more glass-as-a-border. 13,757,928 B.",
   "minCode": 1
 }
