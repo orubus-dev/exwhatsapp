@@ -34,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.orubus.exwa.glass.glassPanel
+import app.orubus.exwa.ui.theme.LocalPal
 
 @Composable
 fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0, imageUrl: String? = null) {
@@ -164,21 +166,31 @@ fun FilterChips(
     ) {
         options.forEachIndexed { i, label ->
             val sel = i == selected
+            val shape = RoundedCornerShape(18.dp)
             Box(
                 Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .combinedClickableCompat(onClick = { onSelect(i) })
+                    .clip(shape)
                     .background(
-                        if (sel) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant
+                        if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f),
+                        shape
                     )
+                    .glassPanel(
+                        shape,
+                        dark = LocalPal.current.dark,
+                        intensity = if (sel) 0.78f else 0.48f,
+                        blur = 10.dp,
+                        edgeWidth = 7.dp,
+                        distort = 5.dp
+                    )
+                    .combinedClickableCompat(onClick = { onSelect(i) })
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 Text(
                     label,
                     fontSize = 13.sp,
                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (sel) MaterialTheme.colorScheme.onPrimary
+                    color = if (sel) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

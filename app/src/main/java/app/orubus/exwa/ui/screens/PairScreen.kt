@@ -218,8 +218,10 @@ fun PairScreen(prefs: ExwaPrefs) {
             error = "Session came back malformed"
             return true
         }
-        // Include the history captured by the relay in the same atomic import
-        // as the account keys; the Rust core writes it into its SQLite store.
+        // The relay now hands off credentials and one-time prekeys only.
+        // WhatsApp sends the history directly to the native core after it
+        // reconnects with these credentials; legacy relay history is still
+        // accepted by the core when an older relay supplies it.
         res.optJSONObject("history")?.let { creds.put("history", it) }
         // the engine is the only writer of the core store — hand the session over
         val imp = runCatching {
@@ -241,7 +243,8 @@ fun PairScreen(prefs: ExwaPrefs) {
         scope.launch { prefs.clearPairing() }
         RelaySync.checkpoint(ctx, "linked", jid)
         status = "Linked — opening your chats"
-        runCatching { CoreBus.request("session.reconnect") }
+        // pair.import_creds already interrupts the active core socket and
+        // reconnects it with the adopted credentials before history sync.
         return true
     }
 

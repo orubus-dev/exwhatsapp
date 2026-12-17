@@ -194,6 +194,14 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                     .padding(horizontal = 18.dp)
                     .clip(RoundedCornerShape(30.dp))
                     .background(p.pill)
+                    .glassPanel(
+                        RoundedCornerShape(30.dp),
+                        dark = p.dark,
+                        intensity = 0.62f,
+                        blur = 12.dp,
+                        edgeWidth = 8.dp,
+                        distort = 6.dp
+                    )
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -394,6 +402,14 @@ private fun RoundIcon(content: @Composable () -> Unit) {
             .size(42.dp)
             .clip(CircleShape)
             .background(p.pill)
+            .glassPanel(
+                CircleShape,
+                dark = p.dark,
+                intensity = 0.58f,
+                blur = 10.dp,
+                edgeWidth = 7.dp,
+                distort = 5.dp
+            )
             .clickable(onClick = {}),
         contentAlignment = Alignment.Center
     ) { content() }
@@ -402,10 +418,22 @@ private fun RoundIcon(content: @Composable () -> Unit) {
 @Composable
 private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     val p = LocalPal.current
+    val shape = RoundedCornerShape(20.dp)
     Box(
         Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) accent else p.pill)
+            .clip(shape)
+            .background(
+                if (selected) accent.copy(alpha = 0.15f) else p.pill,
+                shape
+            )
+            .glassPanel(
+                shape,
+                dark = p.dark,
+                intensity = if (selected) 0.78f else 0.46f,
+                blur = 9.dp,
+                edgeWidth = 7.dp,
+                distort = 5.dp
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 7.dp)
     ) {
@@ -413,7 +441,7 @@ private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () ->
             label,
             fontSize = 13.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.White else p.text
+            color = p.text
         )
     }
 }

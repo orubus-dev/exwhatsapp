@@ -44,6 +44,10 @@ jobs:
         with:
           tool: cargo-ndk
 
+      - name: Run native core tests
+        working-directory: core
+        run: cargo test --locked
+
       - name: Build Rust core for Android ABIs
         working-directory: core
         env:

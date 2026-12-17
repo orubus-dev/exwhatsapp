@@ -105,11 +105,20 @@ pub async fn run(shared: Arc<Shared>) {
         let backoff = std::time::Duration::from_secs((3 + attempt * 2).min(30));
         match connect_cycle(&shared).await {
             Ok(()) => attempt = 0,
+            // A reconnect request can arrive while the WhatsApp socket is
+            // already open (most importantly after the relay hands newly
+            // linked credentials to this process). In that case connect_cycle
+            // has already consumed the notification and must restart now,
+            // not wait for the ordinary retry backoff.
+            Err(e) if e == "reconnect requested" => {
+                info!("session reconnect requested — reloading stored credentials");
+                attempt = 0;
+                continue;
+            }
             Err(e) => warn!("session cycle failed (attempt {attempt}): {e}"),
         }
-        // network came back / app nudges us -> reconnect immediately instead
-        // of waiting out the backoff (this is what makes the session resume
-        // the moment data returns)
+        // Requests made while the connection is down are held by Notify and
+        // wake this backoff immediately.
         tokio::select! {
             _ = tokio::time::sleep(backoff) => {}
             _ = shared.reconnect.notified() => {}
@@ -314,6 +323,15 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
     let mut result: Result<(), String> = Ok(());
     loop {
         tokio::select! {
+            // A credential handoff or explicit session.reconnect must also
+            // interrupt an already-open socket. Waiting until this cycle
+            // naturally drops would leave the engine using stale credentials
+            // and prevent the linked-device history sync from ever starting.
+            _ = shared.reconnect.notified() => {
+                info!("active session reconnect requested; closing stale WhatsApp socket");
+                result = Err("reconnect requested".into());
+                break;
+            }
             cmd = cmd_rx.recv() => {
                 match cmd {
                     Some(Cmd::SendNode { node, reply }) => {
@@ -2453,7 +2471,19 @@ async fn handle_message_stanza(
                             }
                         };
                         match signal::receive_prekey_message(&mut session, &pkm, &lookup) {
-                            Ok(pt) => pt,
+                            Ok(pt) => {
+                                // The one-time key is consumed only after the
+                                // Signal session and plaintext are successfully
+                                // established. This avoids destroying a key on
+                                // a failed delivery/retry.
+                                if let Some(id) = pkm.pre_key_id.filter(|id| *id > 0) {
+                                    let db = db_of(shared);
+                                    if let Err(e) = db.delete_pref(&format!("prekey:{id}")) {
+                                        warn!("could not consume one-time prekey {id}: {e}");
+                                    }
+                                }
+                                pt
+                            }
                             Err(e) => {
                                 warn!("pkmsg x3dh failed from {}: {e}", mref.author);
                                 continue;
@@ -2529,13 +2559,14 @@ async fn handle_message_stanza(
 /// Look up the prekey pair an inbound pkmsg used; consume one-time keys.
 fn build_prekey_lookup(db: &crate::store::Store, pkm: &proto::SigPreKeyMessage) -> Option<signal::PreKeyLookup> {
     let spk_private = db.load_pref("prekey:signed").ok()?;
+    // Do not consume the one-time key until the PreKeyMessage actually
+    // decrypts. A transient/malformed delivery must remain retryable.
     let one_time = pkm
         .pre_key_id
         .filter(|id| *id > 0)
         .and_then(|id| {
             let key = format!("prekey:{id}");
             let priv_hex = db.load_pref(&key).ok()?;
-            db.delete_pref(&key).ok();
             Some(signal::PreKey { id, private: priv_hex })
         });
     Some(signal::PreKeyLookup {
@@ -2977,6 +3008,45 @@ mod relay_handoff_tests {
     use super::*;
     use crate::store::Store;
     use prost::Message as _;
+
+    /// Looking up a one-time key must not delete it before Signal has
+    /// successfully authenticated and decrypted the PreKeyMessage. Failed
+    /// attempts need the same key available for WhatsApp's retry delivery.
+    #[test]
+    fn prekey_lookup_keeps_one_time_key_until_success() {
+        let tmp = std::env::temp_dir().join(format!(
+            "exwa-prekey-lookup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let db_path = tmp.join("test.db");
+        let store = Store::open(db_path.to_str().unwrap()).expect("store");
+        let signed = hex::encode([0xA1u8; 32]);
+        let one_time = hex::encode([0xB2u8; 32]);
+        store.save_pref("prekey:signed", &signed).expect("save signed prekey");
+        store.save_pref("prekey:7", &one_time).expect("save one-time prekey");
+
+        let msg = proto::SigPreKeyMessage {
+            pre_key_id: Some(7),
+            ..Default::default()
+        };
+        let lookup = build_prekey_lookup(&store, &msg).expect("prekey lookup");
+        assert_eq!(
+            lookup.one_time.as_ref().map(|key| key.private.as_str()),
+            Some(one_time.as_str())
+        );
+        assert_eq!(
+            store.load_pref("prekey:7").expect("key must remain available"),
+            one_time
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     /// The adopted session must install the relay's one-time prekeys: without
     /// them every inbound PreKeyMessage (first contact message, retry

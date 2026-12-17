@@ -213,6 +213,14 @@ fun YouScreen(prefs: ExwaPrefs) {
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .background(p.surface)
+                    .glassPanel(
+                        RoundedCornerShape(22.dp),
+                        dark = p.dark,
+                        intensity = 0.68f,
+                        blur = 14.dp,
+                        edgeWidth = 9.dp,
+                        distort = 7.dp
+                    )
                     .padding(vertical = 6.dp)
             ) {
                 hub.forEach { (id, title, subtitle) ->
@@ -241,6 +249,14 @@ fun YouScreen(prefs: ExwaPrefs) {
                 Modifier
                     .clip(RoundedCornerShape(18.dp))
                     .background(p.pill)
+                    .glassPanel(
+                        RoundedCornerShape(18.dp),
+                        dark = p.dark,
+                        intensity = 0.62f,
+                        blur = 10.dp,
+                        edgeWidth = 7.dp,
+                        distort = 5.dp
+                    )
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text(
