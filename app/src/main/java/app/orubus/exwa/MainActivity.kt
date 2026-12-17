@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -122,6 +123,9 @@ class MainActivity : ComponentActivity() {
         // edge-to-edge plus no enforced contrast means the app draws behind
         // the gesture area and the strip takes the content's color
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            window.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+        }
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
@@ -384,7 +388,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
             if (inChat) {
                 ChatScreen(chatId = openChatId ?: "", prefs = prefs, onBack = { openChatId = null })
             } else {
-                Box(Modifier.padding(bottom = 84.dp)) { screen(current) }
+                Box(Modifier.padding(bottom = 72.dp)) { screen(current) }
             }
         }
 
@@ -398,6 +402,8 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
                 darkTheme = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme()),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth(0.72f)
+                    .widthIn(max = 360.dp)
                     .navigationBarsPadding()
                     .padding(bottom = 12.dp),
                 onSelect = { current = it }
@@ -456,7 +462,14 @@ private fun FloatingTabBar(
             // liquid material: one element, real blur + refraction from the
             // glass engine, tinted to follow the theme — never a black slab
             // on paper or a white slab on ink
-            Modifier.glassPanel(shape, dark = darkTheme, intensity = 1.15f)
+            Modifier.glassPanel(
+                shape,
+                dark = darkTheme,
+                intensity = 0.72f,
+                blur = 14.dp,
+                edgeWidth = 10.dp,
+                distort = 8.dp
+            )
         } else {
             Modifier.background(
                 if (darkTheme) MaterialTheme.colorScheme.surfaceVariant
@@ -464,42 +477,50 @@ private fun FloatingTabBar(
                 shape
             )
         }
-        BoxWithConstraints(base.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
+        BoxWithConstraints(base.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             // ---- the liquid blob — the selected tab's pill glides with
             // spring physics under the icons; one element, no static fills
             val itemW = maxWidth / tabs.size
             val blobX by animateDpAsState(
-                targetValue = itemW * selected + (itemW - 42.dp) / 2,
+                targetValue = itemW * selected + (itemW - 34.dp) / 2,
                 animationSpec = spring(dampingRatio = 0.62f, stiffness = 380f),
                 label = "tab-blob"
             )
+            val selectionShape = RoundedCornerShape(16.dp)
             Box(
                 Modifier
-                    .offset(x = blobX)
-                    .width(42.dp)
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(accent.copy(alpha = if (darkTheme) 0.20f else 0.14f))
+                    .offset(x = blobX, y = 3.dp)
+                    .size(34.dp)
+                    .clip(selectionShape)
+                    .background(accent.copy(alpha = if (darkTheme) 0.12f else 0.09f), selectionShape)
+                    .glassPanel(
+                        selectionShape,
+                        dark = darkTheme,
+                        intensity = 0.9f,
+                        blur = 10.dp,
+                        edgeWidth = 8.dp,
+                        distort = 6.dp
+                    )
             )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                Modifier.fillMaxWidth().height(40.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { i, tab ->
                     val isSel = selected == i
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable { onSelect(i) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onSelect(i) },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             if (isSel) tab.filled else tab.outlined,
                             contentDescription = tab.label,
                             tint = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(23.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         // badges — only when there is something real to show
                         when (tab.label) {

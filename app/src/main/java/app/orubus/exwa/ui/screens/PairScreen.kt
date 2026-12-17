@@ -188,15 +188,20 @@ fun PairScreen(prefs: ExwaPrefs) {
      * and hand it to the engine. The engine adopts the keys, reconnects, and
      * the user lands in their chats.
      */
-    suspend fun claimAndImport(sid: String, pin: String, full: String?) {
-        status = "WhatsApp accepted the link — receiving the session…"
+    suspend fun claimAndImport(sid: String, pin: String, full: String?): Boolean {
+        busy = true
+        status = "WhatsApp accepted the link — importing chat history…"
         val res = runCatching { PairRelay.claim(sid, pin) }.getOrElse { e ->
             busy = false
             error = "Claim failed — ${e.message ?: "offline"}"
-            return
+            status = "Connection interrupted — retrying session claim…"
+            return false
         }
         val http = res.optInt("httpCode", 0)
-        if (http == 409) return // link verdict not settled yet — keep polling
+        if (http == 409) {
+            status = "WhatsApp is still preparing the session…"
+            return false
+        }
         if (!res.optBoolean("ok")) {
             busy = false
             error = when (http) {
@@ -205,14 +210,18 @@ fun PairScreen(prefs: ExwaPrefs) {
                 else -> shortError(res.optString("error", "claim failed"))
             }
             status = "Session not claimed"
-            return
+            return true
         }
         val creds = res.optJSONObject("creds")
         if (creds == null) {
             busy = false
             error = "Session came back malformed"
-            return
+            return true
         }
+        // The relay hands off credentials AND the message history it captured
+        // while the channel was open. The core imports the batches straight
+        // into its SQLite store, so the app opens already fully synced.
+        res.optJSONObject("history")?.let { creds.put("history", it) }
         // the engine is the only writer of the core store — hand the session over
         val imp = runCatching {
             CoreBus.request("pair.import_creds", JSONObject().put("creds", creds))
@@ -222,7 +231,7 @@ fun PairScreen(prefs: ExwaPrefs) {
             error = "The engine could not adopt the session" +
                 (imp?.optString("error")?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
             status = "Import failed"
-            return
+            return true
         }
         busy = false
         code = null
@@ -232,8 +241,11 @@ fun PairScreen(prefs: ExwaPrefs) {
         prefs.setLinked(true, jid)
         scope.launch { prefs.clearPairing() }
         RelaySync.checkpoint(ctx, "linked", jid)
-        status = "Linked — opening your chats"
-        runCatching { CoreBus.request("session.reconnect") }
+        val hc = imp.optInt("historyChats", 0)
+        val hm = imp.optInt("historyMessages", 0)
+        status = if (hm > 0) "Linked — $hc chats / $hm messages imported"
+                 else "Linked — opening your chats"
+        return true
     }
 
     /** Watch the server-held channel until WhatsApp accepts the link. */
@@ -243,20 +255,29 @@ fun PairScreen(prefs: ExwaPrefs) {
             val st = runCatching { PairRelay.state(sid) }.getOrNull() ?: continue
             if (!st.optBoolean("ok")) continue
             when (st.optString("phase")) {
-                "issuing", "waiting" -> {
+                "issuing", "waiting", "syncing" -> {
                     busy = false
                     val c = st.optString("code")
                     if (c.isNotBlank() && c != code) showCode(c)
-                    status = if (c.isNotBlank())
-                        "Channel alive on the server — enter the code in WhatsApp (safe to leave the app)"
-                    else "Opening the channel…"
-                    st.optLong("expiresAt", 0L).takeIf { it > 0L }?.let {
-                        secondsLeft = ((it - System.currentTimeMillis()) / 1000L).toInt().coerceIn(0, 600)
+                    val prog = st.optInt("historyProgress", 0).coerceIn(0, 100)
+                    status = when (st.optString("phase")) {
+                        "syncing" -> if (prog in 1..99)
+                            "WhatsApp linked — syncing your messages… $prog%"
+                        else "WhatsApp linked — receiving your message history…"
+                        else -> if (c.isNotBlank())
+                            "Channel alive on the server — enter the code in WhatsApp (safe to leave the app)"
+                        else "Opening the channel…"
+                    }
+                    // the sync window is not a countdown — keep the TTL ring
+                    // for the pairing code itself
+                    if (st.optString("phase") != "syncing") {
+                        st.optLong("expiresAt", 0L).takeIf { it > 0L }?.let {
+                            secondsLeft = ((it - System.currentTimeMillis()) / 1000L).toInt().coerceIn(0, 600)
+                        }
                     }
                 }
                 "linked" -> {
-                    claimAndImport(sid, pin, full)
-                    return
+                    if (claimAndImport(sid, pin, full)) return
                 }
                 "failed", "expired", "canceled" -> {
                     busy = false
@@ -334,7 +355,7 @@ fun PairScreen(prefs: ExwaPrefs) {
             while (!engineAlive() && waited < 20_000) {
                 delay(300); waited += 300
             }
-            claimAndImport(sid, pin, null)
+            if (!claimAndImport(sid, pin, null)) relayPoll(sid, pin, "")
         }
     }
 

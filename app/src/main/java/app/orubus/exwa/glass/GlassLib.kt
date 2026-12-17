@@ -84,16 +84,19 @@ object ExwaGlass {
 fun Modifier.glassPanel(
     shape: Shape,
     dark: Boolean = true,
-    intensity: Float = 1.0f
+    intensity: Float = 1.0f,
+    blur: Dp = 18.dp,
+    edgeWidth: Dp = 26.dp,
+    distort: Dp = 26.dp
 ): Modifier {
     val style = GlassStyle(
-        blur = 18.dp,
+        blur = blur,
         // the v0.2.3 lens: a 26dp band at the rim where the backdrop is
         // bent by the circle-map refraction curve, channels split by
         // dispersion, specular rim wrapped on the true SDF — this is the
         // "liquid" in liquid glass
-        edgeWidth = 26.dp,
-        distort = 26.dp,
+        edgeWidth = edgeWidth,
+        distort = distort,
         flow = 1.2.dp,
         dispersion = 0.45f,
         depth = 0.20f,

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - fix/history-sync-liquid-dock
     tags: ["v*"]
     paths-ignore:
       - "site/**"
@@ -42,6 +43,10 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk
+
+      - name: Run native core tests
+        working-directory: core
+        run: cargo test --locked
 
       - name: Build Rust core for Android ABIs
         working-directory: core

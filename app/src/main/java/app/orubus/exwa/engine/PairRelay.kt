@@ -30,7 +30,13 @@ object PairRelay {
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS) // /start blocks briefly while the code is issued
+        .readTimeout(40, TimeUnit.SECONDS) // start waits briefly for the pairing code
+        .build()
+
+    // Keep ordinary state polling responsive; only the one-time response that
+    // contains the captured message history gets the longer read window.
+    private val claimClient: OkHttpClient = client.newBuilder()
+        .readTimeout(360, TimeUnit.SECONDS)
         .build()
 
     private val jsonType = "application/json".toMediaType()
@@ -82,7 +88,7 @@ object PairRelay {
             .url("$BASE/claim")
             .post(body)
             .build()
-        client.newCall(req).execute().use { resp ->
+        claimClient.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             val obj = runCatching { JSONObject(text) }.getOrElse {
                 JSONObject().put("ok", false).put("error", "claim failed (HTTP ${resp.code})")

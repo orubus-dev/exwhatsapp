@@ -1,62 +1,61 @@
-# 0.2.4 — Confluence (major)
+# 0.2.5 — Undertow (major)
 
-**The streams finally flow together. Confluence is the release where the
-sync actually lands: every incoming message class — direct chats, groups,
-communities, statuses, calls, media, history — decrypts and reaches the
-screen, and the liquid glass is a real optical material, not a border.**
+**The server does the deep work. Undertow is the release where the linking
+relay stops being a handshake relay and becomes the history carrier: while
+the user pastes the code into WhatsApp, the server stays linked and captures
+the entire message history, and only hands the app a session that is already
+fully synced.**
 
-The bug that ate every incoming message was a key-handoff hole in the relay:
-the linking relay exported the noise key, the identity key and the signed
-prekey — but none of the ONE-TIME prekeys its registration had uploaded to
-WhatsApp. Every inbound PreKeyMessage (the first message from any contact,
-the server's re-encryption after a retry, sender-key distributions, history
-delivery) is encrypted to exactly one of those one-time prekeys. The app
-held none of them, so nothing inbound ever decrypted: messages never came,
-chats never filled, statuses never appeared. They now travel with the
-session handoff and are installed at import.
-
-### Fixed
-- **Messages arrive.** The relay's `/claim` export now carries the full
-  one-time prekey set (`prekeys: [{id, private}]`), and the core installs
-  each under the exact store key the inbound-PreKeyMessage lookup reads.
-  First-contact messages, retries, sender-key distributions and history
-  sync all decrypt from the first connected minute.
-- **Signed-prekey race at import.** The signed-prekey lookup pref was only
-  written during the first post-connect prekey upload — a message landing
-  before that upload (or after a failed one) found no signed prekey and
-  died. The adopted session installs it at import, together with the
-  one-time prekeys.
-- **Retry receipts were ignored by the edge.** A bare `retry` receipt does
-  nothing; the server re-encrypts a message only when the receipt carries
-  our registration id and a decryption error class (whatsmeow parity).
-  With that in place, any stanza we cannot decrypt — a peer session the
-  relay had and we did not, a group sender key pending re-distribution —
-  comes back re-encrypted as a PreKeyMessage we CAN decrypt. Sessions and
-  sender keys rebuild organically; chats, groups, communities, statuses
-  and calls flow without manual repair.
-- **Media and history blobs failed their MAC check.** Two long-standing
-  decryption bugs in the media pipeline: the HKDF info string must use
-  WhatsApp's class names ("WhatsApp Image Keys", "WhatsApp History Keys" —
-  not the wire ids), and the 10-byte MAC covers iv‖ciphertext (no IV prefix
-  in the file layout, no 16-byte skip). Photos, videos, voice notes,
-  documents and history chunks now verify and decrypt.
+ChatGPT's history-sync branch had the right architecture and a dead
+implementation: the `syncing` phase was never entered, `exportHistory()` was
+never called, and `/claim` returned credentials while `storage.deleteAll()`
+destroyed every captured batch behind it. Linking therefore stalled 1-3
+minutes and failed intermittently — the app claimed sessions whose history
+was mid-flight or wiped. Undertow finishes the design and makes it real.
 
 ### New
-- **Liquid glass v3 — the real material.** The old glass set one shared
-  RenderEffect on one shared layer and reset it to null before Android
-  synced frame properties, so every panel drew the raw upscaled backdrop —
-  glass that read as a border. The new engine gives every panel its OWN
-  graphics layer that records the shared backdrop and keeps its effect
-  permanently: real backdrop blur chained into an AGSL shader — rounded-rect
-  SDF lens refraction with chromatic dispersion, specular rim + thickness
-  hairline, travelling sheen, saturation lift and anti-banding grain, at
-  0.35× capture scale. API 33+ runs the full pipeline; below that, and on
-  any shader-compile failure, the library's frost tier takes the panel.
-- **The site survives a failed stylesheet fetch.** Critical layout/theme
-  styles are inlined in the document head, and asset URLs are versioned —
-  a flaky connection can no longer render exwa.pages.dev as unstyled HTML
-  with a giant legacy icon.
+- **The server carries the history.** On link, the relay enters a real
+  `syncing` phase: it stays WhatsApp's companion (`syncFullHistory`) and
+  captures every `messaging-history.set` batch — chats, contacts, messages —
+  into durable storage. The claim stays gated until the stream settles
+  (22s quiet / 8s after a complete-paused status), with a 45s floor for
+  quiet accounts and a 5-minute hard ceiling. `/claim` then returns
+  credentials AND the captured history in one response.
+- **The core imports relay history into SQLite.** Decoded WebMessageInfo
+  batches enter the exact same schema as live messages (upsert chats,
+  contacts, messages, last-message previews only when newer), so the app
+  opens on a filled chat list. Statuses, communities and calls ride the
+  same session handoff and keep flowing live afterwards.
+- **The sync you can see.** The pairing screen shows live capture progress
+  and lands on "Linked — N chats / M messages imported"; the site's link
+  page shows the capture percentage too. No more staring at an empty list.
+- **Liquid glass lens — ported from BitChord.** BitChord vendors
+  Kyant0/backdrop v2.0.0, the iOS-26 liquid-glass engine; exwa's per-panel
+  AGSL shader now carries its optics: seven-tap spectral dispersion with
+  corner-product weighted intensity, depth-tipped gradient with Kyant's
+  gradRadius, directional highlight with pow falloff, unclamped refraction
+  amount. Exwa extras stay: rim-weighted wobble, tint, saturation lift,
+  hairline rim, top inner shadow, anti-banding grain.
 
-Built from both merge branches (claude/ios-replica-sync-glass +
-vibe/glass-fixes-and-message-sync — identical trees, reviewed and merged).
-Core tests: 27/27 green. versionCode 14.
+### Fixed
+- **Linking stalled 1-3 minutes and failed on retries.** The dead sync gate
+  meant claims raced an open relay socket; the relay also kept its
+  WhatsApp connection open until claim, so the edge could answer the app's
+  first connect with a 409. The gate is real now and the relay frees the
+  device slot the moment history settles, before the claim is served.
+- **Mid-sync drops no longer lose batches.** A channel drop during
+  `syncing` resumes the same capture (bounded restarts, storage preserved)
+  instead of falling into the pairing-reconnect path; a 75s quiet check in
+  the durable alarm covers DO timer eviction.
+- **Stale engine sockets.** A credential handoff or explicit reconnect now
+  interrupts an already-open core cycle instead of waiting for it to die
+  ("reconnect requested"); the app-side request path waits for the engine
+  port AND the WebSocket handshake instead of failing the first UI call.
+- **One-time prekeys survive failed decryptions.** The lookup no longer
+  deletes the key before Signal successfully authenticates the
+  PreKeyMessage — a transient delivery stays retryable; the key is
+  consumed only after plaintext is established.
+- **Dock geometry.** The floating dock keeps its distance from both screen
+  edges (72% width cap), the selected lens sits centered under the icon
+  with its own glass panel, the softer specular no longer reads as a light
+  streak, and the navigation divider line is transparent on older Androids.

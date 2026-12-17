@@ -49,7 +49,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * ExwaGlass engine (v2) - the per-panel backdrop pipeline.
+ * ExwaGlass engine (v3.1) - the per-panel backdrop pipeline.
  *
  * WHY THIS EXISTS: orubus-ui v0.3.0 sets a different RenderEffect on ONE
  * shared GraphicsLayer for every panel and resets it to null in `finally`.
@@ -58,6 +58,13 @@ import kotlin.math.roundToInt
  * upscaled backdrop - glass that "does nothing". Here every panel owns its
  * OWN layer: it records a slice of the shared backdrop and keeps its own
  * RenderEffect permanently, so each panel really gets blur + AGSL refraction.
+ *
+ * v3.1 OPTICS: the lens core is ported from Kyant0/backdrop v2.0.0 (the
+ * engine BitChord vendors) — rounded-rect SDF refraction, depth-tipped
+ * gradient, and the seven-tap spectral dispersion with corner-weighted
+ * intensity that gives the iOS-26 prism edge, plus their directional
+ * highlight. Exwa extras stay: rim-weighted wobble, tint, saturation,
+ * hairline rim, top inner shadow, grain.
  *
  * Tiers: API 33+ full AGSL; below that (or if AGSL fails) the library's
  * drawn-frost modifier takes over.
@@ -207,7 +214,9 @@ fun Modifier.exwaLiquidGlass(
                 if (!drawn) {
                     drawPath(path, Color.White.copy(alpha = style.fallbackAlpha.coerceIn(0.08f, 0.45f)))
                 }
-                drawPath(path, Color.White.copy(alpha = 0.30f), style = Stroke(width = 1.1.dp.toPx()))
+                // Keep a restrained glass rim; a bright full-strength
+                // outline reads as a horizontal light streak on the dock.
+                drawPath(path, Color.White.copy(alpha = 0.14f), style = Stroke(width = 0.9.dp.toPx()))
                 drawContent()
             }
         }
@@ -274,12 +283,13 @@ uniform float  uTime;
 layout(color) uniform float4 uTint;
 
 // Signed distance to a rounded rectangle centered at origin, half extents h.
+// (Same SDF family as Kyant0/backdrop's sdRoundedRect.)
 float sdRRect(float2 p, float2 h, float r) {
     float2 q = abs(p) - (h - r);
     return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// Outward normal of the rounded-rect SDF at p (unit length).
+// Outward gradient of the rounded-rect SDF at p (unit length).
 float2 gradSdRRect(float2 p, float2 h, float r) {
     float2 q = abs(p) - (h - r);
     float2 oq = max(q, float2(0.0));
@@ -292,31 +302,29 @@ float2 gradSdRRect(float2 p, float2 h, float r) {
 
 // The circle map: 1 - sqrt(1 - x^2). Edge-band displacement curve —
 // maximum at the rim, easing to zero at the band's inner boundary.
-// This curve is what makes the bend read as thick glass instead of a smear.
 float circleMap(float x) { return 1.0 - sqrt(1.0 - x * x); }
 
 float4 main(float2 fragCoord) {
     // ---- geometry -------------------------------------------------------
     float2 layerPos = fragCoord + uFragOffset;   // position in backdrop space
-    float2 p     = layerPos - uPanelPos;         // panel-local position
-    float2 h     = uPanelSize * 0.5;
-    float2 c     = p - h;                        // centered position
+    float2 p = layerPos - uPanelPos;             // panel-local position
+    float2 h = uPanelSize * 0.5;
+    float2 c = p - h;                            // centered position
 
-    float r   = min(uCornerRadius, min(h.x, h.y));
+    float r = min(uCornerRadius, min(h.x, h.y));
+    float gradRadius = min(r * 1.5, min(h.x, h.y));
     float sdf = sdRRect(c, h, r);
     float n_in = -sdf;                           // px inside the silhouette
-    float2 n  = gradSdRRect(c, h, r);            // outward normal
 
     // refraction band height: never wider than the smallest half-extent
     float rh = min(uEdgeWidth, min(h.x, h.y));
-    // band position: 1.0 at the rim, 0.0 at the band's inner boundary
     float band = clamp(n_in / max(rh, 0.001), 0.0, 1.0);
 
     // ---- living wobble — subtle, rim-weighted so the interior stays stable
     float w1 = sin(p.y * 0.016 + uTime * 0.9) * cos(p.x * 0.012 - uTime * 0.7);
     float2 wob = float2(w1, -w1) * uFlow * (0.30 + 0.70 * band);
 
-    // ---- sampling (refraction) ------------------------------------------
+    // ---- sampling (refraction, Kyant0 lens core) -------------------------
     float2 safeMax = max(uLayerSize - float2(1.0), float2(1.0));
     float2 sPos = layerPos - wob;
     float4 col;
@@ -325,16 +333,27 @@ float4 main(float2 fragCoord) {
         col = uBackdrop.eval(clamp(sPos, float2(0.0), safeMax));
     } else {
         // the lens: displacement follows the circle map, deepest at the rim
-        float d = circleMap(1.0 - band) * min(uDistort, rh);
+        float d = circleMap(1.0 - band) * uDistort;
         // depth effect tips the gradient toward the panel center — a bulge
-        float2 dir = normalize(n + uDepth * normalize(c + float2(0.0001)) + float2(0.0001));
+        float2 dir = normalize(gradSdRRect(c, h, gradRadius)
+                               + uDepth * normalize(c + float2(0.0001)) + float2(0.0001));
         float2 base = clamp(sPos - dir * d, float2(0.0), safeMax);
-        // chromatic dispersion — channels split along the bend direction,
-        // strongest where the bend is deepest (the rim), gone at the boundary
-        float2 off = dir * (d * uDispersion * 0.55);
-        col.r = uBackdrop.eval(clamp(base - off, float2(0.0), safeMax)).r;
-        col.g = uBackdrop.eval(clamp(base, float2(0.0), safeMax)).g;
-        col.b = uBackdrop.eval(clamp(base + off, float2(0.0), safeMax)).b;
+        // seven-tap spectral dispersion (Kyant0): the sample offset is
+        // weighted by the corner product so the prism fades in and out
+        // across quadrants exactly like the iOS material
+        float dispI = uDispersion * ((c.x * c.y) / max(h.x * h.y, 1.0));
+        float2 disp = dir * d * dispI;
+        col = float4(0.0);
+        col.r += uBackdrop.eval(clamp(base + disp, float2(0.0), safeMax)).r / 3.5;
+        col.r += uBackdrop.eval(clamp(base + disp * (2.0 / 3.0), float2(0.0), safeMax)).r / 3.5;
+        col.g += uBackdrop.eval(clamp(base + disp * (2.0 / 3.0), float2(0.0), safeMax)).g / 7.0;
+        col.r += uBackdrop.eval(clamp(base + disp * (1.0 / 3.0), float2(0.0), safeMax)).r / 3.5;
+        col.g += uBackdrop.eval(clamp(base + disp * (1.0 / 3.0), float2(0.0), safeMax)).g / 3.5;
+        col.g += uBackdrop.eval(clamp(base, float2(0.0), safeMax)).g / 3.5;
+        col.g += uBackdrop.eval(clamp(base - disp * (1.0 / 3.0), float2(0.0), safeMax)).g / 3.5;
+        col.b += uBackdrop.eval(clamp(base - disp * (1.0 / 3.0), float2(0.0), safeMax)).b / 3.0;
+        col.b += uBackdrop.eval(clamp(base - disp * (2.0 / 3.0), float2(0.0), safeMax)).b / 3.0;
+        col.b += uBackdrop.eval(clamp(base - disp, float2(0.0), safeMax)).b / 3.0;
         col.a = 1.0;
     }
 
@@ -345,10 +364,11 @@ float4 main(float2 fragCoord) {
     // ---- material tint -----------------------------------------------------
     col.rgb = mix(col.rgb, uTint.rgb, clamp(uTint.a, 0.0, 1.0));
 
-    // ---- specular rim: light from the top-left, wrapped on the true SDF ----
-    float facing = 0.5 + 0.5 * dot(n, normalize(float2(-0.7, -0.7)));
-    float spec = pow(band, 2.0) * (0.30 + 0.70 * facing) * uSpec;
-    col.rgb += float3(spec * 0.42);
+    // ---- directional highlight (Kyant0) — light from the top-left, Plus ----
+    float2 n = gradSdRRect(c, h, gradRadius);
+    float dh = dot(n, normalize(float2(-0.60, -0.80)));
+    float hl = pow(abs(dh), 2.0) * band * uSpec;
+    col.rgb += float3(hl * 0.45);
 
     // bright hairline just inside the rim — the glass thickness cue
     float hair = exp(-pow((n_in - 1.6) * 1.1, 2.0)) * 0.16 * uSpec;
@@ -357,12 +377,6 @@ float4 main(float2 fragCoord) {
     // ---- inner shadow along the top seam (light enters from the top) ------
     float top = clamp((c.y + h.y) / max(rh, 0.001), 0.0, 1.0);
     col.rgb -= float3(pow(1.0 - top, 2.0) * 0.07 * uSpec);
-
-    // ---- travelling sheen ---------------------------------------------------
-    float diag = (p.x + p.y) / max(uPanelSize.x + uPanelSize.y, 1.0);
-    float sheenPos = fract(uTime * 0.05);
-    float sheen = exp(-pow((diag - sheenPos) * 12.0, 2.0)) * 0.045 * uSpec;
-    col.rgb += float3(sheen);
 
     // ---- fine grain against banding ------------------------------------------
     float grain = fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453);
