@@ -184,7 +184,7 @@ h3 { font-size: 1.02rem; font-weight: 650; letter-spacing: -0.01em; }
   border-bottom: 1px solid var(--line);
 }
 
-.navrow { display: flex; align-items: center; gap: 28px; height: 62px; }
+.navrow { display: flex; align-items: center; gap: 28px; height: 66px; }
 
 .brand {
   display: inline-flex;
@@ -713,7 +713,7 @@ button.hash[disabled] { cursor: default; }
 }
 
 @media (max-width: 420px) {
-  .navrow { height: 58px; gap: 14px; }
+  .navrow { height: 60px; gap: 14px; }
   .navcta .gh-link { display: none; }
   .brand { font-size: 16px; }
   .chips li { font-size: 11px; padding: 5px 10px; }

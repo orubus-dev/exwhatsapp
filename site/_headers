@@ -1,0 +1,24 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/link
+  Cache-Control: public, max-age=0, must-revalidate
+
+/link.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/ota/*
+  Cache-Control: no-store
+
+/styles.css
+  Cache-Control: public, max-age=14400
+
+/app.js
+  Cache-Control: public, max-age=14400
