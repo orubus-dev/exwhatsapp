@@ -201,7 +201,7 @@ export class PairDO {
         id: String(chat.id || ''),
         name: String(chat.name || chat.subject || chat.notify || ''),
         ts: this.timestampMillis(chat.conversationTimestamp || chat.lastMessageRecvTimestamp),
-        unread: Math.max(0, Number(chat.unreadCount || 0)),
+        unread: Math.max(0, this.numberValue(chat.unreadCount)),
         muted: this.numberValue(chat.muteEndTime) > Date.now(),
         pinned: typeof chat.pinned === 'boolean'
           ? chat.pinned
