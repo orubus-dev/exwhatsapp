@@ -1,60 +1,62 @@
-# 0.2.3 — Tideglass (major)
+# 0.2.4 — Confluence (major)
 
-**The session behaves like the tide — it goes out, it always comes back.
-Tideglass is the release where nothing can silently log you out, the sync
-runs the moment login is confirmed, and the glass is finally visible.**
+**The streams finally flow together. Confluence is the release where the
+sync actually lands: every incoming message class — direct chats, groups,
+communities, statuses, calls, media, history — decrypts and reaches the
+screen, and the liquid glass is a real optical material, not a border.**
 
-Three separate failure paths were all converging on one symptom — "the app
-logged me out and my chats are gone": a startup reconciliation that flipped
-`linked` off after one cold engine read, a 409/440 conflict handler that
-destroyed credentials WhatsApp still considered valid, and a session-store
-recovery that moved the whole SQLite store aside on a transient lock. All
-three are gone. Offline is now the easy case: with zero network the app is
-exactly as you left it — linked, chats loaded, fully usable.
+The bug that ate every incoming message was a key-handoff hole in the relay:
+the linking relay exported the noise key, the identity key and the signed
+prekey — but none of the ONE-TIME prekeys its registration had uploaded to
+WhatsApp. Every inbound PreKeyMessage (the first message from any contact,
+the server's re-encryption after a retry, sender-key distributions, history
+delivery) is encrypted to exactly one of those one-time prekeys. The app
+held none of them, so nothing inbound ever decrypted: messages never came,
+chats never filled, statuses never appeared. They now travel with the
+session handoff and are installed at import.
 
 ### Fixed
-- **Going offline no longer logs you out.** The engine's startup
-  reconciliation compared prefs against `pair.status` seconds after boot and
-  one failed read wiped the session flag. That auto-unlink path is deleted;
-  the ONLY event that can return the app to the login screen is the edge's
-  own verdict (`pair.failed` / reason=unlinked) — WhatsApp actually
-  rejecting the device. A lost connection is a lost connection, not a
-  logout.
-- **The conflict race that ate sessions.** A `stream failure` with 409/440
-  (device slot taken over — a stale relay socket signing off late, or two
-  engine instances racing) used to reset `registered=false` and destroy the
-  credentials while WhatsApp still had the device registered. Conflicts now
-  reconnect like Baileys and whatsmeow do; only a real unregistration
-  (401/403 with an explicit logged-out verdict) resets. The relay's pairing
-  socket also signs off within 400ms of the link landing, so the app's
-  first connect never collides with it.
-- **The session store survives a process kill.** `Store::open` moved the
-  whole store aside on the FIRST open failure — a transient WAL lock right
-  after a kill erased the credentials. Three spaced retries now run before
-  any recovery.
-- **Real profile, no placeholders.** The You page shows the account's
-  actual WhatsApp display name and avatar — fetched from the live session
-  (`w:profile:0`), cached in the store, shown offline too. The
-  "++234…" double-plus number bug is fixed for good.
-- **Liquid glass you can see.** The drawn-frost tier was a near-invisible
-  0.05 wash — panels read as "just a border". Every tier now renders a real
-  translucent slab: depth shadow, strong frost, bright bevel, specular wash
-  (orubus-graphics-ui v0.3.0). A GPU hiccup degrades ONE panel to frost
-  instead of silently flattening everything; the blur radius has a floor.
-- **Light mode is global.** Screens hardcoded the dark replica ink no matter
-  the theme — light mode only ever reached the system bars. Every surface
-  (chats, chat, you, bubbles, chips, menus, composer) now resolves through
-  one theme palette with proper text contrast in both inks.
-- **The send button follows your accent.** The chat composer carried a
-  hard-coded WhatsApp green; your accent is the accent.
+- **Messages arrive.** The relay's `/claim` export now carries the full
+  one-time prekey set (`prekeys: [{id, private}]`), and the core installs
+  each under the exact store key the inbound-PreKeyMessage lookup reads.
+  First-contact messages, retries, sender-key distributions and history
+  sync all decrypt from the first connected minute.
+- **Signed-prekey race at import.** The signed-prekey lookup pref was only
+  written during the first post-connect prekey upload — a message landing
+  before that upload (or after a failed one) found no signed prekey and
+  died. The adopted session installs it at import, together with the
+  one-time prekeys.
+- **Retry receipts were ignored by the edge.** A bare `retry` receipt does
+  nothing; the server re-encrypts a message only when the receipt carries
+  our registration id and a decryption error class (whatsmeow parity).
+  With that in place, any stanza we cannot decrypt — a peer session the
+  relay had and we did not, a group sender key pending re-distribution —
+  comes back re-encrypted as a PreKeyMessage we CAN decrypt. Sessions and
+  sender keys rebuild organically; chats, groups, communities, statuses
+  and calls flow without manual repair.
+- **Media and history blobs failed their MAC check.** Two long-standing
+  decryption bugs in the media pipeline: the HKDF info string must use
+  WhatsApp's class names ("WhatsApp Image Keys", "WhatsApp History Keys" —
+  not the wire ids), and the 10-byte MAC covers iv‖ciphertext (no IV prefix
+  in the file layout, no 16-byte skip). Photos, videos, voice notes,
+  documents and history chunks now verify and decrypt.
 
 ### New
-- **Log out, properly.** A real Log out row in Settings with a confirmation:
-  wipes the local session, generates a fresh identity for the next link,
-  returns you to the login screen. `session.logout` in the core.
-- **Icon-only tabs.** The labels under the bottom tabs are gone; the pill
-  shrinks and breathes, the liquid blob still glides on spring physics.
-- **The black bottom bar is gone.** Edge-to-edge with no enforced navigation
-  contrast — the app draws behind the gesture strip in both themes.
-- **This site wears the real mark.** The monochrome shark-bubble icon on
-  every favicon, touch icon and header — same as the repo.
+- **Liquid glass v3 — the real material.** The old glass set one shared
+  RenderEffect on one shared layer and reset it to null before Android
+  synced frame properties, so every panel drew the raw upscaled backdrop —
+  glass that read as a border. The new engine gives every panel its OWN
+  graphics layer that records the shared backdrop and keeps its effect
+  permanently: real backdrop blur chained into an AGSL shader — rounded-rect
+  SDF lens refraction with chromatic dispersion, specular rim + thickness
+  hairline, travelling sheen, saturation lift and anti-banding grain, at
+  0.35× capture scale. API 33+ runs the full pipeline; below that, and on
+  any shader-compile failure, the library's frost tier takes the panel.
+- **The site survives a failed stylesheet fetch.** Critical layout/theme
+  styles are inlined in the document head, and asset URLs are versioned —
+  a flaky connection can no longer render exwa.pages.dev as unstyled HTML
+  with a giant legacy icon.
+
+Built from both merge branches (claude/ios-replica-sync-glass +
+vibe/glass-fixes-and-message-sync — identical trees, reviewed and merged).
+Core tests: 27/27 green. versionCode 14.

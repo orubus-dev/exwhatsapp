@@ -290,6 +290,39 @@ export class PairDO {
     return max + 1
   }
 
+  /**
+   * One-time prekeys the relay generated at registration.
+   *
+   * SYNC-CRITICAL: WhatsApp encrypts every inbound PreKeyMessage (first
+   * message from a contact, server re-encrypts on retry, sender-key
+   * distributions, history sync delivery) to ONE of the device's registered
+   * one-time prekeys. Those private keys live in this DO's signal store —
+   * if they are not handed to the app, every such message is undecryptable
+   * there ("messages don't come"). The signed prekey rides the normal
+   * export; these must be listed under `prekeys: [{id, private-hex}]`.
+   * Values arrive from libsignal as {publicKey, privateKey} byte arrays
+   * (older builds: base64 strings) — hexOf normalizes all shapes.
+   */
+  async exportPreKeys() {
+    const out = []
+    try {
+      const list = await this.storage.list({ prefix: 'key:pre-key:' })
+      for (const name of list.keys) {
+        const id = parseInt(name.slice('key:pre-key:'.length), 10)
+        if (!Number.isFinite(id) || id <= 0) continue
+        const v = await this.storage.get(name)
+        if (v == null) continue
+        const raw = (v && typeof v === 'object' && !Array.isArray(v)) ? (v.privateKey ?? v.private ?? null) : v
+        const priv = this.hexOf(raw)
+        if (priv && priv.length === 64) out.push({ id, private: priv })
+      }
+    } catch (e) {
+      this.log('prekey_export_error', e && e.message)
+    }
+    out.sort((a, b) => a.id - b.id)
+    return out
+  }
+
   async exportCreds() {
     const c = this.creds
     if (!c) return { error: 'no creds' }
@@ -320,6 +353,7 @@ export class PairDO {
       registration_id: Number(c.registrationId) || 0,
       adv_secret_key: adv,
       next_prekey_id: await this.nextPreKeyId(),
+      prekeys: await this.exportPreKeys(),
       registered: true,
       pairing_code: null,
       me,

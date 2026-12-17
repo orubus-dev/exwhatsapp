@@ -16,12 +16,53 @@
 <meta name="twitter:image" content="https://exwa.pages.dev/icon-512.png">
 <meta property="og:image" content="https://exwa.pages.dev/icon-512.png">
 <link rel="canonical" href="https://exwa.pages.dev/">
-<link rel="icon" type="image/svg+xml" href="/icon.svg">
-<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="/icon.svg?v=024">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=024">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=024">
 <link rel="manifest" href="site.webmanifest">
-<link rel="stylesheet" href="styles.css">
-<script src="app.js" defer></script>
+<style>
+/* critical — inlined so a failed stylesheet fetch can never render the page unstyled */
+:root{--ink:#0A0B0D;--blurple:#5865F2;--txt:rgba(247,248,250,.92);--txt-2:rgba(247,248,250,.64);--txt-3:rgba(247,248,250,.42);--line:rgba(247,248,250,.09);--maxw:1140px;--pad:clamp(20px,4vw,32px);--sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace}
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{font-family:var(--sans);background:var(--ink);color:var(--txt);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:inherit;text-decoration:none}img{max-width:100%}
+.wrap{max-width:var(--maxw);margin:0 auto;padding-inline:var(--pad)}
+.mono{font-family:var(--mono)}.dim{color:var(--txt-3)}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.mark{width:26px;height:26px;border-radius:7px;display:block}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700}
+.nav{position:sticky;top:0;z-index:50;background:rgba(10,11,13,.84);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+.navrow{display:flex;align-items:center;justify-content:space-between;gap:16px;height:64px}
+.navlinks{display:none;gap:26px;font-size:14.5px;color:var(--txt-2)}
+.navcta{display:flex;align-items:center;gap:14px}
+.kicker{font-size:12.5px;letter-spacing:.22em;text-transform:uppercase;color:var(--blurple);margin-bottom:14px}
+h1{font-size:clamp(38px,6vw,64px);line-height:1.04;letter-spacing:-.02em;font-weight:800}
+h2{font-size:clamp(28px,4vw,42px);line-height:1.12;letter-spacing:-.015em;font-weight:800;margin-bottom:14px}
+h3{font-weight:700}
+.lede{color:var(--txt-2);font-size:clamp(16px,2vw,19px);max-width:62ch}
+.sec{padding:88px 0}
+.accent{color:var(--blurple)}
+.btn{display:inline-flex;align-items:center;gap:9px;border-radius:12px;padding:13px 22px;font-weight:600;font-size:15px;border:1px solid var(--line)}
+.btn-primary{background:var(--blurple);color:#fff;border-color:transparent}
+.btn-sm{padding:9px 16px;font-size:13.5px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin-top:26px}
+.chips li{border:1px solid var(--line);border-radius:999px;padding:7px 14px;font-size:13px;color:var(--txt-2)}
+.hero{padding:84px 0 40px}.hero-grid{display:grid;gap:44px}
+.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:26px}
+.ota-note{color:var(--txt-3);font-size:13.5px;margin-top:18px}
+@media(min-width:960px){.hero-grid{grid-template-columns:1.05fr .95fr;align-items:center}.navlinks{display:flex}}
+.hero-visual{display:none}
+.phone img{width:100%;height:auto;display:block;border-radius:18px}
+.footer{border-top:1px solid var(--line);padding:44px 0 30px;background:#08090B}
+.foot-grid{display:grid;gap:28px}.foot-tag{color:var(--txt-3);font-size:14px;margin-top:10px}
+.foot-col h3{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--txt-3);margin-bottom:10px}
+.foot-col a{display:block;color:var(--txt-2);font-size:14.5px;padding:3px 0}
+.foot-bottom{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;color:var(--txt-3);font-size:13px;margin-top:26px}
+.skip{position:absolute;left:-9999px}
+</style>
+<link rel="stylesheet" href="styles.css?v=024">
+<script src="app.js?v=024" defer></script>
 </head>
 <body>
 
@@ -50,7 +91,7 @@
 <header class="nav">
   <div class="wrap navrow">
     <a class="brand" href="#top" aria-label="exwa home">
-      <img class="mark" src="/logo192.png" alt="" width="25" height="25" style="border-radius:6px">
+      <img class="mark" src="/logo192.png?v=024" alt="" width="25" height="25" style="border-radius:6px">
       <span>exwa</span>
     </a>
     <nav class="navlinks" aria-label="Sections">
@@ -133,9 +174,9 @@
   <!-- ============================== features ============================== -->
   <section class="sec" id="features">
     <div class="wrap">
-      <p class="kicker mono">0.2.3 — Tideglass</p>
-      <h2 class="">A session that will not die.</h2>
-      <p class="lede">Tideglass is the release where the connection behaves like the tide — it goes out, it always comes back. Data off, airplane mode, a reboot: nothing logs you out, nothing is lost, and the sync picks up the moment the network returns. Plus glass you can actually see.</p>
+      <p class="kicker mono">0.2.4 — Confluence</p>
+      <h2 class="">Every stream lands.</h2>
+      <p class="lede">Confluence is the release where the sync finally comes together — the key handoff that left every inbound message undecryptable is closed. Chats, groups, communities, statuses, calls and media decrypt from the first connected minute, and liquid glass is a real optical material.</p>
       <div class="grid" id="feature-grid">
         <article class="card">
           <span class="card-num mono">01</span>
@@ -153,7 +194,7 @@
           <span class="card-num mono">03</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sync"/></svg></div>
           <h3>Sync that actually lands</h3>
-          <p>Login confirmed → the sync starts. Chats, messages and statuses flow into the on-device store and keep flowing — every chunk answered, every receipt sent.</p>
+          <p>The relay hands over the full key set at claim — one-time prekeys included — so the very first message from every contact decrypts. Chats, groups, communities, statuses, calls and media keep flowing; anything undecryptable comes back re-encrypted on a retry receipt and lands anyway.</p>
         </article>
         <article class="card">
           <span class="card-num mono">04</span>
@@ -195,7 +236,7 @@
           <span class="card-num mono">10</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-glass"/></svg></div>
           <h3>Liquid glass v3</h3>
-          <p>Real backdrop blur, edge refraction, specular bevel and depth shadow in every tier — and a global light mode with proper contrast, icon-only tabs, and a real logout.</p>
+          <p>Per-panel AGSL engine: real backdrop blur chained into a shader — SDF lens refraction, chromatic dispersion, specular rim and travelling sheen on every glass surface.</p>
         </article>
         <article class="card">
           <span class="card-num mono">11</span>
@@ -221,8 +262,8 @@
         <h2>Major releases carry a name.</h2>
         <p class="lede">A name marks a release worth remembering. Patch releases stay plain numbers — fixes only, no fanfare. Everything is logged in the changelog.</p>
         <div class="rel-ver">
-          <span class="rel-num mono">0.2.3</span>
-          <span class="rel-name">Tideglass</span>
+          <span class="rel-num mono">0.2.4</span>
+          <span class="rel-name">Confluence</span>
           <span class="rel-tag mono">current major release</span>
         </div>
 
@@ -230,31 +271,29 @@
           <div class="rel-col">
             <h3>Fixed</h3>
             <ul>
-              <li><strong>Going offline no longer logs you out.</strong> A startup reconciliation was flipping the session off on a cold engine read — data off + app open = login screen. That path is gone: only WhatsApp's own verdict (the edge actually rejecting the device) can return you to the login screen now. Offline, the app is exactly as you left it — linked, chats loaded, usable.</li>
-              <li><strong>The conflict race that ate sessions.</strong> A 409/440 (device slot taken over) wiped the credentials locally while WhatsApp still had the device registered. Conflicts now reconnect like the reference clients — only a real unregistration resets. The relay also signs off its socket within 400ms of the link so the app's first connect never collides with it.</li>
-              <li><strong>The session store survives.</strong> A transient SQLite lock used to move the whole store aside — erasing the login. Three spaced retries run before any recovery, so a process kill can never cost you the session.</li>
-              <li><strong>Real profile, no placeholders.</strong> The You page shows your actual WhatsApp name and avatar (fetched from the live session, cached for offline), and the number renders correctly — the "++234…" double-plus is dead.</li>
-              <li><strong>Liquid glass you can see.</strong> The frost tier was a near-invisible wash — "just a border". Every tier now renders a real translucent slab: backdrop blur, depth shadow, bright bevel, specular wash. A GPU hiccup degrades one panel to frost instead of silently flattening everything.</li>
-              <li><strong>Light mode is global.</strong> Screens painted their own dark ink no matter the theme. Every surface — chats, chat, you, bubbles, chips, menus — now resolves through one theme palette with proper text contrast in both inks.</li>
+              <li><strong>Messages arrive.</strong> The relay's session handoff now carries the full one-time prekey set — the keys WhatsApp encrypts every inbound PreKeyMessage to. Without them nothing inbound could ever decrypt: no first messages, no chats, no statuses. They install at import, together with the signed prekey (which also had a first-message race).</li>
+              <li><strong>Retry receipts actually trigger re-encryption.</strong> The edge re-encrypts a message only when the receipt carries our registration id and a decryption error class. Peer sessions and group sender keys rebuild organically on redelivery — groups, communities and statuses flow without manual repair.</li>
+              <li><strong>Media and history blobs failed their MAC check.</strong> The HKDF info string now uses WhatsApp's class names, and the MAC covers iv‖ciphertext as the wire actually lays it out. Photos, videos, voice notes, documents and history chunks verify and decrypt.</li>
             </ul>
           </div>
           <div class="rel-col">
             <h3>New</h3>
             <ul>
-              <li><strong>Log out, properly.</strong> A real Log out row in Settings — wipes the local session, generates a fresh identity for the next link, and returns you to the login screen. Your choice, not Android's.</li>
-              <li><strong>Icon-only tabs.</strong> The labels under the bottom tabs are gone — you already know where they are. The pill shrinks, breathes, and the liquid blob still glides under the icons.</li>
-              <li><strong>The black bottom bar is gone.</strong> Edge-to-edge with no enforced contrast — the app draws behind the gesture strip in both themes.</li>
-              <li><strong>The send button follows your accent.</strong> No hard-coded WhatsApp green anywhere in the chat composer — your accent is the accent.</li>
-              <li><strong>This site wears the real mark.</strong> The monochrome shark-bubble icon on every favicon, touch icon and header — same as the repo.</li>
-              <li>Release notes like these, on every release.</li>
+              <li><strong>Liquid glass v3 — the real material.</strong> One shared layer, one effect that reset before Android synced frame properties — glass that read as a border. Every panel now owns its own graphics layer: real backdrop blur chained into an AGSL shader with lens refraction, chromatic dispersion, specular rim, travelling sheen and anti-banding grain. API 33+ runs the full pipeline; below it, frost.</li>
+              <li><strong>The site survives a failed stylesheet fetch.</strong> Critical theme and layout styles are inlined in the document head and asset URLs are versioned — a flaky connection can no longer render exwa.pages.dev as unstyled HTML with a giant legacy icon.</li>
             </ul>
           </div>
         </div>
 
         <div class="rel-ver rel-past">
+          <span class="rel-num mono">0.2.3</span>
+          <span class="rel-name">Tideglass</span>
+          <span class="rel-tag mono">previous major release</span>
+        </div>
+        <div class="rel-ver rel-past">
           <span class="rel-num mono">0.2.1</span>
           <span class="rel-name">Phaseless Sky</span>
-          <span class="rel-tag mono">previous major release</span>
+          <span class="rel-tag mono">major release</span>
         </div>
         <div class="rel-ver rel-past">
           <span class="rel-num mono">0.2.0</span>
@@ -347,7 +386,7 @@
   <div class="wrap foot-grid">
     <div class="foot-brand">
       <a class="brand" href="#top" aria-label="exwa home">
-        <img class="mark" src="/logo192.png" alt="" width="25" height="25" style="border-radius:6px">
+        <img class="mark" src="/logo192.png?v=024" alt="" width="25" height="25" style="border-radius:6px">
       <span>exwa</span>
     </a>
       <p class="foot-tag">Built by Orubus. Rust core, glass UI, honest software.</p>
