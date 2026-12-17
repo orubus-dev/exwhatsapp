@@ -1,9 +1,9 @@
 {
-  "version": "1.2.1",
-  "code": 11,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v1.2.1/exwa-1.2.1.apk",
-  "sha256": "27004b3ccc5a42e3a5360139310f0ec8e0376df6253406a74fa86648f1008efb",
-  "sizeBytes": 13558672,
-  "notes": "Phaseless \u2014 linking finishes the job: chats actually sync now (the phone's inline history bootstrap payload is consumed and the mandatory hist_sync/peer_msg receipts are answered \u2014 'No chats yet' is gone), dead-edge detection forces a clean reconnect within three keepalive windows, pairing codes re-issue automatically when the channel drops mid-linking, the back button navigates (chat out, tabs back to Chats), liquid glass rebuilt on the orubus-graphics-ui v0.2.0 lens (SDF refraction with circle-map falloff + chromatic dispersion + specular rim, no black bars, spring-gliding tab pill), every privacy control consolidated in one Privacy Hub, and exwa.pages.dev is now a relay endpoint \u2014 /api/link/state + /link mirror the pairing channel live (phase only, never the code, never keys). 13,558,672 B",
+  "version": "0.2.1",
+  "code": 12,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.1/exwa-0.2.1.apk",
+  "sha256": "3d0622e19dbb09ccd23dece85088efc08005b10b6778f0e3dc40547c12bfbebc",
+  "sizeBytes": 13631632,
+  "notes": "Phaseless Sky — linking stops being a fight with Android: the WhatsApp pairing channel is held open by the exwa-relay on Cloudflare (one Durable Object per session), so leaving the app while you paste the code can't kill the handshake and the 'wrong code / couldn't connect' errors are gone. The finished session is handed to the app exactly once (pin-guarded, /api/pair/claim) and adopted by the core via pair.import_creds; the app can be killed at any moment — relaunching resumes the poll and claims automatically. Web-first linking from exwa.pages.dev/link with a sid.pin handoff, battery-exemption gate removed, everything deployed to the canonical exwa.pages.dev (exwas job deleted), and the real EX chat-bubble icon across the site, manifest and cards. 13,631,632 B",
   "minCode": 1
 }
