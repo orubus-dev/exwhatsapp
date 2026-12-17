@@ -1,8 +1,9 @@
 {
-  "version": "0.2.0",
-  "code": 10,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/latest/download/exwa-0.2.0.apk",
-  "sha256": "06e4c86614b5d81d81a0998d1d3aac02c2f9a3f80eae57116038da2f41a8d423",
-  "notes": "Astral \u2014 the demo is gone and the real client ships: linking fixed (adv_secret HKDF label bug \u2014 the 'Couldn't link device' bubble), full Signal protocol (X3DH + Double Ratchet + SenderKey), history sync lands your chats on first link, sending with quotes/revoke/edit/reactions, delivery + read receipts with incognito status, media download to the gallery, call log + groups + statuses all real; privacy matrix: Hidden Chat Vault (PIN/pattern), app lock, screenshot protection, hidden previews, per-contact privacy + call blocking, DND window, scheduled profiles, focus sessions, dashboard + session monitor + permissions; messaging: search, pin/archive/mute/favorite, reminders, notes, labels, JSON export; media gallery + storage analyser + duplicate cleanup; automation workflows with logs; liquid-material tab bar (no black bars); OTA now on exwa.pages.dev. 13,556,944 B",
+  "version": "1.2.1",
+  "code": 11,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v1.2.1/exwa-1.2.1.apk",
+  "sha256": "27004b3ccc5a42e3a5360139310f0ec8e0376df6253406a74fa86648f1008efb",
+  "sizeBytes": 13558672,
+  "notes": "Phaseless \u2014 linking finishes the job: chats actually sync now (the phone's inline history bootstrap payload is consumed and the mandatory hist_sync/peer_msg receipts are answered \u2014 'No chats yet' is gone), dead-edge detection forces a clean reconnect within three keepalive windows, pairing codes re-issue automatically when the channel drops mid-linking, the back button navigates (chat out, tabs back to Chats), liquid glass rebuilt on the orubus-graphics-ui v0.2.0 lens (SDF refraction with circle-map falloff + chromatic dispersion + specular rim, no black bars, spring-gliding tab pill), every privacy control consolidated in one Privacy Hub, and exwa.pages.dev is now a relay endpoint \u2014 /api/link/state + /link mirror the pairing channel live (phase only, never the code, never keys). 13,558,672 B",
   "minCode": 1
 }
