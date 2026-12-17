@@ -1,9 +1,9 @@
 {
-  "version": "0.2.5",
-  "code": 15,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.5/exwa-0.2.5.apk",
-  "sha256": "bbca3e51ed79e0b4c243cd8383e2509511ab11611f80ca63f1316554bbda5501",
-  "sizeBytes": 13812244,
-  "notes": "Undertow \u2014 the server carries the history. While you paste the code into WhatsApp, the relay stays linked and captures every history batch (chats, contacts, messages); only when the stream settles does it hand over, credentials AND history in one claim, so the app opens already fully synced \u2014 statuses, communities and calls ride the same handoff and keep flowing live. The sync you can see: live capture progress plus imported chat/message counts on landing. Liquid glass lens ported from BitChord (Kyant0/backdrop): seven-tap spectral dispersion, depth-tipped gradient, directional highlight \u2014 the iOS-26 prism edge. Fixed: linking no longer stalls 1-3 minutes or fails on retries (the dead sync gate is real now: 22s settle, 45s floor, 5-min ceiling, resume-without-losing-batches), stale engine sockets interrupted at handoff, prekeys survive failed decryptions, dock geometry. 13,812,244 B.",
+  "version": "0.2.5.1",
+  "code": 16,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.5.1/exwa-0.2.5.1.apk",
+  "sha256": "0f27b7c0b12b14b555cd0b1ad1b8df5201d4dc9f59b69fe096bff915cffaa96b",
+  "sizeBytes": 13812248,
+  "notes": "Undertow patch \u2014 the pairing screen said \"null\" every time. WhatsApp now enforces the client protocol version and terminated the relay's every connection (428) before a code could be issued; the relay then answered JSON null, which Android's org.json turned into the literal text \"null\" on screen. The relay rides baileys 7.2.0 -> 7.2.3 (protocol 2,3000,1058448691, new companion-platform fields, one-byte pairing nonce) so connections hold and codes issue again; pairing responses never emit JSON null anymore and the app null-guards every relay string before display or persistence (stale saved \"null\" codes are cleared on relaunch). Rate limits fail fast in plain words: wait a few minutes, then get a new code. 13,812,248 B.",
   "minCode": 1
 }
