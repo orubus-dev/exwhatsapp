@@ -3007,6 +3007,25 @@ mod relay_handoff_tests {
         });
 
         let ops: Vec<String> = (1..=5).map(|i| hex::encode([i as u8; 32])).collect();
+        let historical_wmi = proto::WebMessageInfo {
+            key: Some(proto::MessageKey {
+                remote_jid: Some("2348012345678@s.whatsapp.net".into()),
+                from_me: Some(false),
+                id: Some("HISTORY-MESSAGE-1".into()),
+                participant: None,
+            }),
+            message: Some(proto::Message {
+                conversation: Some("Historic message from WhatsApp".into()),
+                ..Default::default()
+            }),
+            message_timestamp: Some(1_700_000_000),
+            push_name: Some("Alice".into()),
+            ..Default::default()
+        };
+        let mut history_bytes = Vec::new();
+        historical_wmi.encode(&mut history_bytes).expect("encode history WMI");
+        let history_message = crate::creds::b64_encode(&history_bytes);
+
         let payload = serde_json::json!({
             "noise_key": hex::encode([0x11u8; 32]),
             "pairing_ephemeral": hex::encode([0x22u8; 32]),
@@ -3022,6 +3041,23 @@ mod relay_handoff_tests {
             "registered": true,
             "me": { "id": "2348012345678.0@s.whatsapp.net", "name": "Test", "lid": "" },
             "push_name": "Test",
+            "history": {
+                "chats": [{
+                    "id": "2348012345678@s.whatsapp.net",
+                    "name": "Alice",
+                    "ts": 1700000000000i64,
+                    "unread": 1,
+                    "muted": false,
+                    "pinned": false,
+                    "archived": false,
+                    "favorite": false
+                }],
+                "contacts": [{
+                    "id": "2348012345678@s.whatsapp.net",
+                    "name": "Alice"
+                }],
+                "messages": [history_message]
+            },
             "prekeys": [
                 { "id": 1, "private": ops[0] },
                 { "id": 2, "private": ops[1] },
@@ -3051,6 +3087,22 @@ mod relay_handoff_tests {
         // the adopted creds are in place
         let creds_json = db.load_pref("creds").unwrap();
         assert!(creds_json.contains("\"registered\":true"));
+        let chats = db.list_chats(20).expect("list imported chats");
+        assert!(chats.iter().any(|chat| {
+            chat.jid == "2348012345678@s.whatsapp.net" && chat.name == "Alice"
+        }));
+        let messages = db
+            .recent_messages("2348012345678@s.whatsapp.net", 20)
+            .expect("list imported messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, "HISTORY-MESSAGE-1");
+        assert_eq!(messages[0].body, "Historic message from WhatsApp");
+        assert_eq!(
+            db.list_chat_row("2348012345678@s.whatsapp.net")
+                .expect("imported chat row")
+                .last_message,
+            "Historic message from WhatsApp"
+        );
         drop(db);
         let _ = std::fs::remove_dir_all(&tmp);
     }
