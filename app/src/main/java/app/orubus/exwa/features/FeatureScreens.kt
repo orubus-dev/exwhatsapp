@@ -58,6 +58,7 @@ import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.data.TimeFmt
 import app.orubus.exwa.glass.glassPanel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -195,6 +196,7 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
     val statusBypass by prefs.statusBypass.collectAsStateWithLifecycle(initialValue = true)
     val stickerSound by prefs.stickerSound.collectAsStateWithLifecycle(initialValue = true)
     val scope = rememberCoroutineScope()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
 
     FeatureScreen("Privacy", onBack = onBack) {
         spModifier()
@@ -205,29 +207,16 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
             modifier = Modifier.padding(horizontal = 4.dp)
         )
         spModifier()
-        FeatureToggle("Anti-delete", "Messages people delete stay visible", antiDelete) {
+        FeatureToggle("Anti-delete", "Keep incoming text already received when the sender deletes it", antiDelete) {
             scope.launch { prefs.setPrivacy(antiDelete = it) }
         }
         spModifier()
-        FeatureToggle("View once keeper", "View-once media stays openable", viewOnce) {
-            scope.launch { prefs.setPrivacy(viewOnce = it) }
-        }
-        spModifier()
-        FeatureToggle("No blue ticks", "Read without sending read receipts", hideReceipts) {
+        FeatureToggle("No blue ticks", "Hide read receipts from this linked device", hideReceipts) {
             scope.launch { prefs.setPrivacy(hideReceipts = it) }
         }
         spModifier()
-        FeatureToggle("Ghost last seen", "Your last seen never updates", ghostLastSeen) {
-            scope.launch { prefs.setPrivacy(ghostLastSeen = it) }
-        }
-        spModifier()
-        FeatureToggle("Status bypass", "Post beyond WhatsApp quality + length caps", statusBypass) {
-            scope.launch { prefs.setPrivacy(statusBypass = it) }
-        }
-        spModifier()
-        FeatureToggle("Stickers with sound", "Sticker creation keeps the audio", stickerSound) {
-            scope.launch { prefs.setPrivacy(stickerSound = it) }
-        }
+        Text("View-once messages stay hidden. This version doesn’t change last seen, status limits or sticker audio.",
+            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         spModifier()
         Text(
             "Locks & visibility",
@@ -237,7 +226,9 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
         )
         spModifier()
         FeatureToggle("App lock", "Require your device credentials every time exwa opens", appLock) {
-            scope.launch { prefs.setAppLock(it) }
+            if (it && ctx.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure != true)
+                android.widget.Toast.makeText(ctx, "Set a screen lock on your phone first.", android.widget.Toast.LENGTH_LONG).show()
+            else scope.launch { prefs.setAppLock(it) }
         }
         spModifier()
         FeatureToggle("Hidden notification previews", "Notifications show \"New message\" instead of the body", hiddenPreviews) {
@@ -246,14 +237,6 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
         spModifier()
         FeatureToggle("Screenshot protection", "Sensitive Exwa screens reject screenshots and screen recording", shotProtect) {
             scope.launch { prefs.setScreenshotProtection(it) }
-        }
-        spModifier()
-        FeatureToggle("Incognito status viewing", "View statuses without sending viewed receipts where supported", incognito) {
-            scope.launch { prefs.setIncognitoStatus(it) }
-        }
-        spModifier()
-        FeatureToggle("Unknown-number call filter", "Silence calls from numbers you have never chatted with", unknownFilter) {
-            scope.launch { prefs.setUnknownCallFilter(it) }
         }
         spModifier()
         FeatureToggle("Do Not Disturb", "Mute all exwa notifications in a daily window", dndOn) {
@@ -555,6 +538,8 @@ fun VaultScreen(prefs: ExwaPrefs, store: FeatureStore, onBack: () -> Unit) {
     var newChat by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
+    var unlocked by remember(vaultSecret) { mutableStateOf(false) }
+    var wrongPin by remember { mutableStateOf(false) }
     val hiddenChats = runCatching {
         val arr = JSONArray(vaultChatsJson)
         (0 until arr.length()).map { arr.optString(it) }
@@ -564,7 +549,7 @@ fun VaultScreen(prefs: ExwaPrefs, store: FeatureStore, onBack: () -> Unit) {
         spModifier()
         if (!vaultOn || vaultSecret.isBlank()) {
             Text(
-                "Set a PIN (4–8 digits) or draw a pattern (digits 1–9 as the pattern path). Hidden chats only open after the vault is unlocked with your device credentials or this secret.",
+                "Set a PIN of 4–8 digits. This hides chats from the list and message search on this device. It does not encrypt chat files.",
                 fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp
             )
             spModifier()
@@ -581,6 +566,17 @@ fun VaultScreen(prefs: ExwaPrefs, store: FeatureStore, onBack: () -> Unit) {
                         }
                     }
                 }
+            }
+        } else if (!unlocked) {
+            androidx.compose.material3.OutlinedTextField(
+                value = entry, onValueChange = { entry = it.filter(Char::isDigit).take(8); wrongPin = false },
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                label = { Text("Vault PIN") }, singleLine = true)
+            if (wrongPin) Text("Incorrect PIN", color = MaterialTheme.colorScheme.error)
+            PrimaryButton("Unlock") {
+                unlocked = store.hashSecret(entry) == vaultSecret
+                wrongPin = !unlocked
+                entry = ""
             }
         } else {
             FeatureRow("Vault armed (${vaultMethod.uppercase()})", "Chats below stay invisible until the vault unlocks") { }
@@ -609,7 +605,7 @@ fun VaultScreen(prefs: ExwaPrefs, store: FeatureStore, onBack: () -> Unit) {
             }
             spModifier()
             PrimaryButton("Disable vault") {
-                scope.launch { prefs.setVault(false, "", "pin") }
+                scope.launch { prefs.setVaultChats("[]"); prefs.setVault(false, "", "pin") }
             }
         }
         Spacer(Modifier.height(30.dp))
@@ -746,51 +742,47 @@ fun LabelsScreen(store: FeatureStore, onBack: () -> Unit) {
 // ---------------------------------------------------------------------------
 
 @Composable
-fun SearchScreen(onOpenChat: (String) -> Unit, onBack: () -> Unit) {
+fun SearchScreen(chats: List<app.orubus.exwa.data.Chat>, onOpenChat: (String) -> Unit, onBack: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var msgs by remember { mutableStateOf(listOf<Map<String, String>>()) }
-    val scope = rememberCoroutineScope()
-
-    FeatureScreen("Search everything", onBack) {
-        spModifier()
-        FeatureInput(query, { q ->
-            query = q
-            if (q.length >= 2) {
-                scope.launch {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            CoreBus.request("messages.search", JSONObject().put("q", q))
-                        }
-                    }.onSuccess { res ->
-                        val arr = res.optJSONObject("result")?.optJSONArray("messages")
-                        val out = mutableListOf<Map<String, String>>()
-                        if (arr != null) for (i in 0 until arr.length()) {
-                            val o = arr.optJSONObject(i) ?: continue
-                            out.add(
-                                mapOf(
-                                    "id" to o.optString("id"),
-                                    "chatId" to o.optString("chatId"),
-                                    "body" to o.optString("body"),
-                                    "ts" to o.optLong("ts").toString(),
-                                    "fromMe" to o.optBoolean("fromMe").toString(),
-                                )
-                            )
-                        }
-                        msgs = out
-                    }
+    val visible = remember(chats) { chats.associateBy { it.id } }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    LaunchedEffect(query, visible) {
+        msgs = emptyList()
+        error = false
+        busy = query.trim().length >= 2
+        if (!busy) return@LaunchedEffect
+        kotlinx.coroutines.delay(200)
+        try {
+            val response = CoreBus.request("messages.search", JSONObject().put("q", query.trim()))
+            val arr = response.getJSONObject("result").getJSONArray("messages")
+            msgs = buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.getJSONObject(i)
+                    val id = item.optString("chatId")
+                    if (id !in visible || item.optBoolean("viewOnce") || item.optBoolean("deleted")) continue
+                    add(mapOf("chatId" to id, "body" to item.optString("body").take(100),
+                        "ts" to TimeFmt.short(item.optLong("ts"))))
                 }
             }
-        }, "Search messages…")
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { error = true }
+        finally { busy = false }
+    }
+    FeatureScreen("Search chat history", onBack) {
         spModifier()
-        if (msgs.isEmpty() && query.length >= 2) {
-            Text("No matches in synced history.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FeatureInput(query, { query = it }, "Search messages…")
+        spModifier()
+        when {
+            error -> Text("Search is temporarily unavailable.")
+            busy -> Text("Searching…")
+            msgs.isEmpty() && query.trim().length >= 2 -> Text("No matches in synced history.")
         }
-        msgs.take(50).forEach { m ->
-            FeatureRow(
-                m["body"]?.take(80) ?: "",
-                "${m["chatId"]?.substringBefore("@")} · ${TimeFmt.short(m["ts"]?.toLongOrNull() ?: 0)}" + if (m["fromMe"] == "true") " · you" else "",
-                onClick = { onOpenChat(m["chatId"] ?: "") }
-            )
+        msgs.forEach { message ->
+            val id = message["chatId"] ?: return@forEach
+            val row = visible[id] ?: return@forEach
+            FeatureRow(row.name + " · " + message["ts"], message["body"].orEmpty(), onClick = { onOpenChat(id) })
             spModifier()
         }
         Spacer(Modifier.height(30.dp))
@@ -804,6 +796,7 @@ fun ExportScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
 
+    val prefs = remember(ctx) { ExwaPrefs(ctx) }
     FeatureScreen("Conversation export", onBack) {
         spModifier()
         Text("Exports the last 5,000 messages of a chat as JSON into app storage, then shares it through the system share sheet.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp)
@@ -815,10 +808,12 @@ fun ExportScreen(onBack: () -> Unit) {
             scope.launch {
                 runCatching {
                     withContext(Dispatchers.IO) {
+                        val hidden = JSONArray(prefs.vaultChats.first())
+                        require((0 until hidden.length()).none { hidden.optString(it) == chatId.trim() }) { "Unhide this chat before exporting." }
                         val res = CoreBus.request("messages.export", JSONObject().put("chatId", chatId.trim()))
                         val result = res.optJSONObject("result") ?: throw IllegalStateException("no data")
                         val dir = java.io.File(ctx.filesDir, "exports").apply { mkdirs() }
-                        val f = java.io.File(dir, "export-${chatId.substringBefore('@')}-${System.currentTimeMillis()}.json")
+                        val f = java.io.File(dir, "export-${System.currentTimeMillis()}.json")
                         f.writeText(result.toString())
                         f
                     }

@@ -656,7 +656,7 @@ pub struct LocationMessage {
     pub context_info: Option<ContextInfo>,
 }
 
-/// The full inbound message envelope (decrypted `enc` payload).
+/// History envelope. Live encrypted stanzas carry the inner Message only.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct WebMessageInfo {
     #[prost(message, optional, tag = "1")]
@@ -730,6 +730,14 @@ pub struct Pushname {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct PhoneMapping {
+    #[prost(string, optional, tag = "1")]
+    pub pn_jid: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub lid_jid: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct HistorySync {
     #[prost(uint32, optional, tag = "1")]
     pub sync_type: Option<u32>,
@@ -743,6 +751,8 @@ pub struct HistorySync {
     pub progress: Option<u32>,
     #[prost(message, repeated, tag = "7")]
     pub pushnames: Vec<Pushname>,
+    #[prost(message, repeated, tag = "15")]
+    pub phone_mappings: Vec<PhoneMapping>,
 }
 
 // ---------------- binary node ----------------

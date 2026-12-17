@@ -100,13 +100,30 @@ import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
-    private var unlockedAt: Long = 0
+    private var unlocked by mutableStateOf(false)
+    private var checking = false
+    private var lockOnExit = true
+    private lateinit var prefs: ExwaPrefs
+
+    override fun onStart() {
+        super.onStart()
+        if (checking || unlocked || CrashNet.safeMode) return
+        lifecycleScope.launch {
+            if (prefs.appLock.first()) requestUnlock() else unlocked = true
+        }
+    }
+
+    override fun onStop() {
+        if (lockOnExit && !isChangingConfigurations) unlocked = false
+        super.onStop()
+    }
 
     private val lockLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        checking = false
         if (result.resultCode == android.app.Activity.RESULT_OK) {
-            unlockedAt = System.currentTimeMillis()
+            unlocked = true
         } else {
             // failed the credential check — close exwa instead of showing it
             finishAffinity()
@@ -121,7 +138,13 @@ class MainActivity : ComponentActivity() {
 
     /** App lock + vault unlock — launches the system credential screen. */
     fun requestUnlock() {
-        val intent = deviceCredentialsIntent() ?: return
+        if (checking) return
+        val intent = deviceCredentialsIntent() ?: run {
+            android.widget.Toast.makeText(this, "Set up your screen lock to unlock exwa.", android.widget.Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        checking = true
         lockLauncher.launch(intent)
     }
 
@@ -141,19 +164,13 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
-        val prefs = ExwaPrefs(this)
+        prefs = ExwaPrefs(this)
+        lifecycleScope.launch { prefs.appLock.collect { lockOnExit = it } }
         lifecycleScope.launch {
-            // screenshot protection: sensitive screens refuse capture
-            val protect = runCatching { prefs.screenshotProtection.first() }.getOrDefault(false)
-            if (protect) {
-                window.setFlags(
-                    android.view.WindowManager.LayoutParams.FLAG_SECURE,
-                    android.view.WindowManager.LayoutParams.FLAG_SECURE
-                )
+            prefs.screenshotProtection.collect { protect ->
+                val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+                if (protect) window.addFlags(flag) else window.clearFlags(flag)
             }
-            // app lock: every (re)entry requires the device credential
-            val lock = runCatching { prefs.appLock.first() }.getOrDefault(false)
-            if (lock) requestUnlock()
         }
         setContent {
             if (CrashNet.safeMode) {
@@ -165,6 +182,7 @@ class MainActivity : ComponentActivity() {
                 app.orubus.exwa.ui.screens.RecoveryScreen()
                 return@setContent
             }
+            if (!unlocked) return@setContent
             val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
             val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
             val linked by prefs.linked.collectAsStateWithLifecycle(initialValue = false)
@@ -314,6 +332,14 @@ private fun LinkCelebration(summary: String, onDone: () -> Unit) {
 
 @Composable
 private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
+    val portraits = remember { app.orubus.exwa.ui.components.Portraits() }
+    androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.ui.components.LocalPortraits provides portraits) {
+        LinkedScreens(prefs, uiMode)
+    }
+}
+
+@Composable
+private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     // the app resumes on the tab the user left — part of the exit snapshot
     var current by remember { mutableIntStateOf(0) }
     var restoredTab by remember { mutableStateOf(false) }
@@ -340,6 +366,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     val history = remember(ctx) { HistoryReader(ctx) }
     var chats by remember { mutableStateOf<List<Chat>?>(null) }
     var unavailable by remember { mutableStateOf(false) }
+    val matches by prefs.localMatches.collectAsStateWithLifecycle(initialValue = emptyMap())
     val aliases by prefs.phoneAliases.collectAsStateWithLifecycle(initialValue = emptyMap())
     val chatListState = androidx.compose.foundation.lazy.rememberLazyListState()
     var chatFilter by remember { mutableIntStateOf(0) }
@@ -348,13 +375,13 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { refreshTick++ }
     // One read serves the dock, list, group browser and chat titles. Collapse
     // bursts of history events and run the reads outside the render thread.
-    LaunchedEffect(aliases, refreshTick, settings, openChatId) {
+    LaunchedEffect(aliases, matches, refreshTick, settings, openChatId) {
         val refreshEvents = setOf("socket.opened", "message.new", "message.update",
             "chats.updated", "history.progress")
         CoreBus.events.filter { it.optString("event") in refreshEvents }
             .onStart { emit(JSONObject()) }.conflate().collect {
                 try {
-                    chats = history.chats(aliases)
+                    chats = history.chats(aliases, matches)
                     unavailable = false
                 } catch (e: android.database.sqlite.SQLiteException) {
                     unavailable = true
@@ -363,8 +390,12 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
             }
     }
     val labels by prefs.labels.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val rows = remember(chats, labels) {
-        chats.orEmpty().map { chat -> labels[chat.id]?.let { chat.copy(name = it) } ?: chat }
+    val vault by prefs.vaultChats.collectAsStateWithLifecycle(initialValue = null)
+    val rows = remember(chats, labels, vault) {
+        val array = runCatching { JSONArray(vault ?: return@remember emptyList<Chat>()) }.getOrNull()
+            ?: return@remember emptyList<Chat>()
+        val hidden = (0 until array.length()).mapTo(hashSetOf()) { array.optString(it) }
+        chats.orEmpty().filterNot { it.id in hidden }.map { chat -> labels[chat.id]?.let { chat.copy(name = it) } ?: chat }
     }
     val memberNames = remember(rows) { rows.associate { it.id to it.name } }
     val unread = remember(rows) { rows.filter { !it.archived && it.hasContent }.sumOf { it.unread } }
@@ -415,29 +446,11 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
         }
     }
 
-    // Hidden Chat Vault: opening a vaulted chat requires the device
-    // credential; without unlocking, the chat never opens
-    val vaultActivity = androidx.compose.ui.platform.LocalContext.current as? MainActivity
-    LaunchedEffect(openChatId) {
-        val id = openChatId ?: return@LaunchedEffect
-        val vaultOn = runCatching { prefs.vaultEnabled.first() }.getOrDefault(false)
-        if (!vaultOn) return@LaunchedEffect
-        val secret = runCatching { prefs.vaultSecret.first() }.getOrDefault("")
-        if (secret.isBlank()) return@LaunchedEffect
-        val arr = runCatching { JSONArray(runCatching { prefs.vaultChats.first() }.getOrDefault("[]")) }
-            .getOrNull() ?: return@LaunchedEffect
-        val hidden = (0 until arr.length()).map { arr.optString(it) }
-        if (id in hidden) {
-            vaultActivity?.requestUnlock()
-            openChatId = null
-        }
-    }
-
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val dark = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
         when {
             aiDraft != null -> OrubusScreen(prefs, aiDraft.orEmpty()) { aiDraft = null }
-            settings -> YouScreen(prefs) { settings = false }
+            settings -> YouScreen(prefs, rows, { settings = false; openChatId = it }) { settings = false }
             inChat -> ChatScreen(openChatId.orEmpty(), rows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { openChatId = null }, { aiDraft = it })
             else -> {
                 Box(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = if (current == 0) 0.dp else 82.dp)

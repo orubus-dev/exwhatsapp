@@ -9,7 +9,7 @@ const mock = `
 export default function socket() { throw Error('Unexpected network') }
 export const initAuthCreds = null, makeCacheableSignalKeyStore = null, Browsers = {}
 export const DisconnectReason = { loggedOut: 401, restartRequired: 515 }
-export const proto = { WebMessageInfo: { encode: m => ({ finish: () => Buffer.from(m) }) } }
+export const proto = { ADVSignedDeviceIdentity: { encode: a => ({ finish: () => a.deviceSignature }) }, WebMessageInfo: { encode: m => ({ finish: () => Buffer.from(m) }) } }
 `
 registerHooks({ resolve(spec, context, next) {
   if (spec === 'baileys') return { url: 'data:text/javascript,' + encodeURIComponent(mock), shortCircuit: true }
@@ -258,4 +258,17 @@ test('phone aliases require a valid pair and survive multiple batches', async ()
   const h = await p.exportHistory()
   assert.deepEqual(h.phoneAliases, { '11@lid': pn, '15@lid': pn, '16@lid': pn })
   assert.equal(h.chats[0].name, 'Example')
+})
+
+test('new handoffs include a signed public device identity and tolerate older sessions', async () => {
+  const p = fresh()
+  const privateKey = {private: Buffer.alloc(32,1)}
+  p.creds = {
+    noiseKey: privateKey, pairingEphemeralKeyPair: privateKey, signedIdentityKey: privateKey,
+    signedPreKey: {keyPair: privateKey,signature: Buffer.alloc(64,2)},
+    me: { id: '123@s.whatsapp.net' }
+  }
+  assert.equal((await p.exportCreds()).device_identity, '')
+  p.creds.account = {deviceSignature: Buffer.alloc(64,3), accountSignatureKey: Buffer.alloc(32,4)}
+  assert.equal((await p.exportCreds()).device_identity, '03'.repeat(64))
 })

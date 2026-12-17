@@ -5,6 +5,14 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.6.2 — Moonrise (review patch)
+
+- Repair live message decoding and direct session establishment. Wait for send results and preserve drafts on failure.
+- Add swipe replies, voice notes, profile previews, phone matching and group sender labels.
+- Refresh existing participants through signed-in group metadata. Preserve explicit identity pairs and signed companion identity during future transfers.
+- Authenticate the local socket. Keep received text on remote revocation when anti-delete is enabled.
+- Add incoming call alerts, optional status alerts and a notification permission prompt. Use Android’s remote messaging foreground service on Android 14 and newer.
+
 ## 0.2.6.1 — Moonrise (review patch)
 
 - Show only conversations with displayable messages in Inbox and All. Keep empty entries under No history and list archived conversations separately.

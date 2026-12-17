@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 
 pub struct EngineConfig {
     pub db_path: String,
+    pub ipc_key: String,
     pub media_path: String,
     pub logs_path: String,
     /// Live web client version probed by the app layer (baileys-style
@@ -45,6 +46,7 @@ impl EngineConfig {
             }
         });
         EngineConfig {
+            ipc_key: v.get("ipcKey").and_then(|v| v.as_str()).unwrap_or_default().to_owned(),
             db_path: v
                 .get("dbPath")
                 .and_then(|x| x.as_str())

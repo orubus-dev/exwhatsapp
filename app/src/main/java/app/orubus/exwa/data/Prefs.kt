@@ -10,7 +10,13 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.MultiProcessDataStoreFactory
+import androidx.datastore.core.Serializer
+import androidx.datastore.preferences.core.PreferencesSerializer
+import okio.buffer
+import okio.source
+import okio.sink
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -20,10 +26,29 @@ import app.orubus.exwa.engine.CrashNet
 // A corrupt prefs file (force-stopped mid-write) used to THROW on every read
 // and crash-loop the app on every launch — the "cleared storage, app keeps
 // closing" bug. Now: corrupt file is replaced with clean defaults.
-private val Context.dataStore by preferencesDataStore(
-    name = "exwa_prefs",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
-)
+// The UI and notification service are separate processes. Keep the existing
+// preferences protobuf and filename, with a shared cross-process coordinator.
+private object PrefsCodec : Serializer<Preferences> {
+    override val defaultValue = emptyPreferences()
+    override suspend fun readFrom(input: java.io.InputStream): Preferences =
+        PreferencesSerializer.readFrom(input.source().buffer())
+    override suspend fun writeTo(t: Preferences, output: java.io.OutputStream) {
+        val sink = output.sink().buffer()
+        PreferencesSerializer.writeTo(t, sink)
+        sink.flush()
+    }
+}
+
+@Volatile private var instance: DataStore<Preferences>? = null
+private val Context.dataStore: DataStore<Preferences>
+    get() = instance ?: synchronized(PrefsCodec) {
+        val app = applicationContext
+        instance ?: MultiProcessDataStoreFactory.create(
+            serializer = PrefsCodec,
+            corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+            produceFile = { app.preferencesDataStoreFile("exwa_prefs") }
+        ).also { instance = it }
+    }
 
 /**
  * Local, on-device preferences. Nothing here leaves the phone.
@@ -33,6 +58,7 @@ class ExwaPrefs(private val context: Context) {
     private object K {
         val aiEnabled = booleanPreferencesKey("ai_enabled")
         val wallpaper = stringPreferencesKey("wallpaper")
+        val localMatches = stringPreferencesKey("local_matches")
         val labels = stringPreferencesKey("chat_labels")
         val phoneAliases = stringPreferencesKey("phone_aliases")
         val syncSummary = stringPreferencesKey("sync_summary")
@@ -62,6 +88,7 @@ class ExwaPrefs(private val context: Context) {
 
         // ---- 0.2.0 feature matrix ------------------------------------
         val appLock = booleanPreferencesKey("app_lock")
+        val statusAlerts = booleanPreferencesKey("status_alerts")
         val hiddenPreviews = booleanPreferencesKey("hidden_previews")
         val screenshotProtection = booleanPreferencesKey("screenshot_protection")
         val dndEnabled = booleanPreferencesKey("dnd_enabled")
@@ -123,6 +150,8 @@ class ExwaPrefs(private val context: Context) {
     val uiTab: Flow<Int> = safeData.map { it[K.uiTab] ?: 0 }
     val draftStatus: Flow<String> = safeData.map { it[K.draftStatus] ?: "" }
 
+    data class DeliveryPrivacy(val antiDelete: Boolean, val hideReceipts: Boolean)
+    val deliveryPrivacy = safeData.map { DeliveryPrivacy(it[K.antiDelete] ?: true, it[K.hideReceipts] ?: true) }
     val antiDelete: Flow<Boolean> = safeData.map { it[K.antiDelete] ?: true }
     val viewOnce: Flow<Boolean> = safeData.map { it[K.viewOnce] ?: true }
     val hideReceipts: Flow<Boolean> = safeData.map { it[K.hideReceipts] ?: true }
@@ -138,6 +167,19 @@ class ExwaPrefs(private val context: Context) {
     suspend fun setAiEnabled(enabled: Boolean) { edit { it[K.aiEnabled] = enabled } }
     suspend fun setWallpaper(name: String) { edit { it[K.wallpaper] = name } }
 
+    val localMatches = safeData.map { prefs ->
+        val json = runCatching { org.json.JSONObject(prefs[K.localMatches] ?: "{}") }.getOrNull()
+        json?.keys()?.asSequence()?.associateWith { key -> json.optString(key) }.orEmpty()
+    }
+    suspend fun matchNumber(chat: String, jid: String?) = edit {
+        require(chat.endsWith("@lid"))
+        val json = org.json.JSONObject(it[K.localMatches] ?: "{}")
+        if (jid == null) json.remove(chat) else {
+            require(HistoryReader.number(jid) != null)
+            json.put(chat, jid)
+        }
+        it[K.localMatches] = json.toString()
+    }
     val labels = safeData.map { prefs ->
         val json = runCatching { org.json.JSONObject(prefs[K.labels] ?: "{}") }.getOrNull()
         json?.keys()?.asSequence()?.associateWith { key -> json.optString(key) }.orEmpty()
@@ -159,6 +201,7 @@ class ExwaPrefs(private val context: Context) {
             it[K.syncSummary] = summary
             it[K.phoneAliases] = aliases
             it.remove(K.labels)
+            it.remove(K.localMatches)
             it.remove(K.pairRelaySid)
             it.remove(K.pairRelayPin)
             it.remove(K.pairCode)
@@ -175,6 +218,7 @@ class ExwaPrefs(private val context: Context) {
                 it.remove(K.syncSummary)
                 it.remove(K.phoneAliases)
                 it.remove(K.labels)
+                it.remove(K.localMatches)
             }
             if (phone.isNotEmpty()) it[K.phone] = phone
         }
@@ -256,6 +300,8 @@ class ExwaPrefs(private val context: Context) {
 
     // ---------------- 0.2.0 feature flows ----------------
     val appLock: Flow<Boolean> = safeData.map { it[K.appLock] ?: false }
+    val statusAlerts = safeData.map { it[K.statusAlerts] ?: false }
+    suspend fun setStatusAlerts(v: Boolean) { edit { it[K.statusAlerts] = v } }
     val hiddenPreviews: Flow<Boolean> = safeData.map { it[K.hiddenPreviews] ?: false }
     val screenshotProtection: Flow<Boolean> = safeData.map { it[K.screenshotProtection] ?: false }
     val dndEnabled: Flow<Boolean> = safeData.map { it[K.dndEnabled] ?: false }

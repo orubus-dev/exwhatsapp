@@ -56,6 +56,14 @@ pub struct Session {
     pub previous_counter: u32,
     /// remote identity public (hex 32)
     pub remote_identity: String,
+    #[serde(default)]
+    pub local_identity: String,
+    #[serde(default)]
+    pub base_public: String,
+    #[serde(default)]
+    pub one_time_id: Option<u32>,
+    #[serde(default)]
+    pub peer_signed_id: u32,
     /// true right after X3DH initiator setup — the first send must be pkmsg
     pub fresh: bool,
 }
@@ -114,7 +122,7 @@ fn unpad_random_max16(plaintext: &[u8]) -> Result<Vec<u8>, SignalError> {
         return Err(SignalError::BadMessage);
     }
     let last = plaintext[plaintext.len() - 1] as usize;
-    if last > plaintext.len() {
+    if !(1..=16).contains(&last) || last > plaintext.len() {
         return Err(SignalError::BadMessage);
     }
     Ok(plaintext[..plaintext.len() - last].to_vec())
@@ -146,9 +154,21 @@ pub fn receive_prekey_message(
     msg: &proto::SigPreKeyMessage,
     lookup: &PreKeyLookup,
 ) -> Result<Vec<u8>, SignalError> {
+    let valid = |v: &[u8]| v.len() == 32 || (v.len() == 33 && v[0] == KEY_TYPE_PREFIX);
+    if !valid(msg.base_key.as_deref().unwrap_or_default()) ||
+        !valid(msg.identity_key.as_deref().unwrap_or_default()) ||
+        lookup.identity_private.len() != 64 || lookup.signed_prekey.private.len() != 64 {
+        return Err(SignalError::BadMessage);
+    }
     let their_base = strip_key_type(msg.base_key.as_deref().ok_or(SignalError::BadMessage)?);
     let their_identity =
         strip_key_type(msg.identity_key.as_deref().ok_or(SignalError::BadMessage)?);
+
+    // Peers can repeat the prekey wrapper until they receive a reply.
+    // Continue the authenticated ratchet after consuming the one-time key.
+    if session.base_public == hex::encode(their_base) && session.remote_identity == hex::encode(their_identity) {
+        return decrypt_signal_message(session, msg.message.as_deref().ok_or(SignalError::BadMessage)?);
+    }
 
     // X3DH receiver: DH1 = DH(SPK_b, IK_a), DH2 = DH(IK_b, EK_a),
     // DH3 = DH(SPK_b, EK_a), DH4 = DH(OPK_b, EK_a) when one-time was used
@@ -158,7 +178,8 @@ pub fn receive_prekey_message(
     let dh1 = spk_b.shared_secret(&their_identity);
     let dh2 = ik_b.shared_secret(&their_base);
     let dh3 = spk_b.shared_secret(&their_base);
-    let mut sk_input = Vec::with_capacity(128);
+    // X3DH on Curve25519 prefixes the key material with 32 bytes of 0xff.
+    let mut sk_input = vec![0xff; 32];
     sk_input.extend_from_slice(&dh1);
     sk_input.extend_from_slice(&dh2);
     sk_input.extend_from_slice(&dh3);
@@ -168,20 +189,20 @@ pub fn receive_prekey_message(
     }
 
     let derived = crypto::hkdf_sha256(&sk_input, &[0u8; 32], WHISPER_TEXT, 80);
-    session.root_key = hex::encode(&derived[0..32]);
-    session.chains.push(ChainState {
-        ratchet_pub: hex::encode(their_base),
-        chain_key: hex::encode(&derived[32..64]),
-        counter: 0,
-        skipped: Vec::new(),
-    });
-    session.last_remote = hex::encode(their_base);
-    session.current_ephemeral = None;
-    session.remote_identity = hex::encode(their_identity);
-    session.fresh = false;
-
-    let inner = msg.message.as_ref().ok_or(SignalError::BadMessage)?;
-    decrypt_signal_message(session, inner)
+    // The signed prekey is the receiver's first local ratchet key. The
+    // sender's base key and first ratchet key are distinct.
+    let mut staged = Session {
+        root_key: hex::encode(&derived[..32]),
+        current_ephemeral: Some(lookup.signed_prekey.private.clone()),
+        remote_identity: hex::encode(their_identity),
+        local_identity: hex::encode(ik_b.public),
+        base_public: hex::encode(their_base),
+        ..Default::default()
+    };
+    let inner = msg.message.as_deref().ok_or(SignalError::BadMessage)?;
+    let message = decrypt_signal_message(&mut staged, inner)?;
+    *session = staged;
+    Ok(message)
 }
 
 fn priv_bytes(hex_key: &str) -> [u8; 32] {
@@ -199,12 +220,36 @@ pub fn decrypt_signal_message(
     session: &mut Session,
     wire: &[u8],
 ) -> Result<Vec<u8>, SignalError> {
+    let mut staged = session.clone();
+    let plaintext = decrypt_next(&mut staged, wire)?;
+    *session = staged;
+    Ok(plaintext)
+}
+
+fn authenticated_bytes(sender: &str, receiver: &str, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![KEY_TYPE_PREFIX];
+    bytes.extend(hex::decode(sender).unwrap_or_default());
+    bytes.push(KEY_TYPE_PREFIX);
+    bytes.extend(hex::decode(receiver).unwrap_or_default());
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+fn decrypt_next(session: &mut Session, wire: &[u8]) -> Result<Vec<u8>, SignalError> {
+    if session.local_identity.len() != 64 || session.remote_identity.len() != 64 {
+        return Err(SignalError::NoSession);
+    }
     if wire.len() < 1 + MAC_LEN {
         return Err(SignalError::BadMessage);
     }
     let (head, trailer) = wire.split_at(wire.len() - MAC_LEN);
     let sm = proto::SigSignalMessage::decode(&head[1..]).map_err(|_| SignalError::BadMessage)?;
-    let rk = strip_key_type(sm.ratchet_key.as_deref().ok_or(SignalError::BadMessage)?);
+    let ratchet = sm.ratchet_key.as_deref().ok_or(SignalError::BadMessage)?;
+    if ratchet.len() != 33 || ratchet[0] != KEY_TYPE_PREFIX || wire[0] != CIPHERTEXT_VERSION {
+        return Err(SignalError::BadMessage);
+    }
+    let rk = strip_key_type(ratchet);
+    let authenticated = authenticated_bytes(&session.remote_identity, &session.local_identity, head);
     let counter = sm.counter.ok_or(SignalError::BadMessage)?;
     let ciphertext = sm.ciphertext.as_deref().ok_or(SignalError::BadMessage)?;
     let rk_hex = hex::encode(rk);
@@ -237,10 +282,10 @@ pub fn decrypt_signal_message(
     if let Some(pos) = chain.skipped.iter().position(|(c, _)| *c == counter) {
         let mk = hex::decode(&chain.skipped[pos].1).expect("mk hex");
         chain.skipped.remove(pos);
-        return decrypt_with_message_key(&mk, head, trailer, ciphertext);
+        return decrypt_with_message_key(&mk, &authenticated, trailer, ciphertext);
     }
 
-    if chain.counter > counter {
+    if counter < chain.counter || counter - chain.counter > MAX_SKIP || counter == u32::MAX {
         return Err(SignalError::BadMessage);
     }
     // park skipped message keys (out-of-order delivery)
@@ -255,12 +300,10 @@ pub fn decrypt_signal_message(
             &[0x02],
         ));
         chain.counter += 1;
-        if chain.counter - counter > MAX_SKIP {
-            return Err(SignalError::BadMessage);
-        }
+
     }
     let mk = crypto::hmac_sha256(&hex::decode(&chain.chain_key).expect("ck"), &[0x01]);
-    let pt = decrypt_with_message_key(&mk, head, trailer, ciphertext)?;
+    let pt = decrypt_with_message_key(&mk, &authenticated, trailer, ciphertext)?;
     // advance the chain only after a verified decrypt
     chain.chain_key = hex::encode(crypto::hmac_sha256(
         &hex::decode(&chain.chain_key).expect("ck"),
@@ -321,6 +364,7 @@ pub struct RemoteBundleWithSig {
     pub signed_prekey_id: u32,
     pub signed_prekey: Vec<u8>,
     pub signed_prekey_sig: Vec<u8>,
+    pub prekey_id: Option<u32>,
     pub prekey: Option<Vec<u8>>,
 }
 
@@ -341,7 +385,8 @@ pub fn initiate_session(session: &mut Session, bundle: &RemoteBundle, our_identi
     let dh1 = our_identity.shared_secret(&their_spk);
     let dh2 = eph.shared_secret(&their_identity);
     let dh3 = eph.shared_secret(&their_spk);
-    let mut sk_input = Vec::with_capacity(128);
+    // X3DH on Curve25519 prefixes the key material with 32 bytes of 0xff.
+    let mut sk_input = vec![0xff; 32];
     sk_input.extend_from_slice(&dh1);
     sk_input.extend_from_slice(&dh2);
     sk_input.extend_from_slice(&dh3);
@@ -350,17 +395,16 @@ pub fn initiate_session(session: &mut Session, bundle: &RemoteBundle, our_identi
         sk_input.extend_from_slice(&eph.shared_secret(&their_opk));
     }
     let derived = crypto::hkdf_sha256(&sk_input, &[0u8; 32], WHISPER_TEXT, 80);
-    session.root_key = hex::encode(&derived[0..32]);
-    session.chains.push(ChainState {
-        ratchet_pub: hex::encode(eph.public),
-        chain_key: hex::encode(&derived[32..64]),
-        counter: 0,
-        skipped: Vec::new(),
-    });
-    session.current_ephemeral = Some(hex::encode(eph.private));
-    session.last_remote = hex::encode(their_spk);
-    session.remote_identity = hex::encode(their_identity);
-    session.fresh = true;
+    *session = Session {
+        root_key: hex::encode(&derived[..32]),
+        base_public: hex::encode(eph.public),
+        local_identity: hex::encode(our_identity.public),
+        remote_identity: hex::encode(their_identity),
+        last_remote: hex::encode(their_spk),
+        peer_signed_id: bundle.signed_prekey_id,
+        fresh: true,
+        ..Default::default()
+    };
 }
 
 /// Encrypt one plaintext. Creates the sending chain when the session has
@@ -420,7 +464,8 @@ pub fn encrypt_message(session: &mut Session, plaintext: &[u8]) -> EncryptOut {
     sm.encode(&mut proto_buf).expect("encode SignalMessage");
     let mut payload = vec![CIPHERTEXT_VERSION];
     payload.extend_from_slice(&proto_buf);
-    let mac = crypto::hmac_sha256(&mac, &payload);
+    let authenticated = authenticated_bytes(&session.local_identity, &session.remote_identity, &payload);
+    let mac = crypto::hmac_sha256(&mac, &authenticated);
     payload.extend_from_slice(&mac[..MAC_LEN]);
 
     EncryptOut {
@@ -607,7 +652,8 @@ pub fn load_session(store: &Store, jid: &str, device: u32) -> Option<Session> {
     let raw = store
         .load_pref(&format!("session:{}", session_key(jid, device)))
         .ok()?;
-    serde_json::from_str(&raw).ok()
+    let session: Session = serde_json::from_str(&raw).ok()?;
+    (session.local_identity.len() == 64 && session.remote_identity.len() == 64).then_some(session)
 }
 
 pub fn save_session(store: &Store, jid: &str, device: u32, session: &Session) {
@@ -695,11 +741,7 @@ mod tests {
         let out1 = encrypt_message(&mut alice, b"hello bob");
         assert_eq!(out1.enc_type, "pkmsg");
         // the wire pkmsg carries the full serialized WhisperMessage
-        // the pkmsg base key is alice's current ephemeral public
-        let alice_base = {
-            let eph = X25519Pair::from_private_bytes(&priv_bytes(alice.current_ephemeral.as_ref().unwrap()));
-            hex::decode(hex::encode(eph.public)).unwrap()
-        };
+        let alice_base = hex::decode(&alice.base_public).unwrap();
         let full = proto::SigPreKeyMessage {
             pre_key_id: Some(9),
             base_key: Some(alice_base),
@@ -710,6 +752,14 @@ mod tests {
         };
         let pt = receive_prekey_message(&mut bob, &full, &lookup).expect("bob decrypt");
         assert_eq!(pt, b"hello bob");
+
+        let repeated = proto::SigPreKeyMessage {
+            message: Some(encrypt_message(&mut alice, b"second").payload),
+            ..full
+        };
+        let consumed = PreKeyLookup { one_time: None, ..lookup };
+        assert_eq!(receive_prekey_message(&mut bob, &repeated, &consumed).unwrap(), b"second");
+        assert!(receive_prekey_message(&mut bob, &repeated, &consumed).is_err());
 
         // bob replies — his first send is a plain msg (session exists)
         let out2 = encrypt_message(&mut bob, b"hi alice");
@@ -756,7 +806,7 @@ mod tests {
             identity_private: hex::encode(bob_identity.private),
         };
         let out1 = encrypt_message(&mut alice, b"first");
-        let alice_base = alice.chains[0].ratchet_pub.clone();
+        let alice_base = alice.base_public.clone();
         let full = proto::SigPreKeyMessage {
             pre_key_id: None,
             base_key: Some(hex::decode(&alice_base).unwrap()),

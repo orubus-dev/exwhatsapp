@@ -32,6 +32,9 @@ pub struct Creds {
     #[serde(default)]
     pub registration_id: u32,
     pub adv_secret_key: String, // base64
+    // Signed public companion identity for initial direct-message stanzas.
+    #[serde(default)]
+    pub device_identity: String, // hex encoded ADVSignedDeviceIdentity
     #[serde(default)]
     pub next_prekey_id: u32,
     #[serde(default)]
@@ -72,6 +75,7 @@ impl Creds {
             ]) & 16383) as u32,
             adv_secret_key: b64(&crypto::random_bytes(32)),
             next_prekey_id: 1,
+            device_identity: String::new(),
             registered: false,
             pairing_code: None,
             me: None,

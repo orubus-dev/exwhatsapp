@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.notify.NotificationEngine
 import android.app.Activity
 import android.app.Instrumentation
 import android.database.sqlite.SQLiteDatabase
@@ -47,15 +48,57 @@ class HistoryChecks : Instrumentation() {
             check(HistoryReader.number("12025550122:8@s.whatsapp.net") == "+12025550122")
             check(HistoryReader.number("12025550122@lid") == null)
             check(reader.totals() == HistoryReader.Totals(2,205,1,1))
+            val alias = mapOf(chat to "12025550122@s.whatsapp.net")
+            check(reader.chats(alias).first().phone == "+12025550122")
+            check(reader.chats(matches=alias).first().localMatch)
+            check(HistoryReader.preview("text","sample",true,false) == "Deleted · sample")
+            check(HistoryReader.preview("text","sample",true,true) == "Message deleted")
+            out.putString("contacts","passed")
             val first = reader.page(chat)
             val second = reader.page(chat,requireNotNull(first.older))
             val last = reader.page(chat,requireNotNull(second.older))
             check(last.older == null && (last.messages + second.messages + first.messages).map { it.id.toInt() } == (0..204).toList())
             out.putString("paging","passed")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.execSQL("UPDATE messages SET sender='2345678999:4@lid' WHERE id='0'")
+                db.execSQL("INSERT INTO prefs VALUES('number:2345678999@lid','12025550122@s.whatsapp.net')")
+            }
+            val sender = reader.groupSenders(chat,emptyMap(),emptyMap(),emptyMap()).getValue(chat)
+            check(sender.filter(Char::isDigit)=="12025550122" && sender.contains("Test name"))
+            out.putString("groupLabels","passed")
+            val nm = targetContext.getSystemService(android.app.NotificationManager::class.java)
+            val settings = ExwaPrefs(targetContext)
+            val testId = java.util.UUID.randomUUID().toString()
+            suspend fun emit(kind: String, payload: org.json.JSONObject) {
+                NotificationEngine.handle(org.json.JSONObject().put("event",kind)
+                    .put("data",payload.put("id",testId)),targetContext,settings)
+                kotlinx.coroutines.delay(350)
+            }
+            fun active(tag: String) = nm.activeNotifications.any { it.tag == "$tag-$testId" }
+            try {
+                emit("message.new",org.json.JSONObject().put("chatId",chat).put("muted",true))
+                check(!active("msg"))
+                emit("message.new",org.json.JSONObject().put("chatId",chat).put("body","Local notification test"))
+                check(active("msg"))
+                emit("message.update",org.json.JSONObject().put("deleted",true))
+                check(!active("msg"))
+                emit("call.alert",org.json.JSONObject().put("ringing",true))
+                check(active("call"))
+                emit("call.alert",org.json.JSONObject().put("ringing",false))
+                check(!active("call"))
+                out.putString("alerts","passed")
+            } finally {
+                nm.cancel("msg-$testId",2)
+                nm.cancel("call-$testId",2)
+            }
             val key = ByteArray(32) { 9 }
             // Independently generated HKDF/AES-CBC/HMAC vector.
             val vector = android.util.Base64.decode("EmfjfFlQ/xO2lL/4dvJ0e6eW+eLG8kb1szE=",0)
             check(String(StickerMedia.open(key,vector)) == "test sticker")
+            val audio = android.util.Base64.decode("S+w/+DVQIKgHwjCJOTxdzvSenNDL10LV2/Y=",0)
+            check(String(StickerMedia.open(key,audio,true)) == "test audio")
+            check(runCatching { StickerMedia.open(key,audio) }.isFailure)
+            out.putString("audio","passed")
             vector[4] = 1
             check(runCatching { StickerMedia.open(key,vector) }.isFailure)
             val dir = targetContext.filesDir.resolve("media").apply { mkdirs() }
@@ -86,17 +129,34 @@ class HistoryChecks : Instrumentation() {
                     val chats = " FROM chats WHERE jid != 'status@broadcast'"
                     count("conversations", "SELECT COUNT(*)" + chats)
                     count("archived", "SELECT COUNT(*)" + chats + " AND archived=1")
+                    count("groupAuthors", "SELECT count(distinct sender) FROM messages WHERE chat_id LIKE '%@g.us' AND from_me=0 AND sender<>''")
+                    count("groupPhones", "SELECT count(distinct sender) FROM messages WHERE chat_id LIKE '%@g.us' AND from_me=0 AND sender LIKE '%@s.whatsapp.net'")
+                    count("groupMissing", "SELECT count(*) FROM messages WHERE chat_id LIKE '%@g.us' AND from_me=0 AND sender=''")
+                    count("groupMapped", "SELECT count(distinct sender) FROM messages WHERE chat_id LIKE '%@g.us' AND from_me=0 AND sender LIKE '%@lid' AND EXISTS (SELECT 1 FROM prefs WHERE k='number:'||sender)")
                     count("groups", "SELECT COUNT(*)" + chats + " AND jid LIKE '%@g.us'")
                     count("phoneIds", "SELECT COUNT(*)" + chats + " AND jid LIKE '%@s.whatsapp.net'")
                     count("privateIds", "SELECT COUNT(*)" + chats + " AND jid LIKE '%@lid'")
                     count("unnamed", "SELECT COUNT(*)" + chats + " AND trim(name)=''")
                     count("noPreview", "SELECT COUNT(*)" + chats + " AND trim(last_message)=''")
+                    val active = " AND EXISTS(SELECT 1 FROM messages WHERE chat_id=jid AND (trim(body)<>'' OR kind<>'text' OR deleted<>0 OR view_once<>0))"
+                    count("activePhones", "SELECT COUNT(*)" + chats + active + " AND jid LIKE '%@s.whatsapp.net'")
+                    count("activePrivate", "SELECT COUNT(*)" + chats + active + " AND jid LIKE '%@lid'")
+                    count("unresolved", "SELECT COUNT(*)" + chats + active + " AND jid LIKE '%@lid' AND trim(name)='' AND NOT EXISTS(SELECT 1 FROM prefs WHERE k='contact:'||jid AND trim(v)<>'')")
+                    count("numberMappings", "SELECT COUNT(*) FROM prefs WHERE k LIKE 'number:%@lid' AND v LIKE '%@s.whatsapp.net'")
+                    count("numberContacts", "SELECT COUNT(*) FROM prefs WHERE k LIKE 'contact:%@s.whatsapp.net'")
+                    count("privateContacts", "SELECT COUNT(*) FROM prefs WHERE k LIKE 'contact:%@lid'")
+                    count("pairedNumbers", "SELECT COUNT(*) FROM prefs WHERE k LIKE 'contact:%@lid' AND v LIKE '%@s.whatsapp.net'")
+                    count("inboxPhones", "SELECT COUNT(*)" + chats + active + " AND jid LIKE '%@s.whatsapp.net' AND archived=0")
+                    count("inboxPrivate", "SELECT COUNT(*)" + chats + active + " AND jid LIKE '%@lid' AND archived=0")
+                    count("deleted", "SELECT COUNT(*) FROM messages WHERE deleted<>0")
+                    count("kept", "SELECT COUNT(*) FROM messages WHERE deleted<>0 AND trim(body)<>''")
                     count("noRows", "SELECT COUNT(*)" + chats + " AND NOT EXISTS(SELECT 1 FROM messages WHERE chat_id=jid)")
                     count("noVisibleRows", "SELECT COUNT(*)" + chats + " AND NOT EXISTS(SELECT 1 FROM messages WHERE chat_id=jid AND (trim(body)<>'' OR kind<>'text' OR deleted<>0 OR view_once<>0))")
                     count("over100", "SELECT COUNT(*)" + chats + " AND (SELECT COUNT(*) FROM messages WHERE chat_id=jid)>100")
                     count("rows", "SELECT COUNT(*) FROM messages")
                     count("status", "SELECT COUNT(*) FROM messages WHERE chat_id='status@broadcast'")
                     count("blankText", "SELECT COUNT(*) FROM messages WHERE kind='text' AND trim(body)=''")
+                    count("voiceNotes", "SELECT COUNT(*) FROM messages WHERE kind IN ('ptt','audio')")
                     count("stickers", "SELECT COUNT(*) FROM messages WHERE kind='sticker'")
                     count("localStickers", "SELECT COUNT(*) FROM messages WHERE kind='sticker' AND meta LIKE '%localPath%'")
                     count("fetchableStickers", "SELECT COUNT(*) FROM messages WHERE kind='sticker' AND meta LIKE '%directPath%' AND meta LIKE '%mediaKey%'")
@@ -111,6 +171,17 @@ class HistoryChecks : Instrumentation() {
                             buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
                         }
                     }
+                    val audio = SQLiteDatabase.openDatabase(file.path,null,flags) { }.use { db ->
+                        db.rawQuery("""SELECT meta FROM messages WHERE kind IN ('ptt','audio') AND deleted=0
+                            AND view_once=0 AND meta LIKE '%mediaKey%' ORDER BY ts DESC LIMIT 1""",null).use {
+                            if (it.moveToFirst()) it.getString(0) else null
+                        }
+                    }
+                    if(audio!=null) {
+                        val msg = app.orubus.exwa.data.Message("", "",false,0,"","ptt",meta=audio)
+                        val verified = runCatching { runBlocking { StickerMedia.mediaBytes(targetContext,msg).isNotEmpty() } }
+                        out.putBoolean("audioVerified",verified.getOrDefault(false))
+                    }
                     out.putInt("sampleSize",metadata.size)
                     runBlocking {
                         metadata.forEach { meta ->
@@ -124,6 +195,9 @@ class HistoryChecks : Instrumentation() {
                     }
                 }
                 val reader = HistoryReader(targetContext)
+                val labels = runBlocking { reader.chats() }
+                out.putInt("activeNumbers", labels.count { it.hasContent && it.phone != null })
+                out.putInt("savedNames", labels.count { it.hasContent && it.phone != null && !it.name.startsWith("+") })
                 val totals = runBlocking { reader.totals() }
                 out.putLong("displayable",totals.messages)
                 out.putLong("visibleChats",totals.chats - totals.empty)
@@ -134,6 +208,13 @@ class HistoryChecks : Instrumentation() {
                     else -> "unknown"
                 })
             }
+            val intent = android.content.Intent(targetContext, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivitySync(intent)
+            val ping = runBlocking { app.orubus.exwa.data.CoreBus.request("ping") }
+            check(ping.optBoolean("ok"))
+            out.putString("ipc","passed")
+            out.putBoolean("registered",ping.getJSONObject("result").optBoolean("registered"))
             finish(Activity.RESULT_OK,out)
         } catch (e: Throwable) {
             out.putString("error",e.javaClass.simpleName)

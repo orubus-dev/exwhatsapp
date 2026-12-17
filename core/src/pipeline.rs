@@ -25,7 +25,7 @@ fn jid_user(jid: &str) -> &str {
 }
 
 fn same_user(a: &str, b: &str) -> bool {
-    jid_user(a) == jid_user(b)
+    strip_device(a) == strip_device(b)
 }
 
 /// Port of baileys decodeMessageNode — chat/author/from-me resolution
@@ -127,6 +127,7 @@ pub fn payload_prekey_message(payload: &[u8]) -> Option<proto::SigPreKeyMessage>
 // ---------------- message extraction ----------------
 
 pub struct Extracted {
+    pub view_once: bool,
     pub body: String,
     pub kind: String,
     pub meta: serde_json::Value,
@@ -137,7 +138,8 @@ pub struct Extracted {
 }
 
 /// Flatten FutureProof wrappers (viewOnce/ephemeral/edited).
-fn unwrap_message(m: &proto::Message, depth: usize) -> proto::Message {
+fn unwrap_message(m: &proto::Message, depth: usize, once: &mut bool) -> proto::Message {
+    *once |= m.view_once_message.is_some() || m.view_once_message_v2.is_some();
     if depth > 4 {
         return m.clone();
     }
@@ -151,15 +153,17 @@ fn unwrap_message(m: &proto::Message, depth: usize) -> proto::Message {
     .flatten()
     {
         if let Some(inner) = &key.message {
-            return unwrap_message(inner, depth + 1);
+            return unwrap_message(inner, depth + 1, once);
         }
     }
     m.clone()
 }
 
 pub fn extract_message(m: &proto::Message) -> Extracted {
-    let m = unwrap_message(m, 0);
+    let mut view_once = false;
+    let m = unwrap_message(m, 0, &mut view_once);
     let mut e = Extracted {
+        view_once,
         body: String::new(),
         kind: "text".into(),
         meta: serde_json::json!({}),
@@ -169,6 +173,10 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
         skd: None,
     };
 
+    if view_once {
+        e.kind = "view_once".into();
+        return e;
+    }
     if let Some(skd) = &m.sender_key_distribution_message {
         e.skd = Some(skd.clone());
     }
@@ -335,7 +343,7 @@ fn fetch_and_decrypt_media(url: &str, media_key: &[u8], info: &str) -> Result<Ve
 }
 
 /// HKDF "WhatsApp <class> Keys" -> (iv 16, cipher 32, mac 32)
-fn media_keys(media_key: &[u8], info: &str) -> ([u8; 16], [u8; 32], [u8; 32]) {
+pub(crate) fn media_keys(media_key: &[u8], info: &str) -> ([u8; 16], [u8; 32], [u8; 32]) {
     // HKDF info uses WhatsApp's class names, not the wire/media-type ids
     let class = match info {
         "md-msg-hist" | "history" | "History" => "History",

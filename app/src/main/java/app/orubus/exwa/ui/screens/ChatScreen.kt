@@ -37,7 +37,18 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -149,21 +160,51 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val ownNumber by prefs.phone.collectAsStateWithLifecycle(initialValue = "")
     androidx.activity.compose.BackHandler(enabled = selected != null) { selected = null }
     var replyTo by remember { mutableStateOf<Message?>(null) }
+    val composerFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val indexed = remember(messages) { messages.associateBy { it.id } }
+    fun startReply(target: Message) {
+        if (target.deleted || target.viewOnce || sending || editing != null) return
+        replyTo = target
+        selected = null
+        composerFocus.requestFocus()
+        keyboard?.show()
+    }
     val chatTitle = chat?.name ?: HistoryReader.title(chatId, "")
     val subtitle = when {
         chatId.endsWith("@g.us") -> "Group"
-        chat?.phone != null -> chat.phone
+        chat?.phone != null && chat.localMatch -> "Local match · " + HistoryReader.formatted(chat.phone)
+        chat?.phone != null && chatTitle.startsWith("+") -> chat.profile.takeIf { it.isNotBlank() }?.let { "~$it" } ?: "Direct chat"
+        chat?.phone != null -> HistoryReader.formatted(chat.phone)
+        chatId.endsWith("@lid") -> "Tap to match a contact"
         else -> "Number unavailable"
     }
     var rename by remember(chatId) { mutableStateOf(false) }
-    if (rename) {
+    var picking by remember(chatId) { mutableStateOf(false) }
+    if (picking) ContactPicker(onCancel = { picking = false }, onPick = { match ->
+        scope.launch {
+            prefs.matchNumber(chatId, match.jid)
+            prefs.label(chatId, "")
+            picking = false
+            rename = false
+        }
+    })
+    if (rename && !picking) {
         var name by remember { mutableStateOf(chatTitle) }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { rename = false },
             title = { Text("Chat details") },
             text = {
                 Column {
-                    Text(subtitle, modifier = Modifier.padding(bottom = 14.dp))
+                    Text(chat?.phone?.let { HistoryReader.formatted(it) } ?: if (chatId.endsWith("@lid"))
+                        "This transfer did not include the phone number." else subtitle,
+                        modifier = Modifier.padding(bottom = 14.dp))
+                    if (chatId.endsWith("@lid") && (chat?.phone == null || chat.localMatch)) {
+                        TextButton(onClick = { picking = true }) { Text("Match an imported contact") }
+                        if (chat?.localMatch == true) TextButton(onClick = {
+                            scope.launch { prefs.matchNumber(chatId, null); rename = false }
+                        }) { Text("Remove local match") }
+                    }
                     androidx.compose.material3.OutlinedTextField(
                         name, { name = it.take(80) }, singleLine = true, label = { Text("Name on this device") })
                 }
@@ -193,6 +234,14 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val ctx = LocalContext.current
     val history = remember(ctx) { HistoryReader(ctx) }
     val listState = rememberLazyListState()
+    var authors by remember(chatId) { mutableStateOf(emptyMap<String,String>()) }
+    suspend fun refreshAuthors() {
+        if (!chatId.endsWith("@g.us")) return
+        try {
+            authors = history.groupSenders(chatId,aliases,prefs.localMatches.first(),prefs.labels.first())
+        } catch (_: android.database.sqlite.SQLiteException) { /* keep existing labels */ }
+    }
+    LaunchedEffect(chatId, aliases, memberNames) { refreshAuthors() }
     var older by remember(chatId) { mutableStateOf<HistoryReader.Anchor?>(null) }
     var firstLoad by remember(chatId) { mutableStateOf(true) }
     var failed by remember(chatId) { mutableStateOf(false) }
@@ -243,12 +292,14 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             when (ev.optString("event")) {
                 "message.new" -> {
                     val msg = data?.let { Json.eventToMessage(it) } ?: return@collect
-                    if (msg.chatId == chatId && msg.kind == "sticker") loadPage(false)
+                    if (msg.chatId == chatId && !msg.fromMe) refreshAuthors()
+                    if (msg.chatId == chatId && msg.kind in setOf("sticker","ptt","audio")) loadPage(false)
                     else if (msg.chatId == chatId && messages.none { it.id == msg.id } &&
                         (msg.kind != "text" || msg.body.isNotBlank() || msg.deleted || msg.viewOnce)) {
                         messages = messages + msg
                     }
                 }
+                "chats.updated" -> refreshAuthors()
                 "message.status" -> {
                     val mid = data?.optString("id").orEmpty()
                     val st = data?.optString("status").orEmpty()
@@ -260,12 +311,15 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     val mid = data?.optString("id").orEmpty()
                     if (data != null && mid.isNotEmpty()) {
                         val deleted = data?.optBoolean("deleted") ?: false
+                        if (deleted && replyTo?.id == mid) replyTo = null
                         val body = data?.optString("body").orEmpty()
                         val edited = data?.optBoolean("edited") ?: false
                         val reactions = data?.optString("reactions").orEmpty()
                         messages = messages.map {
                             when {
-                                it.id == mid && deleted -> it.copy(deleted = true)
+                                it.id == mid && deleted -> it.copy(deleted = true,
+                                    body = if (data.optBoolean("kept") && !it.fromMe && !it.viewOnce && it.kind == "text") it.body else "",
+                                    meta = "", reactions = "")
                                 it.id == mid && body.isNotEmpty() -> it.copy(body = body, edited = edited)
                                 it.id == mid && reactions.isNotEmpty() -> it.copy(reactions = reactions)
                                 else -> it
@@ -318,7 +372,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                Avatar(chatTitle, size = 38.dp, accentIndex = chatId.hashCode())
+                if (chat != null) app.orubus.exwa.ui.components.ChatAvatar(chat,38.dp) else Avatar(chatTitle,38.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f).clickable { rename = true }) {
                     Text(
@@ -349,16 +403,23 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             ) {
                 item { Spacer(Modifier.height(6.dp)) }
                 items(messages.asReversed(), key = { it.id }) { msg ->
-                    val author = if (chatId.endsWith("@g.us") && !msg.fromMe && msg.sender.isNotBlank()) {
-                        val id = msg.sender.replaceBefore('@', msg.sender.substringBefore('@').substringBefore(':'))
-                        memberNames[id] ?: HistoryReader.title(id, msg.senderName,
-                            HistoryReader.number(id) ?: aliases[id]?.let { HistoryReader.number(it) })
+                    val author = if (chatId.endsWith("@g.us") && !msg.fromMe) {
+                        val id = HistoryReader.base(msg.sender)
+                        if (id.isEmpty()) "Sender unavailable" else authors[id] ?: HistoryReader.number(id)?.let {
+                            HistoryReader.formatted(it)
+                        } ?: memberNames[id] ?: HistoryReader.title(id,msg.senderName)
                     } else null
-                    MessageBubble(
-                        msg = msg, author = author,
-                        accent = accent,
-                        onLongPress = { selected = msg }
-                    )
+                    val quoteId = remember(msg.meta) {
+                        if ("quoted" in msg.meta) runCatching {
+                            JSONObject(msg.meta).optJSONObject("quoted")?.optString("stanzaId")
+                        }.getOrNull() else null
+                    }
+                    SwipeReply(msg, enabled = editing == null && !sending, onReply = { startReply(msg) }) {
+                        MessageBubble(
+                            msg = msg, author = author, quote = quoteId?.let { indexed[it] },
+                            hasQuote = !quoteId.isNullOrEmpty(), onLongPress = { selected = msg }
+                        )
+                    }
                 }
                 if (failed) item {
                     TextButton(onClick = { scope.launch { loadPage(older != null) } }) { Text("Couldn’t load history · Retry") }
@@ -396,7 +457,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             Modifier
                                 .padding(top = 6.dp)
                                 .fillMaxWidth()
-                                .background(cp.hairline.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .background(cp.hairline, RoundedCornerShape(12.dp))
                                 .padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -407,15 +468,17 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                     .background(accent)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(if (editing != null) "Editing message" else q.body.take(60), fontSize = 12.sp, color = cp.textDim, maxLines = 1)
+                            Column(Modifier.weight(1f)) {
+                                Text(if (editing != null) "Editing message" else if (q.fromMe) "You" else authors[HistoryReader.base(q.sender)] ?: chatTitle,
+                                    fontSize = 12.sp, color = accent, maxLines = 1)
+                                Text(HistoryReader.preview(q.kind,q.body,q.deleted,q.viewOnce),
+                                    fontSize = 13.sp, color = cp.text, maxLines = 2)
                             }
-                            Spacer(Modifier.weight(1f))
                             Icon(
-                                Icons.Filled.Delete, "cancel reply",
+                                Icons.Filled.Close, "Cancel reply or edit",
                                 tint = cp.textDim,
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .combinedClickableCompat(onClick = { if (editing != null) input = ""; editing = null; replyTo = null })
                             )
@@ -431,6 +494,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(composerFocus)
                             .padding(vertical = 11.dp),
                         decorationBox = { inner ->
                             Box {
@@ -443,14 +507,22 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     )
                 }
                 Spacer(Modifier.width(7.dp))
-                Box(
+                if (input.isBlank() && editing == null && replyTo == null &&
+                    (chatId.endsWith("@lid") || chatId.endsWith("@s.whatsapp.net"))) {
+                    VoiceRecorder(chatId, accent, onSent = {
+                        sendError = null
+                        scope.launch { loadPage(false) }
+                    }, onError = { sendError = it })
+                } else Box(
                     Modifier
                         .size(42.dp)
                         .clip(CircleShape)
                         .background(accent)
                         .combinedClickableCompat(onClick = {
                             val text = input.trim()
-                            if (text.isNotEmpty() && !sending) {
+                            if (text.isNotEmpty() && chatId.endsWith("@g.us")) {
+                                sendError = "Group sending isn’t supported in this build. Your draft is saved here."
+                            } else if (text.isNotEmpty() && !sending) {
                                 val quote = replyTo
                                 val edit = editing
                                 val payload = JSONObject().put("text", text)
@@ -514,7 +586,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             ) {
                 Column(Modifier.navigationBarsPadding().padding(16.dp).verticalScroll(rememberScrollState())) {
                     // reaction bar — the glass pill with 7 emoji + more
-                    Row(
+                    if (!target.deleted) Row(
                         Modifier
                             .glassPanel(RoundedCornerShape(32.dp), dark = LocalPal.current.dark, intensity = 1.3f)
                             .background(LocalPal.current.surfaceHi.copy(alpha = 0.80f), RoundedCornerShape(32.dp))
@@ -554,16 +626,13 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             .background(LocalPal.current.surfaceHi.copy(alpha = 0.88f), RoundedCornerShape(30.dp))
                             .padding(vertical = 8.dp)
                     ) {
-                        MessageMenuRow(Icons.Filled.Reply, "Reply") {
-                            editing = null
-                            replyTo = target
-                            selected = null
-                        }
-                        MessageMenuRow(Icons.Filled.ContentCopy, "Copy") {
+                        if (!target.deleted && !target.viewOnce && !sending && editing == null)
+                            MessageMenuRow(Icons.AutoMirrored.Filled.Reply, "Reply") { startReply(target) }
+                        if (target.body.isNotBlank() && !target.viewOnce) MessageMenuRow(Icons.Filled.ContentCopy, "Copy") {
                             clipboard.setText(AnnotatedString(target.body))
                             selected = null
                         }
-                        if (target.fromMe) {
+                        if (target.fromMe && target.kind == "text" && !target.deleted) {
                             MessageMenuRow(Icons.Filled.Check, "Edit") {
                                 editing = target
                                 input = target.body
@@ -602,7 +671,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                         return@launch
                                     }
                                     messages = messages.map {
-                                        if (it.id == target.id) it.copy(deleted = true) else it
+                                        if (it.id == target.id) it.copy(deleted = true, body = "", meta = "") else it
                                     }
                                 }
                                 selected = null
@@ -636,9 +705,46 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     }
 }
 
+@Composable
+private fun SwipeReply(message: Message, enabled: Boolean, onReply: () -> Unit, content: @Composable () -> Unit) {
+    if (!enabled || message.deleted || message.viewOnce) {
+        content()
+        return
+    }
+    val haptic = LocalHapticFeedback.current
+    val reply by rememberUpdatedState(onReply)
+    var drag by remember(message.id) { mutableFloatStateOf(0f) }
+    val threshold = with(androidx.compose.ui.platform.LocalDensity.current) { 60.dp.toPx() }
+    Box(Modifier.fillMaxWidth().pointerInput(message.id, threshold) {
+        detectHorizontalDragGestures(
+            onDragCancel = { drag = 0f },
+            onDragEnd = {
+                val shouldReply = drag >= threshold
+                drag = 0f
+                if (shouldReply) reply()
+            }
+        ) { _, delta ->
+            val before = drag
+            drag = (drag + delta).coerceIn(0f, threshold * 1.4f)
+            if (before < threshold && drag >= threshold) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+        }
+    }) {
+        if (drag > 0f) {
+            Icon(Icons.AutoMirrored.Filled.Reply, null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.align(Alignment.CenterStart)
+                    .graphicsLayer { alpha = (drag / threshold).coerceIn(0f, 1f) }
+                    .size(32.dp).background(MaterialTheme.colorScheme.primary, CircleShape).padding(6.dp))
+        }
+        Box(Modifier.graphicsLayer { translationX = drag }) { content() }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(msg: Message, author: String?, accent: Color, onLongPress: () -> Unit) {
+private fun MessageBubble(msg: Message, author: String?, quote: Message?, hasQuote: Boolean, onLongPress: () -> Unit) {
     val mine = msg.fromMe
     val cp = chatPal(LocalPal.current.dark)
 
@@ -653,7 +759,8 @@ private fun MessageBubble(msg: Message, author: String?, accent: Color, onLongPr
         Modifier.fillMaxWidth().padding(vertical = 1.dp),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
     ) {
-        if (msg.deleted) {
+        val retained = msg.deleted && !msg.fromMe && !msg.viewOnce && msg.kind == "text" && msg.body.isNotBlank()
+        if (msg.deleted && !retained) {
             // iOS deleted-message pill
             Row(
                 Modifier
@@ -710,9 +817,22 @@ private fun MessageBubble(msg: Message, author: String?, accent: Color, onLongPr
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 Column {
+                    if (hasQuote && !msg.deleted && !msg.viewOnce) {
+                        Text(quote?.let { HistoryReader.preview(it.kind, it.body, it.deleted, it.viewOnce) }
+                            ?: "Quoted message", color = if (mine) onOut else cp.text, fontSize = 13.sp,
+                            maxLines = 2, modifier = Modifier.background(cp.hairline, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp))
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    if (retained) Text("Deleted by sender · Kept on this device", fontSize = 11.sp,
+                        color = cp.textDim, fontStyle = FontStyle.Italic)
                     if (author != null) Text(author, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                         color = if (LocalPal.current.dark) Color(0xFF8BCCEF) else Color(0xFF156675))
-                    Text(
+                    if (!msg.viewOnce && !msg.deleted && msg.kind in setOf("audio","ptt")) {
+                        val ctx = LocalContext.current
+                        val seconds = remember(msg.meta) { runCatching { JSONObject(msg.meta).optInt("seconds") }.getOrDefault(0) }
+                        VoicePlayer(if (mine) onOut else cp.text, seconds) { StickerMedia.mediaBytes(ctx,msg) }
+                    } else Text(
                         if (msg.viewOnce) "View once" else msg.body.ifBlank { HistoryReader.preview(msg.kind,"",false,false) },
                         color = if (mine) onOut else cp.text,
                         fontSize = 15.sp,
@@ -731,9 +851,9 @@ private fun MessageBubble(msg: Message, author: String?, accent: Color, onLongPr
                         if (mine) {
                             Spacer(Modifier.width(3.dp))
                             Icon(
-                                if (msg.status == "read") Icons.Filled.DoneAll else Icons.Filled.Check,
+                                if (msg.status in setOf("delivered","read","played")) Icons.Filled.DoneAll else Icons.Filled.Check,
                                 contentDescription = msg.status,
-                                tint = if (msg.status == "read") Color(0xFF53BDEB)
+                                tint = if (msg.status == "read" || msg.status == "played") Color(0xFF53BDEB)
                                        else onOut.copy(alpha = 0.72f),
                                 modifier = Modifier.size(13.dp)
                             )

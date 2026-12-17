@@ -10,6 +10,8 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="datastore" />
+        <exclude domain="file" path="engine_port" />
+        <exclude domain="file" path="engine_port.tmp" />
         <exclude domain="file" path="exwa.db" />
         <exclude domain="file" path="exwa.db-wal" />
         <exclude domain="file" path="exwa.db-shm" />
@@ -21,6 +23,8 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore" />
+        <exclude domain="file" path="engine_port" />
+        <exclude domain="file" path="engine_port.tmp" />
         <exclude domain="file" path="exwa.db" />
         <exclude domain="file" path="exwa.db-wal" />
         <exclude domain="file" path="exwa.db-shm" />

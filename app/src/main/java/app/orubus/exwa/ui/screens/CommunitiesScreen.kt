@@ -63,7 +63,7 @@ fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings:
                             .clickable { openChat(g.id) }.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(g.name.ifBlank { g.id }, accentIndex = g.id.hashCode())
+                        app.orubus.exwa.ui.components.ChatAvatar(g,46.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(

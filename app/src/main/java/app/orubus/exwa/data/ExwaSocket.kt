@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicLong
  *   response <- {"id":"u12","ok":true,"result":{...}}
  *   event    <- {"event":"message.new","data":{...}}
  */
-class ExwaSocket(val port: Int) {
+class ExwaSocket(val port: Int, internal val ipcKey: String) {
 
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -85,7 +85,8 @@ class ExwaSocket(val port: Int) {
         var backoff = 500L
         while (shouldRun && scope.isActive) {
             val opened = CompletableDeferred<Boolean>()
-            val request = Request.Builder().url("ws://127.0.0.1:$port/api").build()
+            val request = Request.Builder().url("ws://127.0.0.1:$port/api")
+                .header("Authorization", "Bearer $ipcKey").build()
             val socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     ws = webSocket
@@ -134,7 +135,9 @@ class ExwaSocket(val port: Int) {
     }
 
     private fun emitEvent(obj: JSONObject) {
-        scope.launch { _events.emit(obj) }
+        // WebSocket callbacks are ordered. Do not schedule events on independent
+        // coroutines where an update or call termination could overtake its offer.
+        if (!_events.tryEmit(obj)) kotlinx.coroutines.runBlocking { _events.emit(obj) }
     }
 
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {

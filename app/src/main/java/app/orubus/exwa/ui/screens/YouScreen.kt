@@ -82,17 +82,11 @@ import org.json.JSONObject
  * exwa control surface (privacy, accent, theme, engine, OTA).
  */
 @Composable
-fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
+fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat: (String) -> Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     val phone by prefs.phone.collectAsStateWithLifecycle(initialValue = "")
-    val antiDelete by prefs.antiDelete.collectAsStateWithLifecycle(initialValue = true)
-    val viewOnce by prefs.viewOnce.collectAsStateWithLifecycle(initialValue = true)
-    val hideReceipts by prefs.hideReceipts.collectAsStateWithLifecycle(initialValue = true)
-    val ghostLastSeen by prefs.ghostLastSeen.collectAsStateWithLifecycle(initialValue = true)
-    val statusBypass by prefs.statusBypass.collectAsStateWithLifecycle(initialValue = true)
-    val stickerSound by prefs.stickerSound.collectAsStateWithLifecycle(initialValue = true)
     val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val uiMode by prefs.uiMode.collectAsStateWithLifecycle(initialValue = "glass")
@@ -110,6 +104,7 @@ fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
     val featureStore = remember { app.orubus.exwa.features.FeatureStore(ctx) }
 
     val wallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
+    val statusAlerts by prefs.statusAlerts.collectAsStateWithLifecycle(initialValue = false)
     val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
     var totals by remember { mutableStateOf<app.orubus.exwa.data.HistoryReader.Totals?>(null) }
     LaunchedEffect(ctx, featureOpen) {
@@ -140,6 +135,7 @@ fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
             "reminders" -> app.orubus.exwa.features.RemindersScreen(featureStore) { featureOpen = null }
             "notes" -> app.orubus.exwa.features.NotesScreen(featureStore) { featureOpen = null }
             "labels" -> app.orubus.exwa.features.LabelsScreen(featureStore) { featureOpen = null }
+            "search" -> app.orubus.exwa.features.SearchScreen(chats, openChat) { featureOpen = null }
             "export" -> app.orubus.exwa.features.ExportScreen { featureOpen = null }
             "automation" -> app.orubus.exwa.features.AutomationScreen(featureStore, prefs) { featureOpen = null }
             "gallery" -> app.orubus.exwa.features.MediaGalleryScreen { featureOpen = null }
@@ -154,19 +150,6 @@ fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
             val version = CoreBus.request("ping").getJSONObject("result").getString("version")
             "Running · core $version"
         }.getOrDefault("Connecting…")
-        // push current privacy flags to the core on open
-        runCatching {
-            CoreBus.request(
-                "privacy.set",
-                JSONObject()
-                    .put("antiDelete", antiDelete)
-                    .put("viewOnce", viewOnce)
-                    .put("hideReadReceipts", hideReceipts)
-                    .put("ghostLastSeen", ghostLastSeen)
-                    .put("statusBypass", statusBypass)
-                    .put("stickerSound", stickerSound)
-            )
-        }
     }
 
     // ---- real profile sync ------------------------------------------------
@@ -219,13 +202,13 @@ fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
         item {
             val p = LocalPal.current
             val hub = listOf(
-                Triple("vault", "Hidden Chat Vault", "PIN / pattern / biometric"),
+                Triple("vault", "Hidden Chat Vault", "PIN protection"),
                 Triple("privacy", "Privacy Hub", "lock · previews · DND · profiles"),
                 Triple("automation", "Automation", "workflows · focus · logs"),
                 Triple("reminders", "Reminders", "never miss the follow-up"),
                 Triple("notes", "Notes & Labels", "private notes, contact labels"),
                 Triple("gallery", "Media & Storage", "gallery · analyser · duplicates"),
-                Triple("export", "Search & Export", "find anything, take it with you"),
+                Triple("export", "Export chat", "save or share a conversation"),
             )
             Column(
                 Modifier
@@ -361,13 +344,17 @@ fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
                     featureOpen = "privacy"
                 }
                 Divider()
-                CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "export" }
+                CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "search" }
                 Divider()
                 CardRow(Icons.Filled.Palette, "Appearance", expandable = expanded == "appearance") {
                     expanded = if (expanded == "appearance") null else "appearance"
                 }
                 Divider()
-                CardRow(Icons.Filled.Notifications, "Notifications") {
+                ToggleRow("Status alerts", "Notify me about new status updates", statusAlerts) { value ->
+                    scope.launch { prefs.setStatusAlerts(value) }
+                }
+                Divider()
+                CardRow(Icons.Filled.Notifications, "Notifications", subtitle = "Messages, calls and status updates") {
                     ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName))
                 }

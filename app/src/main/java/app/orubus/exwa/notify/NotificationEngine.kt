@@ -65,7 +65,7 @@ object NotificationEngine {
         scope = null
     }
 
-    private suspend fun handle(ev: JSONObject, ctx: Context, prefs: ExwaPrefs) {
+    internal suspend fun handle(ev: JSONObject, ctx: Context, prefs: ExwaPrefs) {
         val event = ev.optString("event")
         val data = ev.optJSONObject("data") ?: JSONObject()
         when (event) {
@@ -107,18 +107,34 @@ object NotificationEngine {
                     channel = CH_SYSTEM
                 )
             }
-            "message.new" -> {
-                val id = data.optString("id")
+            "message.update" -> {
+                if (data.optBoolean("deleted") && !data.optBoolean("kept"))
+                    ctx.getSystemService(NotificationManager::class.java)?.cancel("msg-" + data.optString("id"),2)
+            }
+            "call.alert", "message.new" -> {
+                val call = event == "call.alert"
+                val status = data.optBoolean("isStatus")
+                val rawId = data.optString("id")
+                if (rawId.isBlank() || data.optBoolean("fromMe")) return
+                if (call && !data.optBoolean("ringing")) {
+                    ctx.getSystemService(NotificationManager::class.java)?.cancel("call-$rawId",2)
+                    return
+                }
+                if (status && !prefs.statusAlerts.first()) return
+                if (!status && data.optBoolean("muted")) return
+                val id = if (call) "call-$rawId" else rawId
                 val chatId = data.optString("chatId")
                 val body = data.optString("body")
                 val sender = data.optString("sender", chatId)
                 val kind = data.optString("kind", "text")
                 if (id.isNotBlank() && id !in postedIds) {
                     remember(id)
-                    val flags = runCatching { snapshot(prefs) }.getOrDefault(Snapshot())
+                    val flags = runCatching { snapshot(prefs) }.getOrNull() ?: return
                     // Do Not Disturb / scheduled profiles / focus session hold
                     // the notification (silent log only)
-                    val nowMin = (System.currentTimeMillis() / 60000L % 1440L).toInt()
+                    val nowMin = java.util.Calendar.getInstance().run {
+                        get(java.util.Calendar.HOUR_OF_DAY) * 60 + get(java.util.Calendar.MINUTE)
+                    }
                     val inDnd = flags.dndEnabled && (
                         if (flags.dndFrom <= flags.dndTo) nowMin in flags.dndFrom until flags.dndTo
                         else nowMin >= flags.dndFrom || nowMin < flags.dndTo
@@ -129,25 +145,31 @@ object NotificationEngine {
                     }.getOrNull()
                     val holdAll = inDnd || inFocus || (profile?.dnd == true)
                     // per-contact overrides + vault-hidden chats stay silent
-                    val contactOverride = runCatching {
-                        app.orubus.exwa.features.FeatureStore(ctx).contactPrivacyJson()
-                            .optJSONObject(chatId)
-                    }.getOrNull()
                     val hiddenChats = runCatching {
                         val arr = JSONArray(flags.vaultChats)
                         (0 until arr.length()).map { arr.optString(it) }
                     }.getOrDefault(emptyList())
                     val vaultChat = chatId in hiddenChats
 
-                    if (holdAll || vaultChat) {
+                    val author = app.orubus.exwa.data.HistoryReader.base(sender.ifBlank { chatId })
+                    if (holdAll || vaultChat || author in hiddenChats ||
+                        app.orubus.exwa.data.ChatLocal(prefs).flags(if (status) author else chatId).muted) {
                         // held: no system notification at all
                         return
                     }
-                    val blockCalls = contactOverride?.optBoolean("blockCalls", false) ?: false
-                    val hidePreview = flags.hiddenPreviews ||
-                        (contactOverride?.optBoolean("hideRead", false) == true && false)
-                    val who = if (chatId.endsWith("@g.us") && sender.isNotBlank()) sender.substringBefore('@') else chatId.substringBefore('@')
-                    val title = if (chatId.endsWith("@g.us")) "$who · group" else if (who.isNotBlank()) "+$who" else "New message"
+                    val hidePreview = flags.hiddenPreviews || data.optBoolean("viewOnce")
+                    if (call) {
+                        post(ctx,id,if (data.optBoolean("video")) "Incoming video call" else "Incoming voice call",
+                            "Open WhatsApp to answer","calls")
+                        return
+                    }
+                    if (status) {
+                        post(ctx,"status-$id","New status update","Open exwa to view","statuses")
+                        return
+                    }
+                    val who = if (chatId.endsWith("@g.us") && sender.isNotBlank()) author else chatId
+                    val title = if (hidePreview) "exwa" else
+                        app.orubus.exwa.data.HistoryReader.title(who, data.optString("pushName"))
                     val bodyText = when {
                         hidePreview -> "New message"
                         kind != "text" && body.isBlank() -> "[$kind]"
@@ -160,6 +182,7 @@ object NotificationEngine {
                         text = bodyText.ifBlank { "New message" },
                         channel = "messages"
                     )
+                    if (hidePreview) return
                     // automation evaluation (notify/log actions run here)
                     runCatching {
                         val st = app.orubus.exwa.features.FeatureStore(ctx)
@@ -234,8 +257,13 @@ object NotificationEngine {
         ongoing: Boolean = false
     ) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val call = channel == "calls"
+        val destination = if (call) ctx.packageManager.getLaunchIntentForPackage("com.whatsapp") else null
         val notification: Notification = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(R.mipmap.ic_launcher)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setTimeoutAfter(if (call) 45000L else 0L)
+            .setCategory(if (call) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(ongoing)
@@ -243,7 +271,7 @@ object NotificationEngine {
             .setContentIntent(
                 PendingIntent.getActivity(
                     ctx, id.hashCode(),
-                    Intent(ctx, MainActivity::class.java),
+                    destination ?: Intent(ctx, MainActivity::class.java),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             )

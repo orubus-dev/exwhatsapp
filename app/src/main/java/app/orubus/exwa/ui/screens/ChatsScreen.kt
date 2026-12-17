@@ -92,6 +92,16 @@ fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
     val p = LocalPal.current
 
     var locals by remember { mutableStateOf(mapOf<String, ChatLocal.Flags>()) }
+    val permission = android.Manifest.permission.READ_CONTACTS
+    var granted by remember { mutableStateOf(ctx.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
+    val askContacts = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {
+        granted = it
+        if (it) reload()
+    }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        granted = ctx.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
     var menuFor by remember { mutableStateOf<Chat?>(null) }
 
     fun reloadLocal() {
@@ -110,13 +120,22 @@ fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
     val archivedCount = active.count { it.archived }
     val emptyCount = chats.size - active.size
     val unreadCount = active.count { it.unread > 0 || locals[it.id]?.unreadMark == true }
+    val alertContext = androidx.compose.ui.platform.LocalContext.current
+    fun canNotify() = androidx.core.app.NotificationManagerCompat.from(alertContext).areNotificationsEnabled()
+    var notifications by remember { mutableStateOf(canNotify()) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        notifications = canNotify()
+    }
+    val askAlerts = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { allowed -> notifications = allowed }
     val favCount = active.count { it.favorite }
     val groupCount = active.count { it.isGroup }
     val shown = remember(chats, locals, filter, query) {
         val term = query.trim()
         val digits = term.filter(Char::isDigit)
         chats.filter { chat ->
-            val match = term.isBlank() || chat.name.contains(term, true) ||
+            val match = term.isBlank() || chat.name.contains(term, true) || chat.profile.contains(term, true) ||
                 (digits.isNotEmpty() && chat.phone?.contains(digits) == true) ||
                 (chat.hasContent && chat.lastMessage.contains(term, true))
             match && when (filter) {
@@ -136,12 +155,24 @@ fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(when (filter) { 4 -> "Archived"; 5 -> "No history"; else -> "Chats" }, fontSize = 30.sp,
                     fontWeight = FontWeight.Bold, color = p.text, modifier = Modifier.weight(1f))
+                if (!granted) androidx.compose.material3.TextButton(onClick = { askContacts.launch(permission) }) {
+                    Text("Use contacts", fontSize = 14.sp)
+                }
                 IconButton(onClick = onSettings,
                     modifier = Modifier.background(p.pill, CircleShape)) {
                     Icon(Icons.Filled.Settings, "Settings", tint = p.text)
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            if (!notifications) {
+                androidx.compose.material3.TextButton(onClick = {
+                    if (android.os.Build.VERSION.SDK_INT >= 33)
+                        askAlerts.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    else alertContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, alertContext.packageName))
+                }, modifier = Modifier.padding(horizontal = 10.dp)) {
+                    Text("Enable message and call alerts")
+                }
+            } else Spacer(Modifier.height(10.dp))
 
             // ---- search pill --------------------------------------------------
             Row(
@@ -399,7 +430,7 @@ private fun ChatRow(
             .padding(horizontal = 18.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(chat.name, size = 49.dp, accentIndex = chat.id.hashCode())
+        app.orubus.exwa.ui.components.ChatAvatar(chat,49.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -426,6 +457,18 @@ private fun ChatRow(
                     fontWeight = if (effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (effectiveUnread) accent else p.textDim
                 )
+            }
+            val phone = chat.phone
+            if (phone != null) {
+                val numberTitle = chat.name.startsWith("+") && chat.name.filter(Char::isDigit) == phone.drop(1)
+                val detail = when {
+                    chat.localMatch -> app.orubus.exwa.data.HistoryReader.formatted(phone) + " · Local match"
+                    !numberTitle -> app.orubus.exwa.data.HistoryReader.formatted(phone)
+                    chat.profile.isNotBlank() && chat.profile.filter(Char::isDigit) != phone.drop(1) -> "~" + chat.profile
+                    else -> null
+                }
+                if (detail != null) Text(detail, fontSize = 12.sp, color = p.textDim,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(1.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {

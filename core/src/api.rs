@@ -16,6 +16,16 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response, ErrorResponse};
+
+fn authorize(request: &Request, response: Response, key: &str) -> Result<Response, ErrorResponse> {
+    let supplied = request.headers().get("Authorization").and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "));
+    if key.len() >= 32 && supplied == Some(key) && request.uri().path() == "/api" {
+        return Ok(response);
+    }
+    Err(Response::builder().status(403).body(None).unwrap())
+}
 
 pub async fn run(shared: Arc<Shared>, listener: TcpListener) {
     info!(
@@ -28,9 +38,10 @@ pub async fn run(shared: Arc<Shared>, listener: TcpListener) {
     while let Ok((stream, _addr)) = listener.accept().await {
         let shared = Arc::clone(&shared);
         tokio::spawn(async move {
-            match tokio_tungstenite::accept_async(stream).await {
-                Ok(ws) => serve_client(shared, ws).await,
-                Err(_) => {}
+            let auth = |request: &Request, response| authorize(request, response, &shared.config.ipc_key);
+            let handshake = tokio_tungstenite::accept_hdr_async(stream, auth);
+            if let Ok(Ok(ws)) = tokio::time::timeout(std::time::Duration::from_secs(5), handshake).await {
+                serve_client(shared, ws).await;
             }
         });
     }
@@ -116,6 +127,22 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
 
         // the linked account's own profile — real name + real avatar
         "profile.get" => crate::session::get_own_profile(shared).await,
+        "profile.preview" => {
+            let jid = params.get("jid").and_then(|x| x.as_str()).unwrap_or("");
+            if !["g.us", "s.whatsapp.net", "lid"].contains(&jid.split('@').nth(1).unwrap_or(""))
+                || shared.db.lock().unwrap().list_chat_row(jid).is_none() {
+                return Err("Unknown chat".into());
+            }
+            let jid = jid.to_string();
+            let shared = Arc::clone(shared);
+            // Keep live events, sends and read requests moving while the
+            // picture service responds. The UI limits concurrent previews.
+            tokio::spawn(async move {
+                let url = crate::session::fetch_picture(&shared, &jid, "preview").await;
+                shared.emit("profile.preview", json!({ "jid": jid, "url": url.unwrap_or_default() }));
+            });
+            Ok(json!({ "pending": true }))
+        }
 
         // log out on this device — wipes the local session, fresh identity
         "session.logout" => crate::session::logout(shared).await,
@@ -146,6 +173,16 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             Ok(json!({ "messages": arr }))
         }
 
+        "messages.voice" => {
+            let chat = params.get("to").and_then(|v| v.as_str()).unwrap_or("");
+            let seconds = params.get("seconds").and_then(|v| v.as_u64()).unwrap_or(0);
+            let bytes = params.get("recording").and_then(|v| v.as_str()).unwrap_or("");
+            if !(1..=300).contains(&seconds) || bytes.len() > 4 * 1024 * 1024 ||
+                !(chat.ends_with("@s.whatsapp.net") || chat.ends_with("@lid")) {
+                return Err("Invalid voice note".into());
+            }
+            crate::session::send_voice(shared, chat, seconds as u32, crate::session::decode_base64(bytes)?).await
+        }
         "messages.send" => {
             let to = params.get("to").and_then(|t| t.as_str()).unwrap_or("");
             let text = params.get("text").and_then(|t| t.as_str()).unwrap_or("");

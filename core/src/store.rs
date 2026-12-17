@@ -332,7 +332,9 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET
                body = ?5, kind = ?6, deleted = ?7, view_once = ?8, status = ?9,
-               meta = ?10, sender = ?11, edited = ?12, reactions = ?13",
+               meta = ?10, sender = ?11, edited = ?12, reactions = ?13
+             WHERE messages.deleted = 0 AND messages.chat_id = excluded.chat_id
+               AND (excluded.body <> '' OR excluded.kind <> 'text' OR messages.body = '')",
             params![
                 m.id,
                 m.chat_id,
@@ -420,7 +422,7 @@ impl Store {
 
     pub fn set_message_body(&self, id: &str, body: &str, edited: bool) -> Result<bool, rusqlite::Error> {
         let changed = self.conn.execute(
-            "UPDATE messages SET body = ?2, edited = ?3 WHERE id = ?1",
+            "UPDATE messages SET body = ?2, edited = ?3 WHERE id = ?1 AND deleted = 0",
             params![id, body, edited as i64],
         )?;
         Ok(changed > 0)
@@ -452,12 +454,79 @@ impl Store {
         Ok(out)
     }
 
-    pub fn set_message_deleted(&self, id: &str, original: &str) -> Result<bool, rusqlite::Error> {
+    /// Apply a remote revoke in a single statement. The local delete action
+    /// still removes the row. Never retain view-once data or outgoing revokes.
+    pub fn revoke_message(&self, chat: &str, id: &str, keep: bool) -> Result<bool, rusqlite::Error> {
         let changed = self.conn.execute(
-            "UPDATE messages SET deleted = 1, body = ?2 WHERE id = ?1",
-            params![id, original],
+            "UPDATE messages SET deleted = 1,
+                body = CASE WHEN ?3 AND from_me=0 AND view_once=0 AND kind='text' THEN body ELSE '' END,
+                meta = '', reactions = ''
+             WHERE id = ?1 AND chat_id = ?2 AND deleted = 0",
+            params![id, chat, keep],
         )?;
         Ok(changed > 0)
+    }
+
+    pub fn existing_thread(&self, jid: &str) -> String {
+        if self.list_chat_row(jid).is_some() { return jid.to_owned(); }
+        let alternate = if jid.ends_with("@lid") {
+            self.load_pref(&format!("number:{jid}")).ok()
+        } else if jid.ends_with("@s.whatsapp.net") {
+            self.conn.query_row(
+                "SELECT substr(k,8) FROM prefs JOIN chats ON jid=substr(k,8)
+                 WHERE k LIKE 'number:%@lid' AND v=?1 GROUP BY v HAVING count(*)=1",
+                params![jid], |row| row.get::<_,String>(0)).ok()
+        } else { None };
+        alternate.filter(|a| self.list_chat_row(a).is_some()).unwrap_or_else(||jid.to_owned())
+    }
+
+    /// Only keep signed-in group metadata for participants already present
+    /// in this account's local history. Do not build a directory of strangers.
+    pub fn apply_group_info(&self, groups: &proto::Node) -> rusqlite::Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut known = std::collections::HashSet::new();
+        {
+            let mut query = tx.prepare("SELECT jid FROM chats WHERE jid LIKE '%@lid'
+                UNION SELECT DISTINCT sender FROM messages WHERE sender LIKE '%@lid'")?;
+            for row in query.query_map([], |r| r.get::<_,String>(0))? {
+                known.insert(crate::pipeline::strip_device(&row?));
+            }
+        }
+        let mut matched = std::collections::HashSet::new();
+        for group in groups.children().iter().filter(|x| x.tag == "group") {
+            let Some(raw) = group.attr("id") else { continue };
+            let jid = format!("{}@g.us",raw.trim_end_matches("@g.us"));
+            if self.list_chat_row(&jid).is_none() { continue; }
+            if let Some(subject) = group.attr("subject").filter(|s| !s.is_empty()) {
+                tx.execute("UPDATE chats SET name=?2 WHERE jid=?1", params![jid,subject])?;
+            }
+            for entry in group.children().iter().filter(|x| x.tag == "participant") {
+                let Some(id) = entry.attr("jid") else { continue };
+                let (lid, number) = if id.ends_with("@lid") {
+                    (id, entry.attr("phone_number").unwrap_or(""))
+                } else { (entry.attr("lid").unwrap_or(""), id) };
+                let key = crate::pipeline::strip_device(lid);
+                if known.contains(&key) && self.remember_number(lid, number) {
+                    matched.insert(key);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(matched.len())
+    }
+
+    /// Only accept explicit pairings from the server or the linked phone.
+    pub fn remember_number(&self, first: &str, second: &str) -> bool {
+        let (lid, phone) = if first.ends_with("@lid") { (first, second) } else { (second, first) };
+        let Some(user) = lid.strip_suffix("@lid") else { return false };
+        let Some(digits) = phone.strip_suffix("@s.whatsapp.net") else { return false };
+        let user = user.split(':').next().unwrap_or("");
+        let digits = digits.split(':').next().unwrap_or("");
+        if !(1..=20).contains(&user.len()) || !(7..=15).contains(&digits.len()) ||
+            digits.starts_with('0') || !user.bytes().chain(digits.bytes()).all(|x| x.is_ascii_digit()) {
+            return false;
+        }
+        self.save_pref(&format!("number:{user}@lid"), &format!("{digits}@s.whatsapp.net")).is_ok()
     }
 
     pub fn new_message_id(&self) -> String {
@@ -536,5 +605,68 @@ impl From<&MessageRow> for proto::WebMessageInfo {
             message_timestamp: Some(m.ts.max(0) as u64),
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod history_regressions {
+    use super::*;
+
+    #[test]
+    fn remote_revokes_respect_privacy_and_stay_deleted_on_replay() {
+        let db = Store::open(":memory:").unwrap();
+        for (id, keep, from_me, view_once, expected) in [
+            ("kept", true, false, false, "sample"),
+            ("removed", false, false, false, ""),
+            ("own", true, true, false, ""),
+            ("once", true, false, true, ""),
+        ] {
+            let m = MessageRow {
+                chat_id: "chat".into(), id: id.into(), from_me, ts: 1, body: "sample".into(),
+                deleted: false, view_once, kind: "text".into(), status: "sent".into(),
+                meta: "{}".into(), sender: "".into(), edited: false, reactions: "".into(),
+            };
+            db.insert_message(&m).unwrap();
+            assert!(!db.revoke_message("different", id, keep).unwrap());
+            assert!(db.revoke_message("chat", id, keep).unwrap());
+            db.insert_message(&m).unwrap();
+            assert!(!db.set_message_body(id, "late edit", true).unwrap());
+            let stored = db.message_by_id(id).unwrap().unwrap();
+            assert!(stored.deleted);
+            assert_eq!(stored.body, expected);
+            assert!(db.delete_message(id).unwrap());
+            assert!(db.message_by_id(id).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn known_group_aliases_do_not_collect_unrelated_contacts() {
+        use crate::proto::{Node,NodeContent};
+        let db = Store::open(":memory:").unwrap();
+        for jid in ["123@g.us","12@lid","13@lid"] {
+            db.set_chat_flags(jid,None,None,None,None).unwrap();
+        }
+        let mut groups = Node::new("groups",vec![]);
+        let mut group = Node::new("group",vec![("id","123"),("subject","Sample")]);
+        group.content = NodeContent::Children(vec![
+            Node::new("participant",vec![("jid","12@lid"),("phone_number","12025550122@s.whatsapp.net")]),
+            Node::new("participant",vec![("jid","12025550123@s.whatsapp.net"),("lid","13@lid")]),
+            Node::new("participant",vec![("jid","14@lid"),("phone_number","12025550124@s.whatsapp.net")]),
+        ]);
+        groups.content = NodeContent::Children(vec![group]);
+        assert_eq!(db.apply_group_info(&groups).unwrap(),2);
+        assert_eq!(db.list_chat_row("123@g.us").unwrap().name,"Sample");
+        assert_eq!(db.load_pref("number:13@lid").unwrap(),"12025550123@s.whatsapp.net");
+        assert!(db.load_pref("number:14@lid").is_err());
+        assert_eq!(db.existing_thread("12025550123@s.whatsapp.net"),"13@lid");
+    }
+
+    #[test]
+    fn device_qualified_aliases_are_normalized() {
+        let db = Store::open(":memory:").unwrap();
+        assert!(!db.remember_number("12@lid", "13000000000@lid"));
+        assert!(!db.remember_number("12@g.us", "13000000000@s.whatsapp.net"));
+        assert!(db.remember_number("12:1@lid", "12025550122:2@s.whatsapp.net"));
+        assert_eq!(db.load_pref("number:12@lid").unwrap(), "12025550122@s.whatsapp.net");
     }
 }

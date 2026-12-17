@@ -86,12 +86,12 @@ object CoreBus {
      */
     suspend fun ensureEngineSocket() {
         val ctx = appCtx ?: return
-        val port = withContext(Dispatchers.IO) { readEnginePort(ctx) }
-        useEnginePort(port)
+        val (port, key) = withContext(Dispatchers.IO) { readEnginePort(ctx) }
+        useEnginePort(port, key)
     }
 
     @Synchronized
-    private fun useEnginePort(port: Int) {
+    private fun useEnginePort(port: Int, key: String) {
         if (port <= 0) {
             // Engine is down or still starting. Drop the old transport;
             // collectors remain on the stable process-wide event stream.
@@ -99,9 +99,9 @@ object CoreBus {
             return
         }
         val cur = attached
-        if (cur != null && cur.port == port) return
+        if (cur != null && cur.port == port && cur.ipcKey == key) return
         detach()
-        attach(ExwaSocket(port))
+        attach(ExwaSocket(port,key))
     }
 
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {
@@ -112,10 +112,7 @@ object CoreBus {
             while (true) {
                 ensureEngineSocket()
                 val candidate = attached
-                if (candidate != null) {
-                    candidate.awaitConnected()
-                    return@withTimeout candidate
-                }
+                if (candidate != null && candidate.isConnected) return@withTimeout candidate
                 delay(150)
             }
             error("unreachable")
@@ -128,18 +125,20 @@ object CoreBus {
     // ---- the engine port file (engine process writes, UI process reads) --
     const val PORT_FILE = "engine_port"
 
-    fun readEnginePort(ctx: Context): Int = runCatching {
+    private fun readEnginePort(ctx: Context): Pair<Int,String> = runCatching {
         val f = File(ctx.filesDir, PORT_FILE)
         val raw = if (f.exists()) f.readText().trim() else ""
-        raw.toIntOrNull() ?: -1
-    }.getOrDefault(-1)
+        val port = raw.substringBefore(' ').toIntOrNull() ?: -1
+        val key = raw.substringAfter(' ', "")
+        if (port in 1..65535 && key.length == 64) port to key else -1 to ""
+    }.getOrDefault(-1 to "")
 
     /** The engine process publishes the port it opened. Atomic. */
-    fun writeEnginePort(ctx: Context, port: Int) {
+    fun writeEnginePort(ctx: Context, port: Int, key: String = "") {
         runCatching {
             val dir = ctx.filesDir
             val tmp = File(dir, "$PORT_FILE.tmp")
-            tmp.writeText(port.toString())
+            tmp.writeText("$port $key")
             val dst = File(dir, PORT_FILE)
             if (!tmp.renameTo(dst)) {
                 tmp.copyTo(dst, overwrite = true)

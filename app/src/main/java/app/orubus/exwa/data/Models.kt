@@ -15,7 +15,10 @@ data class Chat(
     val favorite: Boolean = false,
     val isGroup: Boolean = false,
     val hasContent: Boolean = true,
-    val phone: String? = null
+    val phone: String? = null,
+    val profile: String = "",
+    val localMatch: Boolean = false,
+    val photoUri: String? = null
 )
 
 data class Message(

@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.orubus.exwa.glass.glassPanel
@@ -66,21 +67,20 @@ fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0, imageUrl: Strin
             ),
         contentAlignment = Alignment.Center
     ) {
-        // the REAL picture when the session knows one — the account's actual
-        // WhatsApp avatar, cached by Coil; initials only as the fallback
+        if (name.startsWith("+") || name.startsWith("Contact ·")) {
+            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Person, null,
+                tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(size * .58f))
+        } else {
+            Text(initials.uppercase(), color = androidx.compose.ui.graphics.Color(0xFF0A0D12),
+                fontWeight = FontWeight.Bold, fontSize = (size.value / 3).sp)
+        }
         if (!imageUrl.isNullOrBlank()) {
             coil.compose.AsyncImage(
-                model = imageUrl,
-                contentDescription = name,
+                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                    .data(imageUrl).diskCachePolicy(coil.request.CachePolicy.DISABLED).build(),
+                contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop
-            )
-        } else {
-            Text(
-                initials.uppercase(),
-                color = androidx.compose.ui.graphics.Color(0xFF0A0D12),
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value / 3).sp
             )
         }
     }

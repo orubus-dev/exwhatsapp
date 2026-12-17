@@ -34,6 +34,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 
 enum class EngineState { STOPPED, STARTING, RUNNING, ERROR }
 
@@ -62,6 +65,10 @@ class ExEngineService : Service() {
         }
     }
 
+    private val ipcKey by lazy {
+        val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        bytes.joinToString("") { "%02x".format(it) }
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -132,10 +139,24 @@ class ExEngineService : Service() {
                 if (port > 0) {
                     // publish the port — every other process (the UI) finds
                     // the engine through this file
-                    CoreBus.writeEnginePort(this@ExEngineService, port)
-                    val socket = ExwaSocket(port)
+                    CoreBus.writeEnginePort(this@ExEngineService, port, ipcKey)
+                    val socket = ExwaSocket(port, ipcKey)
                     CoreBus.attach(socket)
                     _state.value = EngineState.RUNNING
+                    // Apply changes even if Settings closes before the socket is ready.
+                    ExwaPrefs(applicationContext).deliveryPrivacy.distinctUntilChanged().collectLatest { flags ->
+                        while (true) {
+                            try {
+                                val reply = CoreBus.request("privacy.set", JSONObject()
+                                    .put("antiDelete", flags.antiDelete)
+                                    .put("hideReadReceipts", flags.hideReceipts))
+                                if (reply.optBoolean("ok")) break
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                kotlin.coroutines.coroutineContext.ensureActive()
+                            } catch (_: Exception) { }
+                            kotlinx.coroutines.delay(1500)
+                        }
+                    }
                 } else {
                     CoreBus.writeEnginePort(this@ExEngineService, 0)
                     // allow the next service start to retry — the UI status
@@ -165,6 +186,7 @@ class ExEngineService : Service() {
 
     private fun configJson(waVersion: IntArray?): String {
         val cfg = JSONObject()
+            .put("ipcKey", ipcKey)
             .put("dbPath", filesDir.resolve("exwa.db").absolutePath)
             .put("mediaPath", filesDir.resolve("media").apply { mkdirs() }.absolutePath)
             .put("logsPath", filesDir.resolve("logs").apply { mkdirs() }.absolutePath)
@@ -206,7 +228,8 @@ class ExEngineService : Service() {
             startForeground(
                 1,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+                else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             )
         } else {
             startForeground(1, notification)

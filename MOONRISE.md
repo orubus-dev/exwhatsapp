@@ -1,6 +1,15 @@
-# Moonrise · v0.2.6.1 review
+# Moonrise · v0.2.6.2 review
 
 This is a review build. The public relay must support v2 before a standard installation can link. The debug app can also use a temporary local test relay. Neither path requires a GitHub token in the app.
+
+## Testing the messaging patch
+
+- Android 10 and newer can record Opus voice notes in direct chats. Tap the microphone, stop, review, then send or discard. Audio downloads use a separate authentication key from stickers.
+- Swipe right or hold a message to reply. The composer waits for the engine to submit the send. A check indicates local submission. Delivery requires a separate receipt. A timeout can be ambiguous, so check the thread before resending.
+- Android contact permission enables local matching. Where available, direct chats show the number together with a saved or profile name. Group labels use known sender numbers, including explicit mappings returned for participating groups. The service does not upload the address book. Private IDs without shared numbers cannot be converted. Tap a direct chat title to confirm a local match. This does not change the recipient.
+- Allow Android notifications for message and incoming call alerts. Settings offers optional status alerts, initially off. Call alerts open the official WhatsApp app if available. Muting, hidden previews, the vault and focus settings affect alerts.
+- Anti-delete keeps incoming ordinary text received before a sender revoke when enabled. View-once content, outgoing revokes and local deletions are excluded. Earlier missing content cannot be restored.
+- Live traffic relies on a linked companion session and the Android background service. Disconnection, network restrictions, unavailable keys and OS process limits can delay or prevent updates. New handoffs include the signed companion identity. Some older links lack that identity. Verify delivery on a consenting test account before relying on this preview. Multi-device fan-out and group sending remain incomplete.
 
 ## What changed
 
@@ -51,10 +60,10 @@ A code expires if its socket drops before acceptance. A delayed reconnect leaves
 ## Verification and limits
 
 - The Node tests exercise production handoff code with simulated storage, socket and protobuf boundaries. The Android unit-test task currently has no sources. Run the Rust suite separately with `cargo test --locked` in core.
-- Both debug flavors compiled with Gradle 8.11.1, JDK 17 and SDK 35. The review APK reused the unchanged native libraries from verified v0.2.5.4. No Rust rebuild or native unit-test run was performed for that APK.
+- Both debug flavors compiled with Gradle 8.11.1, JDK 17 and SDK 35. All three native libraries were rebuilt with NDK r27c. The Rust suite passed 34 offline tests. The opt-in live pairing test was skipped. Run the independent encrypted exchange after building the Rust example with `cargo build --locked --example interop_fixture` in core and installing relay dependencies. Run `node scripts/test-interop.mjs` in relay.
 - An offline emulator imported eight synthetic chats and nine messages including a text status through the native engine. A separate offline UI build exercised navigation, filtering, status viewing, AI review and settings on Android 16. These checks do not establish live history completeness.
 - The single transfer is bounded to 10 MiB of history with a 256 KiB per-record limit. Oversized or unencodable records trigger a partial warning. WhatsApp may provide fewer records. Socket loss, object eviction or a lost one-time response may require relinking.
-- The relay temporarily sees the account session and readable messages. The registry may retain a phone mapping after timeout until the next attempt. The existing Rust loopback service lacks client authentication. Local history is not isolated by account. Before broader testing, secure local IPC, separate account stores, and review cleanup and retention. Avoid switching accounts within one installation.
+- The relay temporarily sees the account session and readable messages. The registry may retain a phone mapping after timeout until the next attempt. A random per-run credential protects the local engine socket. Local history is not isolated by account. Before broader testing, separate account stores and review cleanup and retention. Avoid switching accounts within one installation.
 - Text status drafts use WhatsApp for final publication. Calls shows records, Communities lists groups, and AI suggestions require review. Direct media status publishing, a full calling stack and unattended AI management are outside this preview.
 
 ## Deployment order after review

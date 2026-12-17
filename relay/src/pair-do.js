@@ -789,6 +789,9 @@ export class PairDO {
       noise_key: noiseKey,
       pairing_ephemeral: eph,
       signed_identity: identity,
+      device_identity: c.account?.deviceSignature?.length && c.account?.accountSignatureKey?.length
+        ? Buffer.from(proto.ADVSignedDeviceIdentity.encode(c.account).finish()).toString('hex')
+        : '',
       signed_prekey: {
         private: prePriv,
         key_id: Number(c.signedPreKey?.keyId) || 1,

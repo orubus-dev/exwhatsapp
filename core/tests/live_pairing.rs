@@ -12,6 +12,7 @@ fn live_pairing() {
     let dir = std::env::temp_dir().join(format!("exwa-live-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = EngineConfig {
+        ipc_key: String::new(),
         db_path: dir.join("exwa.db").to_string_lossy().into_owned(),
         media_path: dir.join("media").to_string_lossy().into_owned(),
         logs_path: dir.join("logs").to_string_lossy().into_owned(),

@@ -51,10 +51,10 @@ internal object StickerMedia {
         return h.doFinal()
     }
 
-    internal fun open(key: ByteArray, bytes: ByteArray): ByteArray {
+    internal fun open(key: ByteArray, bytes: ByteArray, audio: Boolean = false): ByteArray {
         require(key.size == 32 && bytes.size in 26..MAX && (bytes.size - 10) % 16 == 0)
         val prk = mac(ByteArray(32),key)
-        val info = "WhatsApp Image Keys".toByteArray()
+        val info = (if (audio) "WhatsApp Audio Keys" else "WhatsApp Image Keys").toByteArray()
         val first = mac(prk,info,byteArrayOf(1))
         val second = mac(prk,first,info,byteArrayOf(2))
         val material = first + second + mac(prk,second,info,byteArrayOf(3))
@@ -83,7 +83,13 @@ internal object StickerMedia {
     }
 
     suspend fun load(ctx: Context, msg: Message): Drawable = withContext(Dispatchers.IO) {
-        require(msg.kind=="sticker" && !msg.deleted && !msg.viewOnce)
+        require(msg.kind=="sticker")
+        decode(ctx, mediaBytes(ctx, msg))
+    }
+
+    suspend fun mediaBytes(ctx: Context, msg: Message): ByteArray = withContext(Dispatchers.IO) {
+        val audio = msg.kind == "audio" || msg.kind == "ptt"
+        require((msg.kind=="sticker" || audio) && !msg.deleted && !msg.viewOnce)
         slots.withPermit {
             val meta = JSONObject(msg.meta)
             val root = ctx.filesDir.resolve("media").canonicalFile
@@ -91,7 +97,7 @@ internal object StickerMedia {
             if (path.isNotBlank()) {
                 val local = File(path).canonicalFile
                 if (local.path.startsWith(root.path + File.separator) && local.isFile && local.length() in 1L..MAX.toLong())
-                    return@withPermit decode(ctx,local.readBytes())
+                    return@withPermit local.readBytes()
             }
             val direct = meta.getString("directPath")
             val key = Base64.decode(meta.getString("mediaKey"),Base64.DEFAULT)
@@ -100,7 +106,7 @@ internal object StickerMedia {
             val disk = ctx.cacheDir.resolve("sticker-cipher").apply { mkdirs() }
             val cache = disk.resolve(Base64.encodeToString(id,Base64.NO_WRAP or Base64.URL_SAFE))
             if (cache.isFile && cache.length() in 26L..MAX.toLong()) {
-                val prior = runCatching { decode(ctx,open(key,cache.readBytes())) }.getOrNull()
+                val prior = runCatching { open(key,cache.readBytes(),audio) }.getOrNull()
                 if (prior != null) return@withPermit prior
             }
             val request = Request.Builder().url("https://mmg.whatsapp.net$direct")
@@ -116,7 +122,7 @@ internal object StickerMedia {
                 }
                 buffer.readByteArray()
             }
-            val drawable = decode(ctx,open(key,data))
+            val plain = open(key,data,audio)
             // Cache ciphertext only. Old entries may also be evicted by Android.
             runCatching {
                 synchronized(this@StickerMedia) {
@@ -132,7 +138,7 @@ internal object StickerMedia {
                     }
                 }
             }
-            drawable
+            plain
         }
     }
 }

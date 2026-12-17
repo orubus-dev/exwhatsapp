@@ -67,6 +67,7 @@ pub enum Cmd {
     SendMessage {
         to: String,
         text: String,
+        audio: Option<proto::AudioMessage>,
         /// optional quoted reply: (id, author, body)
         quote: Option<(String, String, String)>,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
@@ -339,6 +340,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                         match send_node(&mut io, &mut transport, &node).await {
                             Ok(()) => {
                                 if let Some(tx) = reply {
+                                    pending.retain(|_, waiter| !waiter.is_closed());
                                     pending.insert(id, tx);
                                 }
                             }
@@ -457,8 +459,8 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                         creds.me = None;
                         save_creds(shared, &creds);
                     }
-                    Some(Cmd::SendMessage { to, text, quote, reply }) => {
-                        match try_send_text(shared, &creds, &mut io, &mut transport, &mut pending_sends, &to, &text, quote, &mut tag_epoch, &tag_prefix).await {
+                    Some(Cmd::SendMessage { to, text, quote, audio, reply }) => {
+                        match try_send_text(shared, &creds, &mut io, &mut transport, &mut pending_sends, &to, &text, quote, audio, &mut tag_epoch, &tag_prefix).await {
                             Ok(v) => {
                                 let _ = reply.send(Ok(v));
                             }
@@ -468,8 +470,10 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                             Err(SendError::WaitingForBundle(req)) => {
                                 // the prekey fetch is in flight — the send
                                 // completes when its iq result arrives
+                                let mut req = req;
+                                req.reply = Some(reply);
+                                pending_sends.retain(|_, pending| pending.reply.as_ref().is_some_and(|r| !r.is_closed()));
                                 pending_sends.insert(req.bundle_tag.clone(), req);
-                                let _ = reply.send(Ok(json!({ "queued": true })));
                             }
                         }
                     }
@@ -622,6 +626,31 @@ async fn recv_frame(io: &mut SessionIo, timeout_secs: u64) -> Result<Vec<u8>, St
 
 // ---------------- node handling ----------------
 
+fn call_alert(node: &proto::Node) -> Option<serde_json::Value> {
+    let info = node.children().first()?;
+    let id = info.attr("call-id").filter(|v| !v.is_empty() && v.len() <= 160)?;
+    let ringing = match info.tag.as_str() {
+        "offer" if node.attr("offline").is_none() => true,
+        "terminate" | "reject" | "accept" | "timeout" => false,
+        _ => return None,
+    };
+    let from = info.attr("call-creator").or_else(|| node.attr("from")).unwrap_or("");
+    Some(json!({"id":id,"ringing":ringing,"video":info.child("video").is_some(),
+        "chatId":crate::pipeline::strip_device(from)}))
+}
+
+#[test]
+fn incoming_call_lifecycle() {
+    let mut call = proto::Node::new("call",vec![]);
+    for (tag, ringing) in [("offer",true),("accept",false),("reject",false),("terminate",false)] {
+        call.content = proto::NodeContent::Children(vec![proto::Node::new(tag,vec![("call-id","abc")])]);
+        assert_eq!(call_alert(&call).unwrap()["ringing"],ringing);
+    }
+    call.attrs.push(("offline".into(),"1".into()));
+    call.content = proto::NodeContent::Children(vec![proto::Node::new("offer",vec![("call-id","abc")])]);
+    assert!(call_alert(&call).is_none());
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_node(
     shared: &Arc<Shared>,
@@ -654,6 +683,14 @@ async fn handle_node(
                 proto::NodeContent::Children(vec![proto::Node::new("active", vec![])]);
             let _ = send_node(io, transport, &active).await;
             let _ = upload_prekeys(shared, creds, io, transport, tag_epoch, tag_prefix).await;
+            // Ask for server-visible group participants only. No address
+            // book is uploaded. Limit refreshes across reconnects.
+            let last = db_of(shared).load_pref("group_sync_ts").ok()
+                .and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            if crate::pipeline::now_millis().saturating_sub(last) >= 12 * 3600 * 1000 {
+                let service = Arc::clone(shared);
+                tokio::spawn(async move { refresh_group_participants(&service).await; });
+            }
             // presence available — the account is live on this device
             let presence = proto::Node::new("presence", vec![("type", "available")]);
             let _ = send_node(io, transport, &presence).await;
@@ -704,6 +741,10 @@ async fn handle_node(
         "message" => {
             handle_message_stanza(shared, creds, io, transport, tag_epoch, tag_prefix, node).await
         }
+        "call" => {
+            if let Some(data) = call_alert(node) { shared.emit("call.alert", data); }
+            Ok(())
+        }
         "receipt" => {
             handle_receipt(shared, node);
             Ok(())
@@ -748,6 +789,7 @@ async fn handle_iq(
             }
             // an outbound send waiting for this prekey bundle?
             if let Some(mut req) = pending_sends.remove(&id) {
+                if req.reply.as_ref().is_some_and(|reply| reply.is_closed()) { return Ok(()); }
                 match iq_type {
                     "result" => {
                         match complete_send(shared, creds, io, transport, &mut req, node, tag_epoch, tag_prefix).await {
@@ -1041,6 +1083,10 @@ async fn configure_pairing(
     reply.content = proto::NodeContent::Children(vec![pair_device_sign]);
     send_node(io, transport, &reply).await?;
 
+    creds.device_identity = hex::encode(proto::AdvSignedDeviceIdentity {
+        account_signature_key: Some(account_sig_key),
+        ..reply_account
+    }.encode_to_vec());
     creds.bind_me(&jid, &lid, &biz);
     save_creds(shared, creds);
     info!("pairing configured (platform={platform}) — device identity signed");
@@ -1688,8 +1734,8 @@ fn import_relay_history(
         let extracted = crate::pipeline::extract_message(&message);
         let ts = (wmi.message_timestamp.unwrap_or(0) as i64) * 1000;
         let push_name = wmi.push_name.clone().unwrap_or_default();
-        if !key.from_me.unwrap_or(false) && !push_name.is_empty() {
-            names.entry(chat_id.to_string()).or_insert(push_name);
+        if !chat_id.ends_with("@g.us") && !key.from_me.unwrap_or(false) && !push_name.is_empty() {
+            names.entry(chat_id.to_string()).or_insert(push_name.clone());
         }
         let is_group = chat_id.ends_with("@g.us");
         let sender = if is_group {
@@ -1697,6 +1743,13 @@ fn import_relay_history(
         } else {
             String::new()
         };
+        if is_group && !sender.is_empty() && !push_name.is_empty() && !key.from_me.unwrap_or(false) {
+            let base = crate::pipeline::strip_device(&sender);
+            if !names.contains_key(&base) {
+                names.insert(base.clone(),push_name.clone());
+                contacts.push((base,push_name));
+            }
+        }
         message_rows.push(crate::store::MessageRow {
             id: id.to_string(),
             chat_id: chat_id.to_string(),
@@ -1705,7 +1758,7 @@ fn import_relay_history(
             body: extracted.body,
             kind: if chat_id == "status@broadcast" { "status".into() } else { extracted.kind },
             deleted: false,
-            view_once: false,
+            view_once: extracted.view_once,
             status: if key.from_me.unwrap_or(false) { "delivered".into() } else { "sent".into() },
             meta: extracted.meta.to_string(),
             sender,
@@ -1829,6 +1882,64 @@ pub async fn request_pairing_code(
     Ok(json!({ "code": code, "phone": phone }))
 }
 
+fn seal_voice(data: &[u8], key: &[u8]) -> Vec<u8> {
+    let (iv, cipher_key, mac_key) = crate::pipeline::media_keys(key, "audio");
+    let mut encrypted = crypto::aes_cbc_encrypt(&cipher_key, &iv, data);
+    let tag = crypto::hmac_sha256(&mac_key, &[iv.as_slice(), encrypted.as_slice()].concat());
+    encrypted.extend_from_slice(&tag[..10]);
+    encrypted
+}
+
+pub async fn send_voice(shared: &Arc<Shared>, to: &str, seconds: u32, bytes: Vec<u8>)
+    -> Result<serde_json::Value, String> {
+    if !bytes.starts_with(b"OggS") || !bytes.windows(8).take(128).any(|w| w == b"OpusHead") {
+        return Err("Expected Opus audio".into());
+    }
+    let tag = hex::encode(crypto::random_bytes(12));
+    let mut iq = proto::Node::new("iq", vec![
+        ("to", "s.whatsapp.net"), ("type", "set"), ("id", &tag), ("xmlns", "w:m"),
+    ]);
+    iq.content = proto::NodeContent::Children(vec![proto::Node::new("media_conn", vec![])]);
+    let response = tokio::time::timeout(std::time::Duration::from_secs(8), send_iq(shared, iq))
+        .await.map_err(|_| "Media service timed out")??;
+    let conn = response.child("media_conn").ok_or("Media service unavailable")?;
+    let host = conn.children().iter().filter(|item| item.tag == "host")
+        .filter_map(|item| item.attr("hostname")).find(|host| host.ends_with(".whatsapp.net")
+            && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'))
+        .ok_or("No WhatsApp media host")?.to_owned();
+    let auth = conn.attr("auth").ok_or("Missing upload authorization")?.to_owned();
+    let audio = tokio::task::spawn_blocking(move || -> Result<proto::AudioMessage,String> {
+        let key = crypto::random_bytes(32);
+        let encrypted = seal_voice(&bytes, &key);
+        let digest = crypto::sha256(&encrypted);
+        let token = crate::pipeline::b64(&digest).trim_end_matches('=').replace('+', "-").replace('/', "_");
+        let url = format!("https://{host}/mms/audio/{token}");
+        let response = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(20))
+            .build().post(&url).query("auth", &auth).query("token", &token)
+            .set("Origin","https://web.whatsapp.com").set("Content-Type","application/octet-stream")
+            .send_bytes(&encrypted).map_err(|_| "Media upload failed")?;
+        use std::io::Read;
+        let result: serde_json::Value = serde_json::from_reader(response.into_reader().take(65536))
+            .map_err(|_| "Invalid media response")?;
+        let path = result.get("direct_path").and_then(|v| v.as_str()).filter(|p| p.starts_with('/') && !p.starts_with("//"))
+            .ok_or("Missing uploaded media")?;
+        Ok(proto::AudioMessage {
+            url: Some(format!("https://{host}{path}")), direct_path: Some(path.into()),
+            media_key: Some(key), file_sha256: Some(crypto::sha256(&bytes)),
+            file_enc_sha256: Some(digest), seconds: Some(seconds), file_length: Some(bytes.len() as u64),
+            mimetype: Some("audio/ogg; codecs=opus".into()), ptt: Some(true),
+            media_key_ts: Some(crate::pipeline::now_millis()/1000), ..Default::default()
+        })
+    }).await.map_err(|_| "Upload interrupted")??;
+    let tx = wait_session(shared, 5).await.ok_or("Offline")?;
+    let (reply, rx) = oneshot::channel();
+    tx.send(Cmd::SendMessage {
+        to: to.to_owned(), text: String::new(), quote: None, audio: Some(audio), reply
+    }).map_err(|_| "Offline")?;
+    tokio::time::timeout(std::time::Duration::from_secs(18), rx)
+        .await.map_err(|_| "Timed out")?.map_err(|_| "Closed")?
+}
+
 /// Public entry: send a text message through the live session.
 pub async fn send_text(shared: &Arc<Shared>, to: &str, text: &str) -> Result<serde_json::Value, String> {
     let tx = wait_session(shared, 10)
@@ -1838,6 +1949,7 @@ pub async fn send_text(shared: &Arc<Shared>, to: &str, text: &str) -> Result<ser
     tx.send(Cmd::SendMessage {
         to: to.to_string(),
         text: text.to_string(),
+        audio: None,
         quote: None,
         reply: reply_tx,
     })
@@ -1855,6 +1967,7 @@ pub async fn send_reply(shared: &Arc<Shared>, to: &str, text: &str, qid: &str, q
     tx.send(Cmd::SendMessage {
         to: to.to_string(),
         text: text.to_string(),
+        audio: None,
         quote: Some((qid.to_string(), qauthor.to_string(), qbody.to_string())),
         reply: reply_tx,
     })
@@ -1942,9 +2055,52 @@ pub async fn send_iq(shared: &Arc<Shared>, node: proto::Node) -> Result<proto::N
         .map_err(|_| "Closed".to_string())?
 }
 
-/// The linked account's own profile — jid, display name, lid and the REAL
-/// profile picture URL (WhatsApp's w:profile:0 fetch, cached in the store
-/// so the You page keeps showing the actual avatar while offline).
+async fn refresh_group_participants(shared: &Arc<Shared>) {
+    let id = format!("groups-{}", hex::encode(crypto::random_bytes(12)));
+    let mut iq = proto::Node::new("iq", vec![
+        ("to","@g.us"), ("type","get"), ("xmlns","w:g2"), ("id",&id)
+    ]);
+    let mut query = proto::Node::new("participating", vec![]);
+    query.content = proto::NodeContent::Children(vec![proto::Node::new("participants", vec![])]);
+    iq.content = proto::NodeContent::Children(vec![query]);
+    let Ok(result) = send_iq(shared, iq).await else {
+        info!("group metadata unavailable");
+        return;
+    };
+    let Some(groups) = result.child("groups") else { return; };
+    let db = db_of(shared);
+    if let Ok(count) = db.apply_group_info(groups) {
+        let _ = db.save_pref("group_sync_ts", &crate::pipeline::now_millis().to_string());
+        info!("group metadata synced: {count} matched");
+        shared.emit("chats.updated", json!({}));
+    }
+}
+
+/// Request the server-authorized preview for a known chat. The normal
+/// privacy response (no picture) leaves the on-device fallback in place.
+pub async fn fetch_picture(shared: &Arc<Shared>, jid: &str, size: &str) -> Option<String> {
+    if !shared.connected.load(Ordering::SeqCst) { return None; }
+    let target = crate::pipeline::strip_device(jid);
+    let id = format!("pic-{}", hex::encode(crypto::random_bytes(12)));
+    let mut iq = proto::Node::new("iq", vec![
+        ("to", "s.whatsapp.net"), ("target", target.as_str()),
+        ("type", "get"), ("id", &id), ("xmlns", "w:profile:picture"),
+    ]);
+    iq.content = proto::NodeContent::Children(vec![
+        proto::Node::new("picture", vec![("type", size), ("query", "url")]),
+    ]);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(8), send_iq(shared, iq))
+        .await.ok()?.ok()?;
+    let url = result.child("picture")?.attr("url")?;
+    let host = url.strip_prefix("https://")?.split('/').next()?;
+    if url.len() > 4096 || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') ||
+        !(host.ends_with(".whatsapp.net") || host.ends_with(".whatsapp.com") || host.ends_with(".fbcdn.net")) {
+        return None;
+    }
+    Some(url.to_owned())
+}
+
+/// The linked account's own profile.
 pub async fn get_own_profile(shared: &Arc<Shared>) -> Result<serde_json::Value, String> {
     let creds = load_creds(shared);
     let jid = creds.phone_jid().unwrap_or_default();
@@ -1954,43 +2110,7 @@ pub async fn get_own_profile(shared: &Arc<Shared>) -> Result<serde_json::Value, 
     let me = creds.me.clone().unwrap_or_default();
     let bare = crate::pipeline::strip_device(&jid);
 
-    // live picture fetch when the session is up; the store cache answers
-    // otherwise (and when the fetch fails) — the profile page never blanks
-    let mut picture = {
-        let db = shared.db.lock().unwrap();
-        db.load_pref("profile_picture").ok().filter(|s| !s.is_empty())
-    };
-    if let Ok(res) = send_iq(
-        shared,
-        {
-            let mut n = proto::Node::new("iq", vec![
-                ("to", bare.as_str()),
-                ("type", "get"),
-                ("id", &format!("{}.{}-prof", {
-                    let b = crypto::random_bytes(2);
-                    u16::from_be_bytes([b[0], b[1]])
-                }, {
-                    let b = crypto::random_bytes(2);
-                    u16::from_be_bytes([b[0], b[1]])
-                })),
-                ("xmlns", "w:profile:0"),
-            ]);
-            n.content = proto::NodeContent::Children(vec![
-                proto::Node::new("picture", vec![("type", "image")]),
-            ]);
-            n
-        }
-    ).await {
-        if let Some(pic) = res.child("picture") {
-            if let Some(url) = pic.attr("url") {
-                if !url.is_empty() {
-                    picture = Some(url.to_string());
-                    let db = shared.db.lock().unwrap();
-                    let _ = db.save_pref("profile_picture", &url);
-                }
-            }
-        }
-    }
+    let picture = fetch_picture(shared, &bare, "image").await;
 
     // the display name rides the relay handoff (me.name) and message
     // push_names; the freshest wins, cached for offline
@@ -2051,6 +2171,7 @@ pub struct OutboundSend {
     pub to: String,
     pub text: String,
     pub quote: Option<(String, String, String)>,
+    pub audio: Option<proto::AudioMessage>,
     pub bundle_tag: String,
     pub reply: Option<oneshot::Sender<Result<serde_json::Value, String>>>,
 }
@@ -2126,6 +2247,7 @@ async fn try_send_text(
     to: &str,
     text: &str,
     quote: Option<(String, String, String)>,
+    audio: Option<proto::AudioMessage>,
     tag_epoch: &mut u32,
     tag_prefix: &str,
 ) -> Result<serde_json::Value, SendError> {
@@ -2134,7 +2256,7 @@ async fn try_send_text(
     let base = crate::pipeline::strip_device(&chat);
     let mut session = signal::load_session(&db_of(shared), &base, device)
         .unwrap_or_default();
-    let has_session = signal::has_session(&db_of(shared), &base, device);
+    let has_session = !session.local_identity.is_empty();
     if !has_session {
         // ask the edge for the peer's key bundle; the send completes in
         // complete_send when the iq result lands
@@ -2162,6 +2284,7 @@ async fn try_send_text(
             to: chat,
             text: text.to_string(),
             quote,
+            audio,
             bundle_tag: tag,
             reply: None,
         }));
@@ -2169,6 +2292,9 @@ async fn try_send_text(
 
     let ts = crate::pipeline::now_millis();
     let mut wmi = crate::pipeline::build_text_wmi(&chat, text, ts);
+    if let Some(audio) = audio {
+        wmi.message = Some(proto::Message { audio_message: Some(audio), ..Default::default() });
+    }
     if let Some((qid, qauthor, qbody)) = &quote {
         apply_quote(&mut wmi, qid, qauthor, qbody);
     }
@@ -2176,6 +2302,27 @@ async fn try_send_text(
         .await
         .map_err(SendError::Fatal)?;
     Ok(out)
+}
+
+fn direct_content(base: &str, device: u32, enc: proto::Node, identity: &str)
+    -> Result<proto::NodeContent, String>
+{
+    let (user, domain) = base.split_once('@').ok_or("Missing direct address")?;
+    if !matches!(domain, "s.whatsapp.net" | "lid") {
+        return Err("Only direct messages are supported".into());
+    }
+    let address = if device == 0 { base.to_owned() } else { format!("{user}:{device}@{domain}") };
+    let mut to = proto::Node::new("to", vec![("jid", &address)]);
+    to.content = proto::NodeContent::Children(vec![enc]);
+    let mut participants = proto::Node::new("participants", vec![]);
+    participants.content = proto::NodeContent::Children(vec![to]);
+    let mut children = vec![participants];
+    if !identity.is_empty() {
+        let mut signed = proto::Node::new("device-identity", vec![]);
+        signed.content = proto::NodeContent::Bytes(hex::decode(identity).map_err(|_| "Invalid companion identity")?);
+        children.push(signed);
+    }
+    Ok(proto::NodeContent::Children(children))
 }
 
 /// Encrypt + transmit one WebMessageInfo to a peer with an existing session.
@@ -2192,7 +2339,8 @@ async fn send_encrypted(
     record: bool,
 ) -> Result<serde_json::Value, String> {
     let mut buf = Vec::with_capacity(256);
-    wmi.encode(&mut buf).map_err(|e| format!("encode: {e}"))?;
+    wmi.message.as_ref().ok_or("Missing outgoing message")?
+        .encode(&mut buf).map_err(|e| format!("encode: {e}"))?;
     let out = signal::encrypt_message(session, &buf);
     let msg_id = wmi
         .key
@@ -2202,18 +2350,14 @@ async fn send_encrypted(
 
     let payload = if out.enc_type == "pkmsg" {
         // wrap inside PreKeySignalMessage (fresh X3DH initiator session)
-        let base_pub = session
-            .current_ephemeral
-            .as_ref()
-            .map(|h| crate::signal::pub_of_priv(h))
-            .ok_or("no ephemeral")?;
+        let base_pub = hex::decode(&session.base_public).map_err(|_| "Missing base key")?;
         signal::encode_prekey_payload(
             &out.payload,
             creds.registration_id,
             &creds.identity_public(),
             &base_pub,
-            None,
-            creds.signed_prekey.key_id,
+            session.one_time_id,
+            session.peer_signed_id,
         )
     } else {
         out.payload
@@ -2227,24 +2371,21 @@ async fn send_encrypted(
     let mut msg = proto::Node::new("message", vec![
         ("to", base_jid),
         ("id", msg_id.as_str()),
-        ("type", "chat"),
+        ("type", if wmi.message.as_ref().is_some_and(|m| m.audio_message.is_some()) { "media" } else { "text" }),
     ]);
-    msg.content = proto::NodeContent::Children(vec![enc]);
+    if wmi.message.as_ref().is_some_and(|m| m.audio_message.is_some()) {
+        enc.attrs.push(("mediatype".into(), "ptt".into()));
+    }
+    msg.content = direct_content(base_jid, device, enc, if out.enc_type == "pkmsg" {
+        &creds.device_identity
+    } else { "" })?;
     send_node(io, transport, &msg).await?;
 
     signal::save_session(&db_of(shared), base_jid, device, session);
     let ts = wmi.message_timestamp.unwrap_or(0) as i64 * 1000;
     if record {
-        let (body, kind) = (
-            wmi.message
-                .as_ref()
-                .and_then(|m| m.conversation.clone().or_else(|| {
-                    m.extended_text_message.as_ref().and_then(|e| e.text.clone())
-                }))
-                .unwrap_or_default(),
-            "text",
-        );
-        store_outgoing(shared, &msg_id, base_jid, &body, kind, ts);
+        let extracted = crate::pipeline::extract_message(wmi.message.as_ref().ok_or("Missing body")?);
+        store_outgoing(shared, &msg_id, base_jid, &extracted.body, &extracted.kind, ts, extracted.meta.to_string());
     }
     info!("sent {msg_id} ({}) to {base_jid}", out.enc_type);
     Ok(json!({ "id": msg_id, "ts": ts }))
@@ -2279,8 +2420,12 @@ async fn complete_send(
     let ident_pair = creds.identity_key_pair();
     let remote: signal::RemoteBundle = (&bundle).into();
     signal::initiate_session(&mut session, &remote, &ident_pair);
+    session.one_time_id = bundle.prekey_id;
     let ts = crate::pipeline::now_millis();
     let mut wmi = crate::pipeline::build_text_wmi(&chat, &req.text, ts);
+    if let Some(audio) = req.audio.take() {
+        wmi.message = Some(proto::Message { audio_message: Some(audio), ..Default::default() });
+    }
     if let Some((qid, qauthor, qbody)) = &req.quote {
         apply_quote(&mut wmi, qid, qauthor, qbody);
     }
@@ -2314,27 +2459,28 @@ fn apply_quote(wmi: &mut proto::WebMessageInfo, qid: &str, qauthor: &str, qbody:
 }
 
 fn parse_key_bundle(node: &proto::Node) -> Option<signal::RemoteBundleWithSig> {
-    let identity = node.child("identity")?.bytes()?.to_vec();
-    let skey = node.child("skey")?;
-    let spk_id = {
-        let b = skey.child("id")?.bytes()?;
-        if b.len() >= 3 {
-            u32::from_be_bytes([0, b[0], b[1], b[2]]) >> 8
-        } else {
-            0
-        }
+    let user = node.child("list").and_then(|list| list.child("user"))
+        .or_else(|| node.child("user")).unwrap_or(node);
+    let id = |n: &proto::Node| -> Option<u32> {
+        let raw = n.child("id")?.bytes()?;
+        if raw.is_empty() || raw.len() > 4 { return None; }
+        Some(raw.iter().fold(0u32, |acc, b| (acc << 8) | u32::from(*b)))
     };
-    let spk_val = skey.child("value")?.bytes()?.to_vec();
-    let spk_sig = skey.child("signature")?.bytes()?.to_vec();
-    let prekey = node.child("list").and_then(|l| {
-        l.children().first().map(|k| k.child("value")?.bytes().map(|b| b.to_vec()))
-    }).flatten();
+    let key = |bytes: &[u8]| -> Option<Vec<u8>> {
+        if bytes.len() != 32 && !(bytes.len() == 33 && bytes[0] == 5) { return None; }
+        Some(signal::strip(bytes).to_vec())
+    };
+    let skey = user.child("skey")?;
+    let opk = user.child("key");
+    let signature = skey.child("signature")?.bytes()?;
+    if signature.len() != 64 { return None; }
     Some(signal::RemoteBundleWithSig {
-        identity,
-        signed_prekey_id: spk_id,
-        signed_prekey: spk_val,
-        signed_prekey_sig: spk_sig,
-        prekey,
+        identity: key(user.child("identity")?.bytes()?)?,
+        signed_prekey_id: id(skey)?,
+        signed_prekey: key(skey.child("value")?.bytes()?)?,
+        signed_prekey_sig: signature.to_vec(),
+        prekey: if let Some(k) = opk { Some(key(k.child("value")?.bytes()?)?) } else { None },
+        prekey_id: if let Some(k) = opk { Some(id(k)?) } else { None },
     })
 }
 
@@ -2343,7 +2489,7 @@ fn db_of(shared: &Arc<Shared>) -> std::sync::MutexGuard<'_, crate::store::Store>
 }
 
 /// Store an outgoing message row + chat bump + UI event.
-fn store_outgoing(shared: &Arc<Shared>, id: &str, chat: &str, body: &str, kind: &str, ts: i64) {
+fn store_outgoing(shared: &Arc<Shared>, id: &str, chat: &str, body: &str, kind: &str, ts: i64, meta: String) {
     let row = crate::store::MessageRow {
         id: id.to_string(),
         chat_id: chat.to_string(),
@@ -2354,7 +2500,7 @@ fn store_outgoing(shared: &Arc<Shared>, id: &str, chat: &str, body: &str, kind: 
         deleted: false,
         view_once: false,
         status: "sent".into(),
-        meta: "{}".into(),
+        meta,
         sender: String::new(),
         edited: false,
         reactions: String::new(),
@@ -2377,7 +2523,7 @@ fn store_outgoing(shared: &Arc<Shared>, id: &str, chat: &str, body: &str, kind: 
     }
     shared.emit("message.new", json!({
         "id": id, "chatId": chat, "fromMe": true, "ts": ts,
-        "body": body, "kind": kind, "status": "sent",
+        "body": body, "kind": kind, "status": "sent", "meta": row.meta,
     }));
 }
 
@@ -2385,8 +2531,9 @@ fn store_outgoing(shared: &Arc<Shared>, id: &str, chat: &str, body: &str, kind: 
 fn upsert_chat_preserving(db: &crate::store::Store, chat: &crate::store::ChatRow) {
     let existing = db.list_chat_row(&chat.jid);
     let (name, muted, pinned, archived, unread, favorite) = match existing {
-        Some(prev) => (prev.name, prev.muted, prev.pinned, prev.archived, prev.unread, prev.favorite),
-        None => (String::new(), false, false, false, 0, false),
+        Some(prev) => (if prev.name.is_empty() { chat.name.clone() } else { prev.name },
+            prev.muted, prev.pinned, prev.archived, prev.unread, prev.favorite),
+        None => (chat.name.clone(), false, false, false, chat.unread, false),
     };
     db.upsert_chat(&crate::store::ChatRow {
         jid: chat.jid.clone(),
@@ -2404,6 +2551,39 @@ fn upsert_chat_preserving(db: &crate::store::Store, chat: &crate::store::ChatRow
 
 // ---------------- inbound message pipeline ----------------
 
+// History sync wraps each message in WebMessageInfo. For a live stanza the
+// envelope is carried by the node attributes, outside the encrypted Message.
+fn live_envelope(node: &proto::Node, reference: &crate::pipeline::MsgRef, payload: &[u8])
+    -> Result<proto::WebMessageInfo, prost::DecodeError> {
+    let message = proto::Message::decode(payload)?;
+    Ok(proto::WebMessageInfo {
+        key: Some(proto::MessageKey {
+            id: node.attr("id").map(str::to_string),
+            remote_jid: Some(reference.chat_id.clone()),
+            from_me: Some(reference.from_me),
+            participant: node.attr("participant").map(str::to_string),
+        }),
+        message: Some(message),
+        message_timestamp: node.attr("t").and_then(|v| v.parse().ok()),
+        push_name: node.attr("notify").map(str::to_string),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn live_text_uses_stanza_for_metadata() {
+    let node = proto::Node::new("message", vec![
+        ("id", "abc"), ("from", "123:2@lid"), ("notify", "Demo"), ("t", "42")
+    ]);
+    let r = crate::pipeline::decode_message_node(&node, "888@lid").unwrap();
+    // Baileys proto.Message.encode({conversation: 'Hi'}).
+    let w = live_envelope(&node, &r, &[10, 2, 72, 105]).unwrap();
+    assert_eq!(w.message.unwrap().conversation.as_deref(), Some("Hi"));
+    assert_eq!(w.key.unwrap().id.as_deref(), Some("abc"));
+    assert_eq!(w.message_timestamp, Some(42));
+    assert_eq!(w.push_name.as_deref(), Some("Demo"));
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_message_stanza(
     shared: &Arc<Shared>,
@@ -2415,10 +2595,14 @@ async fn handle_message_stanza(
     node: &proto::Node,
 ) -> Result<(), String> {
     let me = creds.phone_jid().unwrap_or_default();
-    let mref = match crate::pipeline::decode_message_node(node, &me) {
+    let lid = creds.me.as_ref().map(|m| m.lid.as_str()).unwrap_or("");
+    let sender = node.attr("participant").or_else(|| node.attr("from")).unwrap_or("");
+    let own = if sender.ends_with("@lid") && !lid.is_empty() { lid } else { me.as_str() };
+    let mut mref = match crate::pipeline::decode_message_node(node, own) {
         Some(r) => r,
         None => return Ok(()),
     };
+    mref.chat_id = crate::pipeline::strip_device(&mref.chat_id);
     let mut handled = false;
 
     for child in node.children() {
@@ -2506,13 +2690,25 @@ async fn handle_message_stanza(
             _ => continue,
         };
 
-        let wmi = match proto::WebMessageInfo::decode(plaintext.as_slice()) {
+        let wmi = match live_envelope(node, &mref, &plaintext) {
             Ok(w) => w,
             Err(e) => {
-                warn!("wmi decode: {e}");
+                warn!("message decode: {e}");
                 continue;
             }
         };
+        {
+            let db = db_of(shared);
+            for (address, alternate) in [
+                ("from", "sender_pn"), ("from", "sender_lid"),
+                ("participant", "participant_pn"), ("participant", "participant_lid"),
+                ("recipient", "recipient_pn"), ("recipient", "recipient_lid"),
+            ] {
+                if let (Some(a), Some(b)) = (node.attr(address), node.attr(alternate)) {
+                    db.remember_number(a, b);
+                }
+            }
+        }
         let is_peer = node.attr("category").unwrap_or("") == "peer";
         process_decrypted(shared, creds, io, transport, &mref, &wmi, tag_epoch, tag_prefix, is_peer).await?;
         handled = true;
@@ -2622,11 +2818,29 @@ async fn process_decrypted(
     let mut author = mref.author.clone();
     let mut inner = wmi.message.clone().unwrap_or_default();
 
+    if let Some(dsm) = inner.device_sent_message.take() {
+        if let (Some(dest), Some(message)) = (dsm.destination_jid, dsm.message) {
+            if !dest.is_empty() {
+                chat_id = crate::pipeline::strip_device(&dest);
+                from_me = true;
+                inner = *message;
+            }
+        }
+    }
+
+    // Prefer an existing thread if the server switched addressing modes.
+    if !mref.is_group && !mref.is_status {
+        chat_id = db_of(shared).existing_thread(&chat_id);
+    }
+
     // pushname → contact name (history sync + live)
     if let Some(pn) = &wmi.push_name {
         if !pn.is_empty() && !from_me {
             let db = db_of(shared);
-            db.save_pref(&format!("contact:{chat_id}"), pn).ok();
+            let contact = if mref.is_group || mref.is_status {
+                crate::pipeline::strip_device(&author)
+            } else { chat_id.clone() };
+            db.save_pref(&format!("contact:{contact}"), pn).ok();
         }
     }
 
@@ -2677,17 +2891,13 @@ async fn process_decrypted(
         if !target.is_empty() {
             let anti = shared.privacy.read().unwrap().anti_delete;
             let db = db_of(shared);
-            if anti {
-                // keep the original body — the archive lives on
-                db.set_message_deleted(&target, "").ok();
-            } else {
-                db.set_message_deleted(&target, "\u{200b}").ok();
-                db.set_message_body(&target, "", false).ok();
+            if db.revoke_message(&chat_id, &target, anti).unwrap_or(false) {
+                let kept = db.message_by_id(&target).ok().flatten()
+                    .is_some_and(|row| !row.body.is_empty());
+                shared.emit("message.update", json!({
+                    "id": target, "chatId": chat_id, "deleted": true, "kept": kept,
+                }));
             }
-            let _ = creds;
-            shared.emit("message.update", json!({
-                "id": target, "chatId": chat_id, "deleted": true, "kept": anti,
-            }));
             return Ok(());
         }
     }
@@ -2726,26 +2936,6 @@ async fn process_decrypted(
         }
     }
 
-    // device-sent (from another of our devices) → retarget
-    if let Some(dsm) = &inner.device_sent_message {
-        if let Some(dest) = &dsm.destination_jid {
-            if !dest.is_empty() {
-                chat_id = dest.clone();
-                from_me = true;
-                if let Some(m2) = &dsm.message {
-                    inner = (**m2).clone();
-                }
-            }
-        }
-    }
-
-    // re-extract after unwrap
-    let ext = if inner.device_sent_message.is_some() {
-        crate::pipeline::extract_message(&inner)
-    } else {
-        ext
-    };
-
     let kind: String = if mref.is_status { "status".to_string() } else { ext.kind.clone() };
     let row = crate::store::MessageRow {
         id: msg_id.clone(),
@@ -2755,7 +2945,7 @@ async fn process_decrypted(
         body: ext.body.clone(),
         kind: kind.clone(),
         deleted: false,
-        view_once: false,
+        view_once: ext.view_once,
         status: if from_me { "delivered" } else { "sent" }.into(),
         meta: ext.meta.to_string(),
         sender: if mref.is_group || mref.is_status { author.clone() } else { String::new() },
@@ -2779,23 +2969,29 @@ async fn process_decrypted(
         archived: false,
         favorite: false,
     };
-    {
+    let (muted, duplicate) = {
         let db = db_of(shared);
-        if !from_me && !mref.is_status {
-            db.bump_unread(&chat_id).ok();
+        let current = db.list_chat_row(&chat_id);
+        let duplicate = db.message_by_id(&msg_id).ok().flatten().is_some();
+        if !duplicate {
+            db.insert_message(&row).map_err(|_| "Failed to save message".to_string())?;
+            if !from_me && !mref.is_status {
+                db.bump_unread(&chat_id).ok();
+            }
+            upsert_chat_preserving(&db, &chat_row);
+            if mref.is_status {
+                db.set_chat_flags(&chat_id, Some(true), None, None, None).ok();
+            }
         }
-        db.insert_message(&row).ok();
-        upsert_chat_preserving(&db, &chat_row);
-        if mref.is_status {
-            db.set_chat_flags(&chat_id, Some(true), None, None, None).ok();
-        }
-    }
+        (current.is_some_and(|c| c.muted),duplicate)
+    };
 
-    shared.emit("message.new", json!({
+    if !duplicate { shared.emit("message.new", json!({
+        "muted": muted, "pushName": wmi.push_name.as_deref().unwrap_or(""), "meta": row.meta,
         "id": msg_id, "chatId": chat_id, "fromMe": from_me, "ts": ts,
-        "body": ext.body, "kind": kind, "sender": row.sender,
+        "body": ext.body, "kind": kind, "sender": row.sender, "viewOnce": row.view_once,
         "isGroup": mref.is_group, "isStatus": mref.is_status,
-    }));
+    })); }
 
     // receipt: delivery for regular chats; nothing for statuses (incognito
     // status viewing — a receipt means "seen")
@@ -2871,6 +3067,11 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
         Ok(sync) => {
             let mut chat_count = 0usize;
             let mut msg_count = 0usize;
+            for pair in &sync.phone_mappings {
+                if let (Some(lid), Some(pn)) = (&pair.lid_jid, &pair.pn_jid) {
+                    db_of(&shared).remember_number(lid, pn);
+                }
+            }
             for conv in &sync.conversations {
                 let cid = match &conv.id {
                     Some(c) if !c.is_empty() => c.clone(),
@@ -2909,6 +3110,8 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                 };
                 {
                     let db = db_of(&shared);
+                    if let Some(pn) = &conv.pn_jid { db.remember_number(&cid, pn); }
+                    if let Some(lid) = &conv.lid_jid { db.remember_number(&cid, lid); }
                     // history rows keep the server-provided flags wholesale
                     db.upsert_chat(&chat_row).ok();
                 }
@@ -2943,7 +3146,7 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                         body: ext.body.clone(),
                         kind: kind.clone(),
                         deleted: false,
-                        view_once: false,
+                        view_once: ext.view_once,
                         status: "delivered".into(),
                         meta: ext.meta.to_string(),
                         sender,
@@ -2992,7 +3195,8 @@ fn handle_receipt(shared: &Arc<Shared>, node: &proto::Node) {
     let status = match rtype {
         "read" => "read",
         "played" => "played",
-        _ => "delivered",
+        "" | "delivery" => "delivered",
+        _ => return,
     };
     let db = db_of(shared);
     if db.set_message_status(&id, status).unwrap_or(false) {
@@ -3008,6 +3212,18 @@ mod relay_handoff_tests {
     use super::*;
     use crate::store::Store;
     use prost::Message as _;
+
+    #[test]
+    fn direct_stanza_targets_device_and_includes_public_identity() {
+        let mut node = proto::Node::new("message", vec![]);
+        node.content = direct_content("123@lid", 2, proto::Node::new("enc", vec![]), "abcd").unwrap();
+        let to = node.child("participants").unwrap().child("to").unwrap();
+        assert!(to.child("enc").is_some());
+        assert_eq!(to.attrs[0].1, "123:2@lid");
+        assert_eq!(node.child("device-identity").unwrap().bytes().unwrap(), &[0xab,0xcd]);
+        node.content = direct_content("123@lid", 0, proto::Node::new("enc", vec![]), "").unwrap();
+        assert!(node.child("device-identity").is_none());
+    }
 
     /// Looking up a one-time key must not delete it before Signal has
     /// successfully authenticated and decrypted the PreKeyMessage. Failed
@@ -3062,6 +3278,7 @@ mod relay_handoff_tests {
         let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<String>(8);
         let shared = std::sync::Arc::new(Shared {
             config: crate::EngineConfig {
+                ipc_key: String::new(),
                 db_path: String::new(),
                 media_path: String::new(),
                 logs_path: String::new(),

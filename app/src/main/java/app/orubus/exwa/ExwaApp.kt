@@ -41,6 +41,8 @@ class ExwaApp : Application(), ImageLoaderFactory {
                 NotificationManager.IMPORTANCE_MIN
             ).apply { description = "Keeps exwa linked and running on-device" }
         )
+        nm.createNotificationChannel(NotificationChannel("calls","Incoming calls",NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel("statuses","Status updates",NotificationManager.IMPORTANCE_DEFAULT))
         nm.createNotificationChannel(
             NotificationChannel(
                 "messages",
