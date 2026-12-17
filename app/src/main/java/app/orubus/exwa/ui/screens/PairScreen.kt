@@ -184,86 +184,6 @@ fun PairScreen(prefs: ExwaPrefs) {
     }
 
     /**
-     * Open the relay channel and show the code it issues. THE fix for the
-     * two WhatsApp errors ("wrong code" / "couldn't connect"): the companion
-     * connection is on exwa.pages.dev, not in this app — leaving the app to
-     * paste the code can no longer kill the handshake.
-     */
-    fun beginPairing() {
-        if (busy) return
-        error = null
-        busy = true
-        status = "Opening the channel…"
-        val digits = "${country.dial}${national}"
-        val full = "+$digits"
-        scope.launch {
-            val res = runCatching { PairRelay.start(digits) }.getOrElse { e ->
-                busy = false
-                error = "Relay unreachable — ${e.message ?: "offline"}"
-                return@launch
-            }
-            if (!res.optBoolean("ok")) {
-                busy = false
-                error = shortError(res.optString("error", "relay refused"))
-                status = "Channel not opened"
-                return@launch
-            }
-            val sid = res.optString("sid")
-            val pin = res.optString("pin")
-            if (sid.isBlank()) {
-                busy = false
-                error = "Relay gave no channel id"
-                return@launch
-            }
-            relaySid = sid
-            relayPin = pin
-            scope.launch { prefs.setPairRelay(sid, pin) }
-            RelaySync.checkpoint(ctx, "start", full)
-            res.optString("code").takeIf { it.isNotBlank() }?.let { showCode(it) }
-            relayPoll(sid, pin, full)
-        }
-    }
-
-    /** Watch the server-held channel until WhatsApp accepts the link. */
-    suspend fun relayPoll(sid: String, pin: String, full: String) {
-        while (kotlin.coroutines.coroutineContext.isActive) {
-            delay(3_000)
-            val st = runCatching { PairRelay.state(sid) }.getOrNull() ?: continue
-            if (!st.optBoolean("ok")) continue
-            when (st.optString("phase")) {
-                "issuing", "waiting" -> {
-                    busy = false
-                    val c = st.optString("code")
-                    if (c.isNotBlank() && c != code) showCode(c)
-                    status = if (c.isNotBlank())
-                        "Channel alive on the server — enter the code in WhatsApp (safe to leave the app)"
-                    else "Opening the channel…"
-                    st.optLong("expiresAt", 0L).takeIf { it > 0L }?.let {
-                        secondsLeft = ((it - System.currentTimeMillis()) / 1000L).toInt().coerceIn(0, 600)
-                    }
-                }
-                "linked" -> {
-                    claimAndImport(sid, pin, full)
-                    return
-                }
-                "failed", "expired", "canceled" -> {
-                    busy = false
-                    error = when (st.optString("phase")) {
-                        "expired" -> "Pairing window expired — get a new code"
-                        "canceled" -> "Channel canceled"
-                        else -> shortError(st.optString("error", "") + " " + st.optString("pairError", ""))
-                    }
-                    status = "Channel closed"
-                    relaySid = null
-                    relayPin = null
-                    scope.launch { prefs.clearPairing() }
-                    return
-                }
-            }
-        }
-    }
-
-    /**
      * WhatsApp accepted — claim the finished session (one-time, pin-guarded)
      * and hand it to the engine. The engine adopts the keys, reconnects, and
      * the user lands in their chats.
@@ -314,6 +234,86 @@ fun PairScreen(prefs: ExwaPrefs) {
         RelaySync.checkpoint(ctx, "linked", jid)
         status = "Linked — opening your chats"
         runCatching { CoreBus.request("session.reconnect") }
+    }
+
+    /** Watch the server-held channel until WhatsApp accepts the link. */
+    suspend fun relayPoll(sid: String, pin: String, full: String) {
+        while (kotlin.coroutines.coroutineContext.isActive) {
+            delay(3_000)
+            val st = runCatching { PairRelay.state(sid) }.getOrNull() ?: continue
+            if (!st.optBoolean("ok")) continue
+            when (st.optString("phase")) {
+                "issuing", "waiting" -> {
+                    busy = false
+                    val c = st.optString("code")
+                    if (c.isNotBlank() && c != code) showCode(c)
+                    status = if (c.isNotBlank())
+                        "Channel alive on the server — enter the code in WhatsApp (safe to leave the app)"
+                    else "Opening the channel…"
+                    st.optLong("expiresAt", 0L).takeIf { it > 0L }?.let {
+                        secondsLeft = ((it - System.currentTimeMillis()) / 1000L).toInt().coerceIn(0, 600)
+                    }
+                }
+                "linked" -> {
+                    claimAndImport(sid, pin, full)
+                    return
+                }
+                "failed", "expired", "canceled" -> {
+                    busy = false
+                    error = when (st.optString("phase")) {
+                        "expired" -> "Pairing window expired — get a new code"
+                        "canceled" -> "Channel canceled"
+                        else -> shortError(st.optString("error", "") + " " + st.optString("pairError", ""))
+                    }
+                    status = "Channel closed"
+                    relaySid = null
+                    relayPin = null
+                    scope.launch { prefs.clearPairing() }
+                    return
+                }
+            }
+        }
+    }
+
+    /**
+     * Open the relay channel and show the code it issues. THE fix for the
+     * two WhatsApp errors ("wrong code" / "couldn't connect"): the companion
+     * connection is on exwa.pages.dev, not in this app — leaving the app to
+     * paste the code can no longer kill the handshake.
+     */
+    fun beginPairing() {
+        if (busy) return
+        error = null
+        busy = true
+        status = "Opening the channel…"
+        val digits = "${country.dial}${national}"
+        val full = "+$digits"
+        scope.launch {
+            val res = runCatching { PairRelay.start(digits) }.getOrElse { e ->
+                busy = false
+                error = "Relay unreachable — ${e.message ?: "offline"}"
+                return@launch
+            }
+            if (!res.optBoolean("ok")) {
+                busy = false
+                error = shortError(res.optString("error", "relay refused"))
+                status = "Channel not opened"
+                return@launch
+            }
+            val sid = res.optString("sid")
+            val pin = res.optString("pin")
+            if (sid.isBlank()) {
+                busy = false
+                error = "Relay gave no channel id"
+                return@launch
+            }
+            relaySid = sid
+            relayPin = pin
+            scope.launch { prefs.setPairRelay(sid, pin) }
+            RelaySync.checkpoint(ctx, "start", full)
+            res.optString("code").takeIf { it.isNotBlank() }?.let { showCode(it) }
+            relayPoll(sid, pin, full)
+        }
     }
 
     /** Sessions started on the website: paste the sid.pin handoff and claim. */
