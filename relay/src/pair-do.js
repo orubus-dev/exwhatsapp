@@ -312,7 +312,17 @@ export class PairDO {
         if (!Number.isFinite(id) || id <= 0) continue
         const v = await this.storage.get(name)
         if (v == null) continue
-        const raw = (v && typeof v === 'object' && !Array.isArray(v)) ? (v.privateKey ?? v.private ?? null) : v
+        // resolve the private key material: {publicKey, privateKey} pairs
+        // (rust libsignal), {private: ...} (older), or the value itself is
+        // the serialized key (Buffer-json / base64 / hex / plain array-ish)
+        let raw
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          if ('privateKey' in v) raw = v.privateKey
+          else if ('private' in v) raw = v.private
+          else raw = v
+        } else {
+          raw = v
+        }
         const priv = this.hexOf(raw)
         if (priv && priv.length === 64) out.push({ id, private: priv })
       }
