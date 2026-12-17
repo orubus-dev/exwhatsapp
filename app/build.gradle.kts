@@ -12,8 +12,8 @@ android {
         applicationId = "app.orubus.exwa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.2.0"
+        versionCode = 11
+        versionName = "1.2.1"
         manifestPlaceholders["appLabel"] = "exwa"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -80,7 +80,7 @@ dependencies {
     implementation(composeBom)
 
     // Orubus UI — the house graphics library (liquid glass, motion, brutal ink)
-    implementation("com.github.orubus-dev.orubus-graphics-ui:orubus-ui:v0.1.3")
+    implementation("com.github.orubus-dev.orubus-graphics-ui:orubus-ui:v0.2.0")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")

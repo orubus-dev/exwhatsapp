@@ -54,6 +54,7 @@
       <a href="#features">Features</a>
       <a href="#releases">Releases</a>
       <a href="#privacy">Privacy</a>
+      <a href="/link">Channel</a>
       <a href="#faq">FAQ</a>
     </nav>
     <div class="navcta">
@@ -212,14 +213,43 @@
   <!-- ============================== releases ============================== -->
   <section class="sec" id="releases">
     <div class="wrap">
-      <div class="rel-plate reveal">
+      <div class="rel-plate">
         <p class="kicker mono">Releases</p>
         <h2>Major releases carry a name.</h2>
         <p class="lede">A name marks a release worth remembering. Patch releases stay plain numbers — fixes only, no fanfare. Everything is logged in the changelog.</p>
         <div class="rel-ver">
+          <span class="rel-num mono">1.2.1</span>
+          <span class="rel-name">Phaseless</span>
+          <span class="rel-tag mono">current major release</span>
+        </div>
+
+        <div class="rel-notes">
+          <div class="rel-col">
+            <h3>Fixed</h3>
+            <ul>
+              <li><strong>Chats actually sync now.</strong> The history-sync handshake was losing the phone's opening chunk — the inline bootstrap payload was never read and the mandatory <span class="mono">hist_sync</span>/<span class="mono">peer_msg</span> receipts were never answered, so a freshly linked device sat on "No chats yet" forever. Both are handled exactly like the reference protocol does.</li>
+              <li><strong>Linking survives you walking away.</strong> Pairing codes are re-issued automatically when the connection drops mid-linking; a dead-but-open edge connection is detected within three keepalive windows instead of hanging forever.</li>
+              <li><strong>Back button navigates.</strong> It goes back to the previous screen — out of a chat, from any tab to Chats — instead of closing the app.</li>
+              <li><strong>Liquid glass, actually liquid.</strong> The lens was a faint rim smear; now the backdrop bends through a real signed-distance lens with a circle-map falloff, chromatic dispersion, and a specular rim wrapped on the true silhouette.</li>
+              <li>No more content fade-pop on this site — everything renders once, in place.</li>
+            </ul>
+          </div>
+          <div class="rel-col">
+            <h3>New</h3>
+            <ul>
+              <li><strong>The linking channel is a relay.</strong> <a class="text-link" href="/link">exwa.pages.dev/link</a> mirrors your pairing channel live (phase only — never the code, never keys), and the app checkpoints it so returning to the app picks the pairing back up.</li>
+              <li><strong>Liquid tab bar.</strong> One glass element, the selected pill glides on spring physics — no black bars, no static fills.</li>
+              <li><strong>Privacy in one page.</strong> Every privacy control — anti-delete, view-once, receipts, ghost, status bypass, app lock, previews, screenshot shield, incognito status, call filter, DND — lives in Privacy Hub under You.</li>
+              <li><strong>Background persistence, hardened.</strong> Foreground engine service + wake lock + battery-exemption gate + instant reconnect when data returns.</li>
+              <li>Release notes like these, on every release.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="rel-ver rel-past">
           <span class="rel-num mono">0.2.0</span>
           <span class="rel-name">Astral</span>
-          <span class="rel-tag mono">current major release</span>
+          <span class="rel-tag mono">previous major release</span>
         </div>
         <div class="rel-patches" aria-label="Patch releases">
           <span class="mono chip-x">0.1.6.2</span>

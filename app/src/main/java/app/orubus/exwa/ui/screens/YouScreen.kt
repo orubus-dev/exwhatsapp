@@ -289,8 +289,8 @@ fun YouScreen(prefs: ExwaPrefs) {
             InfoCard {
                 CardRow(Icons.Filled.Key, "Account") { }
                 Divider()
-                CardRow(Icons.Filled.Lock, "Privacy", expandable = expanded == "privacy") {
-                    expanded = if (expanded == "privacy") null else "privacy"
+                CardRow(Icons.Filled.Lock, "Privacy", "every privacy control in one page") {
+                    featureOpen = "privacy"
                 }
                 Divider()
                 CardRow(Icons.Filled.ChatBubble, "Chats") { }
@@ -312,38 +312,6 @@ fun YouScreen(prefs: ExwaPrefs) {
                         otaStatus = if (m == null) "already on the latest build"
                         else "update available: v${m.version} · downloading…"
                         if (m != null) runCatching { OtaManager.installLatest(ctx, m) }
-                    }
-                }
-            }
-        }
-
-        // ---- expanded: privacy toggles (real) --------------------------------
-        if (expanded == "privacy") {
-            item {
-                Spacer(Modifier.height(14.dp))
-                InfoCard {
-                    ToggleRow("Anti-delete", "Messages people delete stay visible", antiDelete) {
-                        scope.launch { prefs.setPrivacy(antiDelete = it) }
-                    }
-                    Divider()
-                    ToggleRow("View once keeper", "View-once media stays openable", viewOnce) {
-                        scope.launch { prefs.setPrivacy(viewOnce = it) }
-                    }
-                    Divider()
-                    ToggleRow("No blue ticks", "Read without sending read receipts", hideReceipts) {
-                        scope.launch { prefs.setPrivacy(hideReceipts = it) }
-                    }
-                    Divider()
-                    ToggleRow("Ghost last seen", "Your last seen never updates", ghostLastSeen) {
-                        scope.launch { prefs.setPrivacy(ghostLastSeen = it) }
-                    }
-                    Divider()
-                    ToggleRow("Status bypass", "Post beyond WhatsApp quality + length caps", statusBypass) {
-                        scope.launch { prefs.setPrivacy(statusBypass = it) }
-                    }
-                    Divider()
-                    ToggleRow("Stickers with sound", "Sticker creation keeps the audio", stickerSound) {
-                        scope.launch { prefs.setPrivacy(stickerSound = it) }
                     }
                 }
             }

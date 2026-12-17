@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
 
   /* Major releases carry a name; patches are plain numbers. */
-  const RELEASE_NAMES = { '0.2.0': 'Astral' };
+  const RELEASE_NAMES = { '1.2.1': 'Phaseless', '0.2.0': 'Astral' };
 
   /* Honest byte formatting. */
   const fmtBytes = (n) => {
@@ -111,32 +111,13 @@
     });
   };
 
-  /* ---------------- scroll reveals ---------------- */
-
-  const bindReveal = () => {
-    const els = document.querySelectorAll('.reveal');
-    if (!('IntersectionObserver' in window) ||
-        (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
-      els.forEach((el) => el.classList.add('in'));
-      return;
-    }
-    const io = new IntersectionObserver((entries) => {
-      for (const en of entries) {
-        if (en.isIntersecting) {
-          en.target.classList.add('in');
-          io.unobserve(en.target);
-        }
-      }
-    }, { threshold: 0.12, rootMargin: '0px 0px -8% 0px' });
-    els.forEach((el) => io.observe(el));
-  };
-
   /* ---------------- boot ---------------- */
+  /* scroll reveals are gone on purpose: content renders exactly once,
+     right where it is — no fade-pop, no layout shifting under the eye */
 
   const year = $('year');
   if (year) year.textContent = String(new Date().getFullYear());
 
-  bindReveal();
   bindCopy();
   loadOta();
 })();

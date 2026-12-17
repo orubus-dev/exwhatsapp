@@ -347,6 +347,20 @@ fn media_keys(media_key: &[u8], info: &str) -> ([u8; 16], [u8; 32], [u8; 32]) {
 pub async fn download_history_chunk(
     notification: &proto::HistorySyncNotification,
 ) -> Result<proto::HistorySync, String> {
+    // Inline bootstrap first — the phone ships the opening chunk directly in
+    // the protocol message when DeviceProps.inline_initial_payload_in_e2ee_msg
+    // is set. Same handling as whatsmeow DownloadHistorySync: the payload is
+    // the zlib stream itself, no CDN fetch, no decryption.
+    if let Some(inline) = &notification.initial_hist_bootstrap_inline_payload {
+        if !inline.is_empty() {
+            let mut decoder = flate2::read::ZlibDecoder::new(inline.as_slice());
+            let mut inflated = Vec::new();
+            std::io::Read::read_to_end(&mut decoder, &mut inflated)
+                .map_err(|e| format!("inflate inline: {e}"))?;
+            return proto::HistorySync::decode(inflated.as_slice())
+                .map_err(|e| format!("decode inline: {e}"));
+        }
+    }
     let blob = download_media(
         notification.direct_path.as_deref().unwrap_or(""),
         &notification.media_key.clone().unwrap_or_default(),

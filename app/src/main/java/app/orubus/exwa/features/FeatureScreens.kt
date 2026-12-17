@@ -188,9 +188,53 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
     val dndOn by prefs.dndEnabled.collectAsStateWithLifecycle(initialValue = false)
     val dndFrom by prefs.dndFrom.collectAsStateWithLifecycle(initialValue = 1320)
     val dndTo by prefs.dndTo.collectAsStateWithLifecycle(initialValue = 420)
+    val antiDelete by prefs.antiDelete.collectAsStateWithLifecycle(initialValue = true)
+    val viewOnce by prefs.viewOnce.collectAsStateWithLifecycle(initialValue = true)
+    val hideReceipts by prefs.hideReceipts.collectAsStateWithLifecycle(initialValue = true)
+    val ghostLastSeen by prefs.ghostLastSeen.collectAsStateWithLifecycle(initialValue = true)
+    val statusBypass by prefs.statusBypass.collectAsStateWithLifecycle(initialValue = true)
+    val stickerSound by prefs.stickerSound.collectAsStateWithLifecycle(initialValue = true)
     val scope = rememberCoroutineScope()
 
     FeatureScreen("Privacy", onBack = onBack) {
+        spModifier()
+        Text(
+            "Messages",
+            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        spModifier()
+        FeatureToggle("Anti-delete", "Messages people delete stay visible", antiDelete) {
+            scope.launch { prefs.setPrivacy(antiDelete = it) }
+        }
+        spModifier()
+        FeatureToggle("View once keeper", "View-once media stays openable", viewOnce) {
+            scope.launch { prefs.setPrivacy(viewOnce = it) }
+        }
+        spModifier()
+        FeatureToggle("No blue ticks", "Read without sending read receipts", hideReceipts) {
+            scope.launch { prefs.setPrivacy(hideReceipts = it) }
+        }
+        spModifier()
+        FeatureToggle("Ghost last seen", "Your last seen never updates", ghostLastSeen) {
+            scope.launch { prefs.setPrivacy(ghostLastSeen = it) }
+        }
+        spModifier()
+        FeatureToggle("Status bypass", "Post beyond WhatsApp quality + length caps", statusBypass) {
+            scope.launch { prefs.setPrivacy(statusBypass = it) }
+        }
+        spModifier()
+        FeatureToggle("Stickers with sound", "Sticker creation keeps the audio", stickerSound) {
+            scope.launch { prefs.setPrivacy(stickerSound = it) }
+        }
+        spModifier()
+        Text(
+            "Locks & visibility",
+            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
         spModifier()
         FeatureToggle("App lock", "Require your device credentials every time exwa opens", appLock) {
             scope.launch { prefs.setAppLock(it) }

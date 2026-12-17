@@ -305,6 +305,11 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
 
     let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(KEEPALIVE_SECS));
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // a NAT-dead edge keeps the TCP socket open but swallows everything —
+    // pings go out, nothing comes back, and the session used to sit "connected"
+    // forever while no data ever flowed. Any inbound frame refreshes this;
+    // three silent keepalive windows force a clean reconnect.
+    let mut last_rx = std::time::Instant::now();
 
     let mut result: Result<(), String> = Ok(());
     loop {
@@ -467,6 +472,10 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                 }
             }
             _ = keepalive.tick() => {
+                if last_rx.elapsed() > std::time::Duration::from_secs(KEEPALIVE_SECS * 3) {
+                    result = Err("keepalive: no edge traffic for 3 windows — reconnecting".into());
+                    break;
+                }
                 let tag = next_tag(&mut tag_epoch, &tag_prefix);
                 let mut ping = proto::Node::new("iq", vec![
                     ("id", tag.as_str()),
@@ -483,6 +492,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
             msg = io.stream.next() => {
                 match msg {
                     Some(Ok(WsMessage::Binary(b))) => {
+                        last_rx = std::time::Instant::now();
                         io.recv_buf.extend_from_slice(&b);
                         loop {
                             let frame = match crypto::unframe(&io.recv_buf) {
@@ -2031,7 +2041,8 @@ async fn handle_message_stanza(
                 continue;
             }
         };
-        process_decrypted(shared, creds, io, transport, &mref, &wmi, tag_epoch, tag_prefix).await?;
+        let is_peer = node.attr("category").unwrap_or("") == "peer";
+        process_decrypted(shared, creds, io, transport, &mref, &wmi, tag_epoch, tag_prefix, is_peer).await?;
         handled = true;
     }
 
@@ -2089,11 +2100,26 @@ async fn process_decrypted(
     wmi: &proto::WebMessageInfo,
     tag_epoch: &mut u32,
     tag_prefix: &str,
+    is_peer: bool,
 ) -> Result<(), String> {
     let _ = (tag_epoch, tag_prefix);
     let msg_id = wmi.key.as_ref().and_then(|k| k.id.clone()).unwrap_or_default();
     let ts = (wmi.message_timestamp.unwrap_or(0) as i64) * 1000;
     let ts = if ts <= 0 { crate::pipeline::now_millis() } else { ts };
+
+    // peer-protocol stanzas (category="peer") must be answered with a
+    // peer_msg receipt — history sync chunks, app-state key shares and
+    // on-demand requests all ride this category; the phone waits for it
+    // before sending anything else (whatsmeow message.go:941)
+    if is_peer && !msg_id.is_empty() {
+        let to = mref.chat_id.clone();
+        let receipt = proto::Node::new("receipt", vec![
+            ("id", msg_id.as_str()),
+            ("to", to.as_str()),
+            ("type", "peer_msg"),
+        ]);
+        let _ = send_node(io, transport, &receipt).await;
+    }
 
     // chat + author resolution (device-sent messages retarget the chat)
     let mut chat_id = mref.chat_id.clone();
@@ -2124,6 +2150,23 @@ async fn process_decrypted(
 
     // history sync notifications ride protocol messages from our own jid
     if let Some(hist) = &ext.proto_history {
+        // MANDATORY hist_sync receipt (whatsmeow message.go:913): without it
+        // the primary phone never marks the chunk as delivered, keeps the
+        // bootstrap open, and a freshly linked device sits on "No chats yet"
+        // forever even though the chunks arrived.
+        let hid = msg_id.clone();
+        if !hid.is_empty() {
+            if let Some(me) = creds.phone_jid() {
+                let me = crate::pipeline::strip_device(&me);
+                let hreceipt = proto::Node::new("receipt", vec![
+                    ("id", hid.as_str()),
+                    ("to", me.as_str()),
+                    ("type", "hist_sync"),
+                ]);
+                let _ = send_node(io, transport, &hreceipt).await;
+                info!("hist_sync receipt sent for chunk {}", hist.chunk_order.unwrap_or(0));
+            }
+        }
         let notif = hist.clone();
         let shared2 = Arc::clone(shared);
         tokio::spawn(async move {

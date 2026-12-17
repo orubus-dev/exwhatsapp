@@ -542,6 +542,13 @@ pub struct HistorySyncNotification {
     pub original_message_id: Option<String>,
     #[prost(uint32, optional, tag = "9")]
     pub progress: Option<u32>,
+    /// Field 11 — the phone may inline the FIRST bootstrap chunk directly
+    /// in the protocol message (we advertise inline_initial_payload_in_e2ee_msg).
+    /// whatsmeow consumes this payload straight as the zlib stream, no CDN
+    /// roundtrip. Missing this field is one of the ways a device links but
+    /// "No chats yet" forever: the first (and often only) chunk never lands.
+    #[prost(bytes = "vec", optional, tag = "11")]
+    pub initial_hist_bootstrap_inline_payload: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

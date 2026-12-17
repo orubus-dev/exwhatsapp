@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.activity.compose.BackHandler
 import app.orubus.exwa.glass.glassPanel
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -70,6 +71,7 @@ import app.orubus.exwa.data.Country
 import app.orubus.exwa.data.CountryData
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.engine.ExEngineService
+import app.orubus.exwa.engine.RelaySync
 import app.orubus.exwa.ui.components.flowingWave
 import app.orubus.exwa.ui.components.rememberWavePhase
 import app.orubus.exwa.ui.theme.Accent
@@ -286,11 +288,15 @@ fun PairScreen(prefs: ExwaPrefs) {
                         scope.launch {
                             prefs.setPairing("+${country.dial}${national}", c)
                         }
+                        // relay checkpoint: the channel is live and a code is
+                        // on screen — the site's /link page mirrors it
+                        RelaySync.checkpoint(ctx, "code", "+${country.dial}${national}")
                     }
                 }
                 "pair.linked" -> {
                     busy = false
                     prefs.setLinked(true, "+${country.dial}${national}")
+                    RelaySync.checkpoint(ctx, "linked", "+${country.dial}${national}")
                     scope.launch { prefs.clearPairing() }
                 }
                 "pair.failed" -> {
@@ -303,6 +309,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         reason == "unlinked" -> "Unlinked — pair again"
                         else -> reason
                     }
+                    RelaySync.checkpoint(ctx, "failed", "+${country.dial}${national}")
                     scope.launch { prefs.clearPairing() }
                 }
             }
@@ -327,6 +334,7 @@ fun PairScreen(prefs: ExwaPrefs) {
     }
 
     if (showPicker) {
+        BackHandler { showPicker = false }
         CountryPickerScreen(
             onPick = { c ->
                 country = c

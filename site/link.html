@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Link channel — exwa</title>
+<meta name="description" content="Live state of the exwa linking relay: pairing channels, phases, and health. Phase only — never pairing codes, never key material.">
+<meta name="theme-color" content="#0A0B0D">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="stylesheet" href="/styles.css">
+<style>
+  .chan-wrap { max-width: 880px; margin: 0 auto; padding: 120px 22px 90px; }
+  .chan-h { font-size: clamp(2rem, 5vw, 3rem); font-weight: 800; margin: 0 0 10px; }
+  .chan-lede { color: rgba(255,255,255,0.7); max-width: 44em; line-height: 1.6; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .chan-refresh { margin-top: 26px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .chan-input {
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14);
+    color: #fff; border-radius: 10px; padding: 10px 14px; font-size: 0.95rem; min-width: 220px;
+  }
+  .chan-btn {
+    background: #25D366; border: none; color: #06251a; font-weight: 700;
+    border-radius: 10px; padding: 10px 18px; cursor: pointer; font-size: 0.95rem;
+  }
+  .chan-btn.ghost { background: transparent; border: 1px solid rgba(255,255,255,0.2); color: #fff; }
+  .chan-note { margin-top: 34px; color: rgba(255,255,255,0.5); font-size: 0.85rem; line-height: 1.6; }
+  .chan-back { color: rgba(255,255,255,0.7); text-decoration: none; }
+  .chan-back:hover { color: #fff; }
+</style>
+</head>
+<body>
+<main class="chan-wrap">
+  <p><a class="chan-back" href="/">&larr; exwa</a></p>
+  <h1 class="chan-h">Link channel</h1>
+  <p class="chan-lede">
+    exwa.pages.dev doubles as the <strong>endpoint for the linking relay</strong>, not only a download
+    page. While you leave the app to paste the pairing code into WhatsApp, the engine keeps the channel
+    alive (foreground service + wake lock + automatic code re-issue) and checkpoints its phase here.
+    Come back to the app and it picks the pairing right back up.
+  </p>
+
+  <div class="chan-refresh">
+    <input id="chan-sid" class="chan-input mono" placeholder="session id (sid) — optional" spellcheck="false">
+    <button id="chan-check" class="chan-btn">Check channel</button>
+    <button id="chan-recent" class="chan-btn ghost">Recent channels</button>
+  </div>
+
+  <div id="chan-state" class="chan-grid" aria-live="polite">
+    <div class="chan-empty">Loading…</div>
+  </div>
+
+  <p class="chan-note">
+    Privacy by construction: the relay stores a random session id, the phone digits, the phase
+    (<span class="mono">code · linked · failed</span>) and a timestamp. Never the pairing code,
+    never key material — the handshake itself never leaves the device.
+  </p>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const box = document.getElementById('chan-state');
+  const fmtTs = (t) => {
+    const n = Number(t);
+    if (!n) return '';
+    const d = new Date(n * 1000);
+    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  };
+  const maskPhone = (p) => {
+    const d = String(p || '').replace(/\D/g, '');
+    return d ? '+' + d.slice(0, 3) + ' ••• ' + d.slice(-3) : '';
+  };
+  const phaseClass = (ph) => ph === 'linked' ? 'ok' : ph === 'failed' ? 'bad' : '';
+  const row = (s) => {
+    const ph = String(s.phase || 'unknown');
+    return '<div class="chan-row">' +
+      '<span class="chan-phase ' + phaseClass(ph) + '">' + ph + '</span>' +
+      '<span class="chan-meta mono">' + maskPhone(s.phone) + '</span>' +
+      '<span class="chan-meta">sid <span class="mono">' + String(s.sid || '').slice(0, 8) + '</span></span>' +
+      '<span class="chan-meta">' + fmtTs(s.ts) + '</span>' +
+      '<span class="chan-meta">v' + (s.v || '?') + '</span>' +
+      '</div>';
+  };
+
+  const render = (list) => {
+    if (!Array.isArray(list) || list.length === 0) {
+      box.innerHTML = '<div class="chan-empty">No channel checkpoints yet. Start a pairing in exwa — it shows up here the moment a code is issued.</div>';
+      return;
+    }
+    box.innerHTML = list.map(row).join('');
+  };
+
+  const load = async (sid) => {
+    box.innerHTML = '<div class="chan-empty">Loading…</div>';
+    try {
+      const res = await fetch('/api/link/state' + (sid ? ('?sid=' + encodeURIComponent(sid.trim())) : ''), { cache: 'no-store' });
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : (Array.isArray(data.sessions) ? data.sessions : [data]);
+      render(list);
+    } catch (e) {
+      box.innerHTML = '<div class="chan-empty">The relay could not be reached (' + (e && e.message ? e.message : 'offline') + '). Downloads always work on GitHub releases.</div>';
+    }
+  };
+
+  document.getElementById('chan-check').addEventListener('click', () => {
+    load(document.getElementById('chan-sid').value);
+  });
+  document.getElementById('chan-recent').addEventListener('click', () => load(''));
+  load('');
+})();
+</script>
+</body>
+</html>

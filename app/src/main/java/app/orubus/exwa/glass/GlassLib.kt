@@ -88,12 +88,18 @@ fun Modifier.glassPanel(
     intensity: Float = 1.0f
 ): Modifier {
     val style = GlassStyle(
-        blur = 22.dp,
-        edgeWidth = 16.dp,
-        distort = 7.dp,
-        flow = 1.6.dp,
-        spec = intensity,
-        sat = 1.12f,
+        blur = 18.dp,
+        // the v0.2.0 lens: a 24dp band at the rim where the backdrop is
+        // bent by the circle-map refraction curve, channels split by
+        // dispersion, specular rim wrapped on the true SDF — this is the
+        // "liquid" in liquid glass
+        edgeWidth = 24.dp,
+        distort = 24.dp,
+        flow = 1.2.dp,
+        dispersion = 0.45f,
+        depth = 0.20f,
+        spec = intensity * 1.15f,
+        sat = 1.18f,
         tint = if (dark) Color.White.copy(alpha = 0.07f * intensity)
                else Color.White.copy(alpha = 0.42f * intensity),
         fallbackAlpha = if (dark) 0.10f * intensity else 0.55f * intensity,

@@ -3,8 +3,11 @@ package app.orubus.exwa
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -328,6 +332,13 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
 
     val inChat = openChatId != null
 
+    // the back button NAVIGATES, never nukes the app: inside a chat it steps
+    // back to the list, on any other tab it steps back to Chats, and only
+    // Chats itself lets the system do its thing
+    BackHandler(enabled = inChat || current != 0) {
+        if (inChat) openChatId = null else current = 0
+    }
+
     // Hidden Chat Vault: opening a vaulted chat requires the device
     // credential; without unlocking, the chat never opens
     val vaultActivity = androidx.compose.ui.platform.LocalContext.current as? MainActivity
@@ -430,58 +441,71 @@ private fun FloatingTabBar(
                 shape
             )
         }
-        Row(
-            base
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            tabs.forEachIndexed { i, tab ->
-                val isSel = selected == i
-                Column(
-                    Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            if (isSel && glass) Color.White.copy(alpha = 0.10f)
-                            else if (isSel) MaterialTheme.colorScheme.surfaceContainerHigh
-                            else Color.Transparent
-                        )
-                        .clickable { onSelect(i) }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box {
-                        Icon(
-                            if (isSel) tab.filled else tab.outlined,
-                            contentDescription = tab.label,
-                            tint = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        // badges — only when there is something real to show
-                        when (tab.label) {
-                            "Chats" -> if (unreadTotal > 0) Badge(unreadTotal.toString(), accent, Modifier.align(Alignment.TopEnd))
-                            "Updates" -> Box(
-                                Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(accent)
+        Box(base.fillMaxWidth().padding(horizontal = 6.dp, vertical = 7.dp)) {
+            // ---- the liquid blob — the selected tab's pill glides with
+            // spring physics under the icons; one element, no static fills
+            val itemW = maxWidth / tabs.size
+            val blobX by animateDpAsState(
+                targetValue = itemW * selected + (itemW - 46.dp) / 2,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 380f),
+                label = "tab-blob"
+            )
+            Box(
+                Modifier
+                    .offset(x = blobX)
+                    .width(46.dp)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(accent.copy(alpha = if (darkTheme) 0.20f else 0.14f))
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEachIndexed { i, tab ->
+                    val isSel = selected == i
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onSelect(i) }
+                            .padding(vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box {
+                            Icon(
+                                if (isSel) tab.filled else tab.outlined,
+                                contentDescription = tab.label,
+                                tint = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(24.dp)
                             )
-                            "You" -> Box(
-                                Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(accent)
-                            )
+                            // badges — only when there is something real to show
+                            when (tab.label) {
+                                "Chats" -> if (unreadTotal > 0) Badge(unreadTotal.toString(), accent, Modifier.align(Alignment.TopEnd))
+                                "Updates" -> Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                                "You" -> Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                            }
                         }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            tab.label,
+                            fontSize = 10.sp,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        tab.label,
-                        fontSize = 10.sp,
-                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
