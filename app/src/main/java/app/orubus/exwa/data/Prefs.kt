@@ -33,6 +33,8 @@ class ExwaPrefs(private val context: Context) {
     private object K {
         val aiEnabled = booleanPreferencesKey("ai_enabled")
         val wallpaper = stringPreferencesKey("wallpaper")
+        val labels = stringPreferencesKey("chat_labels")
+        val phoneAliases = stringPreferencesKey("phone_aliases")
         val syncSummary = stringPreferencesKey("sync_summary")
         val linked = booleanPreferencesKey("linked")
         val phone = stringPreferencesKey("phone")
@@ -136,12 +138,27 @@ class ExwaPrefs(private val context: Context) {
     suspend fun setAiEnabled(enabled: Boolean) { edit { it[K.aiEnabled] = enabled } }
     suspend fun setWallpaper(name: String) { edit { it[K.wallpaper] = name } }
 
-    suspend fun completeLink(phone: String, summary: String) {
+    val labels = safeData.map { prefs ->
+        val json = runCatching { org.json.JSONObject(prefs[K.labels] ?: "{}") }.getOrNull()
+        json?.keys()?.asSequence()?.associateWith { key -> json.optString(key) }.orEmpty()
+    }
+    suspend fun label(chat: String, name: String) = edit {
+        val json = org.json.JSONObject(it[K.labels] ?: "{}")
+        if (name.isBlank()) json.remove(chat) else json.put(chat, name.trim().take(80))
+        it[K.labels] = json.toString()
+    }
+    val phoneAliases = safeData.map { prefs ->
+        val json = runCatching { org.json.JSONObject(prefs[K.phoneAliases] ?: "{}") }.getOrNull()
+        json?.keys()?.asSequence()?.associateWith { key -> json.optString(key) }.orEmpty()
+    }
+    suspend fun completeLink(phone: String, summary: String, aliases: String = "{}") {
         edit {
             it[K.linked] = true
             it[K.phone] = phone
             it[K.celebrated] = false
             it[K.syncSummary] = summary
+            it[K.phoneAliases] = aliases
+            it.remove(K.labels)
             it.remove(K.pairRelaySid)
             it.remove(K.pairRelayPin)
             it.remove(K.pairCode)
@@ -156,6 +173,8 @@ class ExwaPrefs(private val context: Context) {
             if (!v) {
                 it.remove(K.aiEnabled)
                 it.remove(K.syncSummary)
+                it.remove(K.phoneAliases)
+                it.remove(K.labels)
             }
             if (phone.isNotEmpty()) it[K.phone] = phone
         }

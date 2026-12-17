@@ -1,4 +1,4 @@
-# Moonrise · v0.2.6 review
+# Moonrise · v0.2.6.1 review
 
 This is a review build. The public relay must support v2 before a standard installation can link. The debug app can also use a temporary local test relay. Neither path requires a GitHub token in the app.
 
@@ -9,6 +9,18 @@ The old handoff read Durable Object storage as if its list result had an array o
 Baileys holds the connection while the user switches apps. After linking it collects history and new messages while the phone is away. It waits about 22 seconds after a batch or 45 seconds without any history, with a five-minute ceiling. The unclaimed link expires after 30 minutes. Android claims once and passes the payload to the Rust engine for local SQLite import and direct reconnection. The server does not remain a second permanent client.
 
 The dock groups Chats, Updates, Communities and Calls. The separate sparkle opens Orubus AI. The settings icon opens preferences, including wallpaper and AI options. Long-press a message to review an excerpt before sending anything to the guest AI service. AI access defaults off. The service may retain submitted text. The in-app guidance needs product and privacy review before release.
+
+## Using the history patch
+
+Install the signed debug update in place over the matching Moonrise debug build. Keep the existing link. Opening **All** includes archived conversations with messages. **No history** keeps metadata-only chats accessible. Scroll up for earlier messages. Settings shows counts from the local store, which can differ from the number of import writes when IDs repeat. Counts cannot establish what the primary device withheld.
+
+Choose **Use saved contact names** in Settings to opt into matching numbers locally. Tap the conversation title to assign a local label. The relay now retains explicit phone mappings on new transfers. Existing private IDs without those mappings remain private. Expired media may remain unavailable. The sticker loader verifies downloaded ciphertext and uses a bounded private cache. It skips deleted and view-once records identified by the core.
+
+The Android instrumentation runner exercises synthetic history, pagination, private IDs, WebP decoding, invalid authentication tags and excluded records. Run it on an emulator with the app and test APK installed.
+
+```sh
+adb shell am instrument -w app.orubus.exwa.debug.test/app.orubus.exwa.HistoryChecks
+```
 
 ## Test locally without publishing
 

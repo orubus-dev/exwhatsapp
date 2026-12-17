@@ -81,85 +81,60 @@ import app.orubus.exwa.ui.theme.LocalPal
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatsScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
+fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
+                listState: androidx.compose.foundation.lazy.LazyListState,
+                filter: Int, setFilter: (Int) -> Unit, query: String, setQuery: (String) -> Unit,
+                reload: () -> Unit, openChat: (String) -> Unit, onSettings: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { ExwaPrefs(ctx) }
     val accent = MaterialTheme.colorScheme.primary
     val p = LocalPal.current
 
-    var loading by remember { mutableStateOf(true) }
-    var unavailable by remember { mutableStateOf(false) }
-    var chats by remember { mutableStateOf(listOf<Chat>()) }
     var locals by remember { mutableStateOf(mapOf<String, ChatLocal.Flags>()) }
-    var filter by remember { mutableStateOf(0) }
-    var query by remember { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<Chat?>(null) }
 
     fun reloadLocal() {
         scope.launch { locals = ChatLocal(prefs).all() }
     }
 
-    // chats live in the core store — flags (pin/archive/mute/favorite) and
-    // unread counts are server-of-truth there; the local overlay only keeps
-    // the manual unread mark
-    suspend fun reload() {
-        runCatching {
-            val res = withContext(Dispatchers.IO) {
-                CoreBus.request("chats.list", JSONObject().put("limit", 200))
-            }
-            val arr = res.optJSONObject("result")?.optJSONArray("chats")
-            unavailable = arr == null
-            if (arr != null) chats = Json.chats(arr).filterNot { it.id == "status@broadcast" }
-        }.onFailure { unavailable = true }
-        loading = false
+    LaunchedEffect(Unit) { reloadLocal() }
+    fun select(value: Int) {
+        setFilter(value)
+        scope.launch { listState.scrollToItem(0) }
     }
-
-    LaunchedEffect(Unit) {
-        reloadLocal()
-        // Subscribe before the first request so the socket's first open and
-        // history events cannot land in the gap between loading and listening.
-        val eventFlow = CoreBus.events
-        val eventCollector = launch {
-            eventFlow.collect { ev ->
-                when (ev.optString("event")) {
-                    "socket.opened", "message.new", "chats.updated",
-                    "history.progress", "message.status" -> reload()
-                }
+    androidx.activity.compose.BackHandler(enabled = query.isNotBlank() || filter != 0) {
+        if (query.isNotBlank()) setQuery("") else select(0)
+    }
+    val active = remember(chats) { chats.filter { it.hasContent } }
+    val archivedCount = active.count { it.archived }
+    val emptyCount = chats.size - active.size
+    val unreadCount = active.count { it.unread > 0 || locals[it.id]?.unreadMark == true }
+    val favCount = active.count { it.favorite }
+    val groupCount = active.count { it.isGroup }
+    val shown = remember(chats, locals, filter, query) {
+        val term = query.trim()
+        val digits = term.filter(Char::isDigit)
+        chats.filter { chat ->
+            val match = term.isBlank() || chat.name.contains(term, true) ||
+                (digits.isNotEmpty() && chat.phone?.contains(digits) == true) ||
+                (chat.hasContent && chat.lastMessage.contains(term, true))
+            match && when (filter) {
+                1 -> chat.hasContent && (chat.unread > 0 || locals[chat.id]?.unreadMark == true)
+                2 -> chat.favorite && chat.hasContent
+                3 -> chat.isGroup && chat.hasContent
+                4 -> chat.archived && chat.hasContent
+                5 -> !chat.hasContent
+                6 -> chat.hasContent
+                else -> term.isNotBlank() || (chat.hasContent && !chat.archived)
             }
         }
-        reload()
-        eventCollector.join()
     }
-
-    val archivedCount = chats.count { it.archived || (locals[it.id]?.archived == true) }
-    val unreadCount = chats.count { (locals[it.id]?.unreadMark ?: false) || it.unread > 0 }
-    val favCount = chats.count { it.favorite || (locals[it.id]?.favorite == true) }
-    val groupCount = chats.count { it.isGroup }
-
-    val shown = chats
-        .asSequence()
-        .filter { (it.archived || (locals[it.id]?.archived == true)) == (filter == 4) } // 4 = archived view
-        .filter { if (filter == 4) true else query.isBlank() || it.name.contains(query, ignoreCase = true) || it.id.contains(query) }
-        .filter {
-            when (filter) {
-                1 -> it.unread > 0 || (locals[it.id]?.unreadMark ?: false)
-                2 -> it.favorite || (locals[it.id]?.favorite == true)
-                3 -> it.isGroup
-                else -> true
-            }
-        }
-        .sortedWith(
-            compareByDescending<Chat> { it.pinned || (locals[it.id]?.pinned == true) }
-                .thenByDescending { it.ts }
-        )
-        .toList()
-
     Box(Modifier.fillMaxSize().background(p.bg)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(if (filter == 4) "Archived" else "Chats", fontSize = 33.sp,
+                Text(when (filter) { 4 -> "Archived"; 5 -> "No history"; else -> "Chats" }, fontSize = 30.sp,
                     fontWeight = FontWeight.Bold, color = p.text, modifier = Modifier.weight(1f))
                 IconButton(onClick = onSettings,
                     modifier = Modifier.background(p.pill, CircleShape)) {
@@ -202,7 +177,7 @@ fun ChatsScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = { setQuery(it); scope.launch { listState.scrollToItem(0) } },
                         singleLine = true,
                         textStyle = TextStyle(fontSize = 15.sp, color = p.text),
                         cursorBrush = SolidColor(accent),
@@ -220,20 +195,22 @@ fun ChatsScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Chip("All", filter == 0, accent) { filter = 0 }
-                Chip(if (unreadCount > 0) "Unread $unreadCount" else "Unread", filter == 1, accent) { filter = 1 }
-                Chip(if (favCount > 0) "Favorites $favCount" else "Favorites", filter == 2, accent) { filter = 2 }
-                Chip(if (groupCount > 0) "Groups $groupCount" else "Groups", filter == 3, accent) { filter = 3 }
-                if (filter == 4) Chip("Archived", true, accent) { filter = 0 }
+                Chip("Inbox", filter == 0, accent) { select(0) }
+                Chip("All ${active.size}", filter == 6, accent) { select(6) }
+                Chip(if (unreadCount > 0) "Unread $unreadCount" else "Unread", filter == 1, accent) { select(1) }
+                Chip(if (favCount > 0) "Favorites $favCount" else "Favorites", filter == 2, accent) { select(2) }
+                Chip(if (groupCount > 0) "Groups $groupCount" else "Groups", filter == 3, accent) { select(3) }
+                if (emptyCount > 0) Chip("No history $emptyCount", filter == 5, accent) { select(5) }
+                if (filter == 4) Chip("Archived", true, accent) { select(0) }
             }
             Spacer(Modifier.height(10.dp))
 
             // ---- archived row ----------------------------------------------------
-            if (filter != 4) {
+            if (filter == 0 && query.isBlank() && archivedCount > 0) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable { filter = 4 }
+                        .clickable { select(4) }
                         .padding(horizontal = 22.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -274,7 +251,8 @@ fun ChatsScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
                             loading -> "Opening your chats…"
                             unavailable -> "Waiting for the message store…"
                             query.isNotBlank() || filter != 0 -> "No matching chats"
-                            else -> "No chats yet. Check your sync summary in Settings."
+                            active.isNotEmpty() -> "Your conversations are archived. Tap Archived or All to see them."
+                            else -> "No messages available. Check Chat history in Settings."
                         },
                         fontSize = 13.sp,
                         color = p.textDim,
@@ -283,9 +261,10 @@ fun ChatsScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
                     )
                 }
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 92.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 92.dp)) {
                     items(shown, key = { it.id }) { chat ->
-                        val fl = locals[chat.id] ?: ChatLocal.Flags()
+                        val fl = (locals[chat.id] ?: ChatLocal.Flags()).copy(
+                            pinned = chat.pinned, muted = chat.muted, archived = chat.archived, favorite = chat.favorite)
                         ChatRow(
                             chat = chat,
                             flags = fl,
@@ -370,7 +349,6 @@ fun ChatsScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
                                         CoreBus.request("chats.clear", JSONObject().put("chatId", target.id))
                                     }
                                 }
-                                chats = chats.filterNot { it.id == target.id }
                                 ChatLocal(prefs).remove(target.id)
                             }
                         }
@@ -384,46 +362,13 @@ fun ChatsScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
 }
 
 @Composable
-private fun RoundIcon(content: @Composable () -> Unit) {
-    val p = LocalPal.current
-    Box(
-        Modifier
-            .size(42.dp)
-            .clip(CircleShape)
-            .background(p.pill)
-            .glassPanel(
-                CircleShape,
-                dark = p.dark,
-                intensity = 0.58f,
-                blur = 10.dp,
-                edgeWidth = 7.dp,
-                distort = 5.dp
-            )
-            .clickable(onClick = {}),
-        contentAlignment = Alignment.Center
-    ) { content() }
-}
-
-@Composable
 private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     val p = LocalPal.current
     val shape = RoundedCornerShape(20.dp)
     Box(
         Modifier
             .clip(shape)
-            .background(
-                if (selected) accent.copy(alpha = 0.15f) else p.pill,
-                shape
-            )
-            .glassPanel(
-                shape,
-                dark = p.dark,
-                intensity = if (selected) 0.78f else 0.46f,
-                blur = 9.dp,
-                edgeWidth = 7.dp,
-                distort = 5.dp
-            )
-            .background(if (selected) accent.copy(alpha = 0.72f) else p.pill.copy(alpha = 0.88f), shape)
+            .background(if (selected) accent else p.pill, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 7.dp)
     ) {
@@ -454,7 +399,7 @@ private fun ChatRow(
             .padding(horizontal = 18.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(chat.name, size = 52.dp, accentIndex = chat.id.hashCode())
+        Avatar(chat.name, size = 49.dp, accentIndex = chat.id.hashCode())
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -492,7 +437,7 @@ private fun ChatRow(
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    chat.lastMessage.ifBlank { "no messages yet" },
+                    (if (chat.archived) "Archived · " else "") + chat.lastMessage,
                     fontSize = 14.sp,
                     color = p.textDim,
                     maxLines = 1,

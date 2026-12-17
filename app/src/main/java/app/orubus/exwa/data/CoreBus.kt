@@ -52,6 +52,7 @@ object CoreBus {
         appCtx = ctx.applicationContext
     }
 
+    @Synchronized
     fun attach(socket: ExwaSocket) {
         if (attached === socket) return
         eventForwarder?.cancel()
@@ -64,6 +65,7 @@ object CoreBus {
         }
     }
 
+    @Synchronized
     fun detach() {
         eventForwarder?.cancel()
         eventForwarder = null
@@ -85,6 +87,11 @@ object CoreBus {
     suspend fun ensureEngineSocket() {
         val ctx = appCtx ?: return
         val port = withContext(Dispatchers.IO) { readEnginePort(ctx) }
+        useEnginePort(port)
+    }
+
+    @Synchronized
+    private fun useEnginePort(port: Int) {
         if (port <= 0) {
             // Engine is down or still starting. Drop the old transport;
             // collectors remain on the stable process-wide event stream.

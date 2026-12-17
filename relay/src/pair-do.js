@@ -416,7 +416,7 @@ export class PairDO {
     const chats = (Array.isArray(data.chats) ? data.chats : [])
       .map((chat) => ({
         id: String(chat.id || ''),
-        name: String(chat.name || chat.subject || chat.notify || ''),
+        name: String(chat.displayName || chat.name || chat.subject || chat.notify || ''),
         ts: this.timestampMillis(chat.conversationTimestamp || chat.lastMessageRecvTimestamp),
         unread: Math.max(0, this.numberValue(chat.unreadCount)),
         muted: this.timestampMillis(chat.muteEndTime) > Date.now(),
@@ -431,7 +431,7 @@ export class PairDO {
     const contacts = (Array.isArray(data.contacts) ? data.contacts : [])
       .map((contact) => ({
         id: String(contact.id || ''),
-        name: String(contact.name || contact.notify || contact.verifiedName || contact.pushName || ''),
+        name: String(contact.name || contact.notify || contact.verifiedName || contact.pushName || contact.username || ''),
       }))
       .filter((contact) => contact.id && contact.name)
 
@@ -440,14 +440,14 @@ export class PairDO {
     const maxBytes = 10 * 1024 * 1024
     const maxBatch = 256 * 1024
     let next = Number(await this.storage.get('history:next') || 0)
-    let batch = { chats: [], contacts: [], messages: [] }
+    let batch = { chats: [], contacts: [], messages: [], aliases: [] }
     let size = 0
     const flush = async () => {
       if (!size) return
       const key = `history:batch:${String(next++).padStart(8, '0')}`
       await this.storage.put(key, batch)
       this.historyCount += batch.messages.length
-      batch = { chats: [], contacts: [], messages: [] }
+      batch = { chats: [], contacts: [], messages: [], aliases: [] }
       size = 0
     }
     const append = async (field, value) => {
@@ -461,6 +461,30 @@ export class PairDO {
       size += bytes
       this.historyBytes += bytes
     }
+    // Preserve only explicit identity pairs. Never turn a numeric LID into a phone number.
+    const pairs = new Map()
+    const remember = (lid, pn) => {
+      if (typeof lid !== 'string' || typeof pn !== 'string') return
+      if (/^\d{1,20}@lid$/.test(lid) && /^[1-9]\d{6,14}@s\.whatsapp\.net$/.test(pn)) {
+        pairs.set(lid, pn)
+      }
+    }
+    if (Array.isArray(data.lidPnMappings)) {
+      for (const { lid, pn } of data.lidPnMappings) remember(lid, pn)
+    }
+    if (Array.isArray(data.chats)) {
+      for (const c of data.chats) {
+        remember(c.id, c.pnJid)
+        remember(c.lidJid, c.id)
+      }
+    }
+    if (Array.isArray(data.contacts)) {
+      for (const c of data.contacts) {
+        remember(c.id, c.phoneNumber)
+        remember(c.lid, c.id)
+      }
+    }
+    for (const pair of pairs) await append('aliases', pair)
     for (const chat of chats) await append('chats', chat)
     for (const contact of contacts) await append('contacts', contact)
     for (const message of data.messages || []) {
@@ -480,10 +504,11 @@ export class PairDO {
 
   async exportHistory() {
     const listed = await this.storage.list({ prefix: 'history:batch:' })
-    const history = { chats: [], contacts: [], messages: [], batches: listed.size, partial: this.historyPartial }
+    const history = { chats: [], contacts: [], messages: [], phoneAliases: {}, batches: listed.size, partial: this.historyPartial }
     let index = 0
     for (const [key, batch] of listed) {
       if (key !== `history:batch:${String(index++).padStart(8, '0')}`) throw Error('Incomplete history')
+      for (const [lid, pn] of batch.aliases || []) history.phoneAliases[lid] = pn
       history.chats.push(...batch.chats)
       history.contacts.push(...batch.contacts)
       history.messages.push(...batch.messages)

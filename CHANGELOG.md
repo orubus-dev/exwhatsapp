@@ -5,6 +5,14 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.6.1 — Moonrise (review patch)
+
+- Show only conversations with displayable messages in Inbox and All. Keep empty entries under No history and list archived conversations separately.
+- Load older messages on scroll, show available sender names and numbers, and support local names and optional contact matching.
+- Render static and animated stickers on supported devices. Verify downloaded media before decoding and cache encrypted bytes.
+- Reuse glass effects, share chat list reads and maintain the live event socket independently of history browsing.
+- Stop interpreting normal updates and quick service restarts as repeated crashes.
+
 ## 0.2.6 — Moonrise (unreleased)
 
 - Keep the pairing socket through history import preparation. Correct storage iteration, protect active links and show import counts.

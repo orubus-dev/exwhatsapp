@@ -241,3 +241,21 @@ test('accepted login survives a 515 restart without another pairing request',asy
   assert.equal(p.phase,'syncing')
   await p.wipe()
 })
+
+test('phone aliases require a valid pair and survive multiple batches', async () => {
+  const p = fresh()
+  const pn = '12025550100@s.whatsapp.net'
+  await p.storeHistoryBatch({ lidPnMappings: [
+    { lid: '11@lid', pn },
+    { lid: '12@lid', pn: '123456789@lid' },
+    { lid: '__proto__', pn },
+    { lid: '14@g.us', pn }
+  ] })
+  await p.storeHistoryBatch({
+    chats: [{ id: '15@lid', pnJid: pn, displayName: 'Example' }],
+    contacts: [{ id: pn, lid: '16@lid' }, { id: '17@lid', phoneNumber: 'invalid' }]
+  })
+  const h = await p.exportHistory()
+  assert.deepEqual(h.phoneAliases, { '11@lid': pn, '15@lid': pn, '16@lid': pn })
+  assert.equal(h.chats[0].name, 'Example')
+})

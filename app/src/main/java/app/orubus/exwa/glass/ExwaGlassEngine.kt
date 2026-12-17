@@ -6,15 +6,10 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.ui.Modifier
@@ -73,7 +68,6 @@ internal class ExwaGlassState(val layer: GraphicsLayer) {
     @Volatile var recording: Boolean = false
     var rootCoordinates: LayoutCoordinates? = null
     var captureScale: Float = 0.35f
-    var time by mutableFloatStateOf(0f)
 }
 
 internal val LocalExwaGlass = staticCompositionLocalOf<ExwaGlassState?> { null }
@@ -94,16 +88,7 @@ fun ExwaGlassRoot(
     val sc = captureScale.coerceIn(0.15f, 1f)
     state.captureScale = sc
 
-    if (engineOn) {
-        LaunchedEffect(state) {
-            while (true) {
-                withFrameNanos { nanos ->
-                    state.time = (nanos % 3_600_000_000_000L) / 1_000_000_000f
-                }
-            }
-        }
-    }
-
+    // Glass responds to the moving backdrop. No frame clock runs at rest.
     CompositionLocalProvider(LocalExwaGlass provides if (engineOn) state else null) {
         Box(
             modifier
@@ -113,20 +98,21 @@ fun ExwaGlassRoot(
                         if (engineOn) {
                             // pass 1: record what is BEHIND glass (panels stand down)
                             state.recording = true
-                            val scope = this
-                            layer.record(
-                                scope,
-                                scope.layoutDirection,
-                                IntSize(
-                                    (scope.size.width * sc).roundToInt().coerceAtLeast(1),
-                                    (scope.size.height * sc).roundToInt().coerceAtLeast(1)
-                                )
-                            ) {
-                                scale(sc, sc, pivot = Offset.Zero) {
-                                    scope.drawContent()
+                            try {
+                                val scope = this
+                                layer.record(
+                                    scope,
+                                    scope.layoutDirection,
+                                    IntSize(
+                                        (scope.size.width * sc).roundToInt().coerceAtLeast(1),
+                                        (scope.size.height * sc).roundToInt().coerceAtLeast(1)
+                                    )
+                                ) {
+                                    scale(sc, sc, pivot = Offset.Zero) {
+                                        scope.drawContent()
+                                    }
                                 }
-                            }
-                            state.recording = false
+                            } finally { state.recording = false }
                         }
                         // pass 2: the real frame - panels now refract pass 1
                         drawContent()
@@ -157,7 +143,7 @@ fun Modifier.exwaLiquidGlass(
     return this
         .onGloballyPositioned { coords.value = it }
         .drawWithCache {
-            // one shader per panel size; uniforms are refreshed per frame
+            // Build the effect when size or optical settings change.
             val shader: RuntimeShader? =
                 if (agslOk) runCatching { RuntimeShader(AGSL_EXWA_GLASS) }.getOrElse {
                     agslOk = false
@@ -175,6 +161,19 @@ fun Modifier.exwaLiquidGlass(
             val h = size.height.roundToInt().coerceAtLeast(1)
             val tint = if (style.tint == Color.Unspecified) Color.White.copy(alpha = 0.07f) else style.tint
 
+            val effect = if (shader == null) null else runCatching {
+                buildEffect(
+                    shader, (w + 2 * pad).toFloat(), (h + 2 * pad).toFloat(),
+                    pad.toFloat(), w.toFloat(), h.toFloat(), cornerPx, blurPx,
+                    edgePx, distortPx, flowPx, style, 0f, tint
+                )
+            }.getOrElse {
+                agslOk = false
+                Log.w("exwa-glass", "AGSL unavailable - frost fallback", it)
+                null
+            }
+            panelLayer.renderEffect = effect
+
             onDrawWithContent {
                 if (state.recording) {
                     // A scroll container may cache this pass in a RenderNode.
@@ -188,20 +187,8 @@ fun Modifier.exwaLiquidGlass(
                 var drawn = false
                 if (shader != null && agslOk && pc != null && rc != null && rc.isAttached && pc.isAttached) {
                     val pos = rc.localPositionOf(pc, Offset.Zero)
-                    val effect = runCatching {
-                        buildEffect(
-                            shader, (w + 2 * pad).toFloat(), (h + 2 * pad).toFloat(),
-                            pad.toFloat(), w.toFloat(), h.toFloat(), cornerPx, blurPx,
-                            edgePx, distortPx, flowPx, style, state.time, tint
-                        )
-                    }.getOrElse {
-                        agslOk = false
-                        Log.w("exwa-glass", "AGSL unavailable - frost fallback", it)
-                        null
-                    }
                     if (effect != null) {
                         val sc = state.captureScale
-                        panelLayer.renderEffect = effect
                         panelLayer.record(
                             this, layoutDirection, IntSize(w + 2 * pad, h + 2 * pad)
                         ) {

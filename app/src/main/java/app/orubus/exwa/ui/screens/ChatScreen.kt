@@ -32,18 +32,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.KeyboardVoice
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -73,6 +68,9 @@ import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.data.Json
 import app.orubus.exwa.data.Message
+import app.orubus.exwa.data.HistoryReader
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
 import app.orubus.exwa.data.TimeFmt
 import app.orubus.exwa.glass.glassPanel
 import app.orubus.exwa.ui.components.Avatar
@@ -128,7 +126,8 @@ private val reactionRow = listOf("👍", "❤️", "😂", "😮", "😢", "🙏
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (String) -> Unit) {
+fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
+               memberNames: Map<String,String>, aliases: Map<String,String>, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val accent = MaterialTheme.colorScheme.primary
@@ -150,12 +149,29 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
     val ownNumber by prefs.phone.collectAsStateWithLifecycle(initialValue = "")
     androidx.activity.compose.BackHandler(enabled = selected != null) { selected = null }
     var replyTo by remember { mutableStateOf<Message?>(null) }
-    var chatDisplayName by remember { mutableStateOf("") }
-
-    val fallbackTitle = chatId.substringBefore("@").let { digits ->
-        if (digits.length in 8..15) "+${digits.dropLast(10)} ${digits.takeLast(10)}".replace("  ", " ").trim() else digits
+    val chatTitle = chat?.name ?: HistoryReader.title(chatId, "")
+    val subtitle = when {
+        chatId.endsWith("@g.us") -> "Group"
+        chat?.phone != null -> chat.phone
+        else -> "Number unavailable"
     }
-    val chatTitle = chatDisplayName.ifBlank { fallbackTitle }
+    var rename by remember(chatId) { mutableStateOf(false) }
+    if (rename) {
+        var name by remember { mutableStateOf(chatTitle) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { rename = false },
+            title = { Text("Chat details") },
+            text = {
+                Column {
+                    Text(subtitle, modifier = Modifier.padding(bottom = 14.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        name, { name = it.take(80) }, singleLine = true, label = { Text("Name on this device") })
+                }
+            },
+            confirmButton = { TextButton(onClick = { scope.launch { prefs.label(chatId,name); rename = false } }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { scope.launch { prefs.label(chatId,""); rename = false } }) { Text("Use default") } }
+        )
+    }
 
     // ---- snapshot: the half-typed message survives app exit -------------
     var draftLoaded by remember(chatId) { mutableStateOf(false) }
@@ -174,34 +190,52 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
         }
     }
 
+    val ctx = LocalContext.current
+    val history = remember(ctx) { HistoryReader(ctx) }
+    val listState = rememberLazyListState()
+    var older by remember(chatId) { mutableStateOf<HistoryReader.Anchor?>(null) }
+    var firstLoad by remember(chatId) { mutableStateOf(true) }
+    var failed by remember(chatId) { mutableStateOf(false) }
+    val mutex = remember(chatId) { kotlinx.coroutines.sync.Mutex() }
+    suspend fun loadPage(previous: Boolean) {
+        mutex.lock()
+        try {
+            val before = if (previous) older ?: return else null
+            val page = history.page(chatId, before)
+            if (previous || firstLoad || messages.isEmpty()) older = page.older
+            messages = if (previous) {
+                val currentIds = messages.mapTo(hashSetOf()) { it.id }
+                page.messages.filterNot { it.id in currentIds } + messages
+            } else {
+                val ids = page.messages.mapTo(hashSetOf()) { it.id }
+                (messages.filterNot { it.id in ids } + page.messages).sortedBy { it.ts }
+            }
+            firstLoad = false
+            failed = false
+        } catch (_: android.database.sqlite.SQLiteException) {
+            failed = true
+        } finally {
+            mutex.unlock()
+        }
+    }
+
     LaunchedEffect(chatId) {
-        // live chat name (pushname / history)
-        runCatching {
-            val res = withContext(Dispatchers.IO) {
-                CoreBus.request("chats.row", JSONObject().put("chatId", chatId))
-            }
-            val name = res.optJSONObject("result")?.optString("name").orEmpty()
-            if (name.isNotBlank()) chatDisplayName = name
-        }
-        runCatching {
-            val res = withContext(Dispatchers.IO) {
-                CoreBus.request("messages.recent", JSONObject().put("chatId", chatId).put("limit", 100))
-            }
-            val arr = res.optJSONObject("result")?.optJSONArray("messages")
-            if (arr != null) messages = Json.messages(arr)
-        }
-        // mark read: the blue ticks honor the privacy flag inside the core
-        runCatching {
-            withContext(Dispatchers.IO) {
-                CoreBus.request(
-                    "messages.read",
-                    JSONObject()
-                        .put("chatId", chatId)
-                        .put("author", chatId)
-                        .put("ids", org.json.JSONArray().apply {
-                            messages.filter { !it.fromMe }.forEach { put(it.id) }
-                        })
-                )
+        launch {
+            loadPage(false)
+            if (messages.isEmpty()) return@launch
+            // mark read: the blue ticks honor the privacy flag inside the core
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    CoreBus.request(
+                        "messages.read",
+                        JSONObject()
+                            .put("chatId", chatId)
+                            .put("author", chatId)
+                            .put("ids", org.json.JSONArray().apply {
+                                messages.filter { !it.fromMe }.forEach { put(it.id) }
+                            })
+                    )
+                }
             }
         }
         CoreBus.events.collect { ev ->
@@ -209,7 +243,9 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
             when (ev.optString("event")) {
                 "message.new" -> {
                     val msg = data?.let { Json.eventToMessage(it) } ?: return@collect
-                    if (msg.chatId == chatId && messages.none { it.id == msg.id }) {
+                    if (msg.chatId == chatId && msg.kind == "sticker") loadPage(false)
+                    else if (msg.chatId == chatId && messages.none { it.id == msg.id } &&
+                        (msg.kind != "text" || msg.body.isNotBlank() || msg.deleted || msg.viewOnce)) {
                         messages = messages + msg
                     }
                 }
@@ -237,16 +273,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
                         }
                     }
                 }
-                "history.progress" -> {
-                    // a sync chunk landed — pull the fresh rows
-                    runCatching {
-                        val res = withContext(Dispatchers.IO) {
-                            CoreBus.request("messages.recent", JSONObject().put("chatId", chatId).put("limit", 100))
-                        }
-                        val arr = res.optJSONObject("result")?.optJSONArray("messages")
-                        if (arr != null) messages = Json.messages(arr)
-                    }
-                }
+                "history.progress", "socket.opened" -> loadPage(false)
                 "media.ready" -> {
                     val mid = data?.optString("id").orEmpty()
                     if (data != null && mid.isNotEmpty()) {
@@ -255,11 +282,6 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
                 }
             }
         }
-    }
-
-    val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -298,41 +320,55 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
                 Spacer(Modifier.width(10.dp))
                 Avatar(chatTitle, size = 38.dp, accentIndex = chatId.hashCode())
                 Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).clickable { rename = true }) {
                     Text(
-                        chatTitle,
+                        chatTitle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
                         color = cp.text
                     )
                     Text(
-                        if (chatId.endsWith("@g.us")) "Group" else "Direct chat",
+                        subtitle, maxLines = 1,
                         fontSize = 12.sp,
                         color = cp.textDim
                     )
                 }
-                RoundChatIcon { Icon(Icons.Filled.Videocam, "video", tint = cp.text, modifier = Modifier.size(21.dp)) }
-                Spacer(Modifier.width(8.dp))
-                RoundChatIcon { Icon(Icons.Filled.MoreHoriz, "menu", tint = cp.text, modifier = Modifier.size(20.dp)) }
+                androidx.compose.material3.IconButton(onClick = { rename = true }) {
+                    Icon(Icons.Filled.MoreHoriz, "Chat details", tint = cp.text)
+                }
             }
 
             // ---- messages ----------------------------------------------------
             LazyColumn(
-                state = listState,
+                state = listState, reverseLayout = true,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(messages, key = { it.id }) { msg ->
+                item { Spacer(Modifier.height(6.dp)) }
+                items(messages.asReversed(), key = { it.id }) { msg ->
+                    val author = if (chatId.endsWith("@g.us") && !msg.fromMe && msg.sender.isNotBlank()) {
+                        val id = msg.sender.replaceBefore('@', msg.sender.substringBefore('@').substringBefore(':'))
+                        memberNames[id] ?: HistoryReader.title(id, msg.senderName,
+                            HistoryReader.number(id) ?: aliases[id]?.let { HistoryReader.number(it) })
+                    } else null
                     MessageBubble(
-                        msg = msg,
+                        msg = msg, author = author,
                         accent = accent,
                         onLongPress = { selected = msg }
                     )
                 }
-                item { Spacer(Modifier.height(6.dp)) }
+                if (failed) item {
+                    TextButton(onClick = { scope.launch { loadPage(older != null) } }) { Text("Couldn’t load history · Retry") }
+                } else if (older != null) item {
+                    LaunchedEffect(older) { loadPage(true) }
+                    Text("Loading earlier messages…", color = cp.textDim, modifier = Modifier.padding(16.dp))
+                } else if (messages.isEmpty()) item {
+                    Text(if (firstLoad) "Loading…" else "No messages were included for this chat.",
+                        color = cp.text, modifier = Modifier.padding(16.dp).background(cp.header, RoundedCornerShape(14.dp)).padding(12.dp))
+                }
             }
 
             sendError?.let {
@@ -348,10 +384,6 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
                     .navigationBarsPadding(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RoundChatIcon(dark = false) {
-                    Icon(Icons.Filled.Add, "attach", tint = cp.text, modifier = Modifier.size(23.dp))
-                }
-                Spacer(Modifier.width(7.dp))
                 Column(
                     Modifier
                         .weight(1f)
@@ -409,10 +441,6 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
                             }
                         }
                     )
-                }
-                Spacer(Modifier.width(7.dp))
-                RoundChatIcon(dark = false) {
-                    Icon(Icons.Filled.CameraAlt, "camera", tint = cp.text, modifier = Modifier.size(21.dp))
                 }
                 Spacer(Modifier.width(7.dp))
                 Box(
@@ -608,26 +636,9 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (Str
     }
 }
 
-@Composable
-private fun RoundChatIcon(dark: Boolean = true, content: @Composable () -> Unit) {
-    val cp = chatPal(LocalPal.current.dark)
-
-    Box(
-        Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(
-                if (dark) cp.hairline.copy(alpha = 0.6f)
-                else cp.header
-            )
-            .clickable(onClick = {}),
-        contentAlignment = Alignment.Center
-    ) { content() }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) {
+private fun MessageBubble(msg: Message, author: String?, accent: Color, onLongPress: () -> Unit) {
     val mine = msg.fromMe
     val cp = chatPal(LocalPal.current.dark)
 
@@ -672,6 +683,16 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
             }
             return@Row
         }
+        if (msg.kind == "sticker" && !msg.viewOnce) {
+            Column(Modifier.combinedClickableCompat(onClick = {}, onLongClick = onLongPress),
+                horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+                if (author != null) Text(author, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = cp.text)
+                StickerView(msg)
+                Text(TimeFmt.short(msg.ts), color = cp.textDim, fontSize = 11.sp,
+                    modifier = Modifier.background(cp.header, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
+            }
+            return@Row
+        }
         Column(
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start
         ) {
@@ -689,15 +710,10 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 Column {
-                    if (msg.viewOnce) {
-                        Text(
-                            "view once · kept by anti-burn",
-                            fontSize = 10.sp,
-                            color = if (mine) onOut.copy(alpha = 0.75f) else cp.textDim
-                        )
-                    }
+                    if (author != null) Text(author, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        color = if (LocalPal.current.dark) Color(0xFF8BCCEF) else Color(0xFF156675))
                     Text(
-                        msg.body.ifBlank { if (msg.kind != "text") "[${msg.kind}]" else "" },
+                        if (msg.viewOnce) "View once" else msg.body.ifBlank { HistoryReader.preview(msg.kind,"",false,false) },
                         color = if (mine) onOut else cp.text,
                         fontSize = 15.sp,
                         lineHeight = 20.sp

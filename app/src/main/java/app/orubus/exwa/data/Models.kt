@@ -13,7 +13,9 @@ data class Chat(
     val pinned: Boolean = false,
     val archived: Boolean = false,
     val favorite: Boolean = false,
-    val isGroup: Boolean = false
+    val isGroup: Boolean = false,
+    val hasContent: Boolean = true,
+    val phone: String? = null
 )
 
 data class Message(
@@ -29,7 +31,8 @@ data class Message(
     val meta: String = "",
     val sender: String = "",
     val edited: Boolean = false,
-    val reactions: String = ""
+    val reactions: String = "",
+    val senderName: String = ""
 )
 
 data class CallLog(

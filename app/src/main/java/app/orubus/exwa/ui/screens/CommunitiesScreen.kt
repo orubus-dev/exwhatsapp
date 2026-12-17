@@ -35,29 +35,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-fun CommunitiesScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
-    var groups by remember { mutableStateOf(listOf<Chat>()) }
-
-    // real communities: every group chat the account syncs shows here
-    LaunchedEffect(Unit) {
-        suspend fun reload() {
-            runCatching {
-                val res = withContext(Dispatchers.IO) {
-                    CoreBus.request("chats.list", JSONObject().put("limit", 300))
-                }
-                val arr = res.optJSONObject("result")?.optJSONArray("chats")
-                if (arr != null) {
-                    groups = Json.chats(arr).filter { it.isGroup }
-                }
-            }
-        }
-        reload()
-        CoreBus.events.collect { ev ->
-            when (ev.optString("event")) {
-                "message.new", "chats.updated", "history.progress" -> reload()
-            }
-        }
-    }
+fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings: () -> Unit) {
+    val groups = remember(chats) { chats.filter { it.isGroup } }
 
     Column(Modifier.fillMaxSize()) {
         ExwaTopBar(

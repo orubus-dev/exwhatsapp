@@ -40,8 +40,7 @@ object CrashNet {
     private const val KEY_STREAK = "streak"
     private const val SAFE_MODE_STREAK = 2
     private const val HEARTBEAT = "crashnet_alive"
-    private const val HEARTBEAT_MAX_AGE_MS = 60_000L
-    private const val HEARTBEAT_WRITE_EVERY_MS = 30_000L
+    private const val KEY_EXIT = "last_exit"
 
     @Volatile
     private var appCtx: Context? = null
@@ -64,27 +63,30 @@ object CrashNet {
         if (appCtx != null) return
         appCtx = ctx.applicationContext
         logFile = File(ctx.filesDir, FILE)
-        streakPrefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-        // ---- unclean-death detection ----------------------------------
-        // A native signal (SIGSEGV/SIGABRT in the GPU stack or the core)
-        // never reaches the Java exception handler — the process just dies
-        // and the dialog loops forever with nothing logged. The heartbeat
-        // file catches it: if the previous process was alive seconds before
-        // this launch and is now gone, it died uncleanly.
-        runCatching {
-            val beat = File(ctx.filesDir, HEARTBEAT)
-            if (beat.exists()) {
-                val age = System.currentTimeMillis() - beat.lastModified()
-                if (age < HEARTBEAT_MAX_AGE_MS) {
-                    log("UNCLEAN DEATH — previous process died ${age / 1000}s after its last " +
-                        "heartbeat (native signal or hard kill)")
-                    bumpStreak()
+        // The UI and service can start within milliseconds of each other.
+        // A recent heartbeat is not evidence that either process crashed.
+        val process = if (android.os.Build.VERSION.SDK_INT >= 28) android.app.Application.getProcessName()
+            else runCatching {
+                ctx.getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
+                    .first { it.pid == android.os.Process.myPid() }.processName
+            }.getOrDefault(ctx.packageName)
+        val prefsName = if (process == ctx.packageName) PREFS else PREFS + "_engine"
+        streakPrefs = ctx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        if (android.os.Build.VERSION.SDK_INT >= 30) runCatching {
+            val last = ctx.getSystemService(android.app.ActivityManager::class.java)
+                .getHistoricalProcessExitReasons(ctx.packageName, 0, 8)
+                .firstOrNull { it.processName == process } ?: return@runCatching
+            val prefs = streakPrefs ?: return@runCatching
+            if (last.timestamp > prefs.getLong(KEY_EXIT, 0)) {
+                prefs.edit().putLong(KEY_EXIT, last.timestamp).apply()
+                // Java failures are already counted by the handler below.
+                when (last.reason) {
+                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE,
+                    android.app.ApplicationExitInfo.REASON_ANR -> bumpStreak()
+                    android.app.ApplicationExitInfo.REASON_CRASH -> Unit
+                    else -> markAlive()
                 }
             }
-            // fresh heartbeat for this run
-            beat.setLastModified(System.currentTimeMillis())
-            if (!beat.exists()) beat.writeText("")
         }
 
         // streak from the previous run(s) — did we already die back-to-back?
@@ -120,16 +122,6 @@ object CrashNet {
                     }
                     Thread.sleep(20_000)
                 } else {
-                    // main is alive — a healthy launch happened at some point;
-                    // refresh the heartbeat (throttled) and clear the streak
-                    runCatching {
-                        val beat = File(appCtx?.filesDir ?: return@runCatching, HEARTBEAT)
-                        val now = System.currentTimeMillis()
-                        if (!beat.exists() || now - beat.lastModified() > HEARTBEAT_WRITE_EVERY_MS) {
-                            beat.setLastModified(now)
-                            if (!beat.exists()) beat.writeText("")
-                        }
-                    }
                     val current = runCatching { streakPrefs?.getInt(KEY_STREAK, 0) ?: 0 }.getOrDefault(0)
                     if (current > 0) markAlive()
                 }
@@ -146,7 +138,7 @@ object CrashNet {
 
     private fun bumpStreak() {
         runCatching {
-            val sp = appCtx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE) ?: return
+            val sp = streakPrefs ?: return
             val next = (sp.getInt(KEY_STREAK, 0) + 1).coerceAtMost(10)
             // commit, not apply — we may be dying this instant
             sp.edit().putInt(KEY_STREAK, next).commit()

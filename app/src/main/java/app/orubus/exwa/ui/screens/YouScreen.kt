@@ -111,6 +111,17 @@ fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
 
     val wallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
     val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
+    var totals by remember { mutableStateOf<app.orubus.exwa.data.HistoryReader.Totals?>(null) }
+    LaunchedEffect(ctx, featureOpen) {
+        totals = runCatching { app.orubus.exwa.data.HistoryReader(ctx).totals() }.getOrNull()
+    }
+    val permission = android.Manifest.permission.READ_CONTACTS
+    var granted by remember { mutableStateOf(ctx.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
+    val askContacts = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted = it }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        granted = ctx.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
     if (featureOpen != null) {
         androidx.activity.compose.BackHandler { featureOpen = null }
         when (featureOpen) {
@@ -326,8 +337,20 @@ fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
         }
 
         item {
-            if (summary.isNotBlank()) Text(summary, modifier = Modifier.padding(18.dp),
-                color = LocalPal.current.textDim, fontSize = 13.sp)
+            InfoCard {
+                val t = totals
+                val details = if (t == null) "History counts unavailable" else
+                    "${t.chats} chats · ${t.messages} displayable messages\n${t.archived} archived · ${t.empty} without history"
+                Text(details + if (summary.startsWith("Partial")) "\nPartial transfer" else "",
+                    modifier = Modifier.padding(18.dp), color = LocalPal.current.textDim, fontSize = 14.sp)
+                Divider()
+                CardRow(Icons.Filled.ChatBubble, if (granted) "Contact names enabled" else "Use saved contact names",
+                    "Match shared phone numbers on this device") {
+                    if (granted) ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + ctx.packageName)))
+                    else askContacts.launch(permission)
+                }
+            }
         }
         // ---- card: settings -------------------------------------------------
         item {

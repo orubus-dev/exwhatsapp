@@ -85,7 +85,13 @@ import app.orubus.exwa.ui.theme.Accent
 import app.orubus.exwa.ui.theme.ExwaTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.onStart
+import app.orubus.exwa.data.Chat
+import app.orubus.exwa.data.HistoryReader
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -195,7 +201,7 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
                 ctx, Intent(ctx, ExEngineService::class.java)
             )
         }
-        delay(1400)
+        delay(320)
         showBrand = false
     }
 
@@ -315,6 +321,53 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     var settings by remember { mutableStateOf(false) }
     var aiDraft by remember { mutableStateOf<String?>(null) }
     val openSettings = { settings = true }
+    val ctx = LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    // Reading the database no longer implicitly starts a socket request. Keep
+    // the live event stream attached across cold starts and service restarts.
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            var attempts = 0
+            while (true) {
+                if (!CoreBus.connected) {
+                    if (attempts++ % 24 == 0) ExEngineService.start(ctx)
+                    CoreBus.ensureEngineSocket()
+                } else attempts = 0
+                delay(if (CoreBus.connected) 3000L else 500L)
+            }
+        }
+    }
+    val history = remember(ctx) { HistoryReader(ctx) }
+    var chats by remember { mutableStateOf<List<Chat>?>(null) }
+    var unavailable by remember { mutableStateOf(false) }
+    val aliases by prefs.phoneAliases.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val chatListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var chatFilter by remember { mutableIntStateOf(0) }
+    var chatQuery by remember { mutableStateOf("") }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { refreshTick++ }
+    // One read serves the dock, list, group browser and chat titles. Collapse
+    // bursts of history events and run the reads outside the render thread.
+    LaunchedEffect(aliases, refreshTick, settings, openChatId) {
+        val refreshEvents = setOf("socket.opened", "message.new", "message.update",
+            "chats.updated", "history.progress")
+        CoreBus.events.filter { it.optString("event") in refreshEvents }
+            .onStart { emit(JSONObject()) }.conflate().collect {
+                try {
+                    chats = history.chats(aliases)
+                    unavailable = false
+                } catch (e: android.database.sqlite.SQLiteException) {
+                    unavailable = true
+                }
+                delay(160)
+            }
+    }
+    val labels by prefs.labels.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val rows = remember(chats, labels) {
+        chats.orEmpty().map { chat -> labels[chat.id]?.let { chat.copy(name = it) } ?: chat }
+    }
+    val memberNames = remember(rows) { rows.associate { it.id to it.name } }
+    val unread = remember(rows) { rows.filter { !it.archived && it.hasContent }.sumOf { it.unread } }
     LaunchedEffect(prefs) {
         current = prefs.uiTab.first().takeIf { it in 0..3 } ?: 0
         restoredTab = true
@@ -385,14 +438,16 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
         when {
             aiDraft != null -> OrubusScreen(prefs, aiDraft.orEmpty()) { aiDraft = null }
             settings -> YouScreen(prefs) { settings = false }
-            inChat -> ChatScreen(openChatId.orEmpty(), prefs, { openChatId = null }, { aiDraft = it })
+            inChat -> ChatScreen(openChatId.orEmpty(), rows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { openChatId = null }, { aiDraft = it })
             else -> {
                 Box(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = if (current == 0) 0.dp else 82.dp)
                     .then(if (current == 0) Modifier else Modifier.statusBarsPadding())) {
                     when (current) {
-                        0 -> ChatsScreen({ openChatId = it }, openSettings)
+                        0 -> ChatsScreen(rows, chats == null && !unavailable, unavailable, chatListState,
+                            chatFilter, { chatFilter = it }, chatQuery, { chatQuery = it },
+                            { refreshTick++ }, { openChatId = it }, openSettings)
                         1 -> UpdatesScreen(prefs, openSettings)
-                        2 -> CommunitiesScreen({ openChatId = it }, openSettings)
+                        2 -> CommunitiesScreen(rows, { openChatId = it }, openSettings)
                         3 -> CallsScreen(openSettings)
                     }
                 }
@@ -408,7 +463,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FloatingTabBar(tabs, current, MaterialTheme.colorScheme.primary, glass, dark,
+                    FloatingTabBar(tabs, current, MaterialTheme.colorScheme.primary, unread, glass, dark,
                         Modifier.weight(1f)) { current = it }
                     val lens = if (glass) Modifier.glassPanel(CircleShape, dark = dark,
                         intensity = 0.88f, blur = 14.dp, edgeWidth = 9.dp, distort = 7.dp)
@@ -437,37 +492,12 @@ private fun FloatingTabBar(
     tabs: List<TabSpec>,
     selected: Int,
     accent: Color,
+    unreadTotal: Int,
     glass: Boolean,
     darkTheme: Boolean = true,
     modifier: Modifier = Modifier,
     onSelect: (Int) -> Unit
 ) {
-    var unreadTotal by remember { mutableIntStateOf(0) }
-
-    // live unread total — refreshed when the socket opens and on new traffic
-    LaunchedEffect(Unit) {
-        suspend fun refresh() {
-            runCatching {
-                val res = withContext(Dispatchers.IO) {
-                    CoreBus.request("chats.list", JSONObject().put("limit", 100))
-                }
-                val arr = res.optJSONObject("result")?.optJSONArray("chats")
-                if (arr != null) {
-                    var total = 0
-                    for (i in 0 until arr.length()) total += arr.optJSONObject(i)?.optInt("unread") ?: 0
-                    unreadTotal = total
-                }
-            }
-        }
-        refresh()
-        CoreBus.events.collect { ev ->
-            when (ev.optString("event")) {
-                "socket.opened" -> refresh()
-                "message.new", "message.raw", "chats.updated", "history.progress" -> refresh()
-            }
-        }
-    }
-
     Box(
         modifier
     ) {
@@ -533,7 +563,7 @@ private fun FloatingTabBar(
                         // badges — only when there is something real to show
                         when (tab.label) {
                             "Chats" -> if (unreadTotal > 0) Badge(
-                                unreadTotal.toString(), accent,
+                                (if (unreadTotal > 99) "99+" else unreadTotal.toString()), accent,
                                 Modifier.align(Alignment.TopEnd)
                             )
                         }

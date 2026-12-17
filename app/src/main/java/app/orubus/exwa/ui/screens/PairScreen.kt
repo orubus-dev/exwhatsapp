@@ -350,9 +350,10 @@ fun PairScreen(prefs: ExwaPrefs) {
         val summary = when {
             partial -> "Partial sync • $hm messages imported. Some history could not be transferred."
             hm == 0 -> "No messages were imported. Check your linked devices and keep your main phone online."
-            else -> "Imported $hm messages and $hc chat records."
+            else -> "Imported $hm message records and $hc chat records. Repeated IDs count once in local storage."
         }
-        prefs.completeLink(if (digits.isBlank()) full.orEmpty() else "+$digits", summary)
+        prefs.completeLink(if (digits.isBlank()) full.orEmpty() else "+$digits", summary,
+            history?.optJSONObject("phoneAliases")?.toString() ?: "{}")
         return true
     }
 
