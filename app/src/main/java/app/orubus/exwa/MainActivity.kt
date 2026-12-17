@@ -10,6 +10,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -117,12 +118,14 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // the system navigation strip must never render as a black bar
+        // the system navigation strip must never render as a black bar —
+        // edge-to-edge plus no enforced contrast means the app draws behind
+        // the gesture area and the strip takes the content's color
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
         window.statusBarColor = android.graphics.Color.TRANSPARENT
-        // the system navigation strip must never render as a black bar
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         val prefs = ExwaPrefs(this)
         lifecycleScope.launch {
@@ -308,6 +311,24 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val glass = uiMode != "material"
 
+    // ---- the ONLY honest auto-unbind --------------------------------------
+    // the core emits pair.failed (reason=unlinked) when WhatsApp itself
+    // rejects the device — the user removed it from their primary phone or
+    // the edge expired the registration. That is the one event allowed to
+    // return the app to the login screen. Lost connectivity, an engine
+    // restart, a dead socket — none of those ever mean "logged out".
+    LaunchedEffect(Unit) {
+        CoreBus.events.collect { ev ->
+            if (ev.optString("event") == "pair.failed") {
+                val reason = ev.optJSONObject("data")?.optString("reason").orEmpty()
+                if (reason == "unlinked") {
+                    prefs.setLinked(false)
+                    prefs.clearPairing()
+                }
+            }
+        }
+    }
+
     // snapshot: remember the tab for the next launch
     LaunchedEffect(current) {
         if (restoredTab) prefs.setUiTab(current)
@@ -363,7 +384,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
             if (inChat) {
                 ChatScreen(chatId = openChatId ?: "", prefs = prefs, onBack = { openChatId = null })
             } else {
-                Box(Modifier.padding(bottom = 92.dp)) { screen(current) }
+                Box(Modifier.padding(bottom = 84.dp)) { screen(current) }
             }
         }
 
@@ -374,11 +395,11 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
                 selected = current,
                 accent = MaterialTheme.colorScheme.primary,
                 glass = glass,
-                darkTheme = darkMode == "dark",
+                darkTheme = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme()),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 14.dp),
+                    .padding(bottom = 12.dp),
                 onSelect = { current = it }
             )
         }
@@ -387,8 +408,9 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
 
 /**
  * iOS WhatsApp's floating pill bar — glass, rounded, hovering over the
- * content. Badges are real: the Chats count is the live unread total from
- * the engine.
+ * content. ICON-ONLY by design: the user knows where the tabs are, the
+ * labels were noise. Badges are real: the Chats count is the live unread
+ * total from the engine.
  */
 @Composable
 private fun FloatingTabBar(
@@ -429,7 +451,7 @@ private fun FloatingTabBar(
     Box(
         modifier
     ) {
-        val shape = RoundedCornerShape(26.dp)
+        val shape = RoundedCornerShape(24.dp)
         val base = if (glass) {
             // liquid material: one element, real blur + refraction from the
             // glass engine, tinted to follow the theme — never a black slab
@@ -442,70 +464,66 @@ private fun FloatingTabBar(
                 shape
             )
         }
-        BoxWithConstraints(base.fillMaxWidth().padding(horizontal = 6.dp, vertical = 7.dp)) {
+        BoxWithConstraints(base.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
             // ---- the liquid blob — the selected tab's pill glides with
             // spring physics under the icons; one element, no static fills
             val itemW = maxWidth / tabs.size
             val blobX by animateDpAsState(
-                targetValue = itemW * selected + (itemW - 46.dp) / 2,
+                targetValue = itemW * selected + (itemW - 42.dp) / 2,
                 animationSpec = spring(dampingRatio = 0.62f, stiffness = 380f),
                 label = "tab-blob"
             )
             Box(
                 Modifier
                     .offset(x = blobX)
-                    .width(46.dp)
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .width(42.dp)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(20.dp))
                     .background(accent.copy(alpha = if (darkTheme) 0.20f else 0.14f))
             )
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { i, tab ->
                     val isSel = selected == i
-                    Column(
+                    Box(
                         Modifier
-                            .weight(1f)
                             .clip(RoundedCornerShape(20.dp))
                             .clickable { onSelect(i) }
-                            .padding(vertical = 5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box {
-                            Icon(
-                                if (isSel) tab.filled else tab.outlined,
-                                contentDescription = tab.label,
-                                tint = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            // badges — only when there is something real to show
-                            when (tab.label) {
-                                "Chats" -> if (unreadTotal > 0) Badge(unreadTotal.toString(), accent, Modifier.align(Alignment.TopEnd))
-                                "Updates" -> Box(
-                                    Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(accent)
-                                )
-                                "You" -> Box(
-                                    Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(accent)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            tab.label,
-                            fontSize = 10.sp,
-                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        Icon(
+                            if (isSel) tab.filled else tab.outlined,
+                            contentDescription = tab.label,
+                            tint = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(23.dp)
                         )
+                        // badges — only when there is something real to show
+                        when (tab.label) {
+                            "Chats" -> if (unreadTotal > 0) Badge(
+                                unreadTotal.toString(), accent,
+                                Modifier.align(Alignment.TopEnd)
+                            )
+                            "Updates" -> Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = (-1).dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                            "You" -> Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = (-1).dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
                     }
                 }
             }

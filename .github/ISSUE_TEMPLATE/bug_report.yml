@@ -1,0 +1,84 @@
+name: Bug report
+description: Something in exwa is broken or behaves wrong — tell us exactly what.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The more precise the reproduction, the faster the fix.
+        Security issues do NOT go here — email **orubusdev@gmail.com** (see SECURITY.md).
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Linking / pairing
+        - Messaging (send/receive/sync)
+        - Calls / statuses
+        - Notifications
+        - UI / appearance
+        - Privacy features
+        - OTA / updates
+        - Install / startup / crash
+        - Site (exwa.pages.dev)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: exwa version
+      description: You → Updates row, or Settings → Apps → exwa
+      placeholder: "0.2.3"
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device + Android version
+      placeholder: "e.g. Infinix Note 12, Android 13"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: network
+    attributes:
+      label: Did this happen online or offline?
+      options:
+        - Online (data/wi-fi on)
+        - Offline (data off / airplane mode)
+        - Both
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what actually happened. Steps in order.
+      placeholder: |
+        1. Opened exwa with data off
+        2. ...
+        Expected: ...
+        Got: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`adb logcat -s exwa-core` output if available — drag the file here."
+      render: shell
+
+  - type: input
+    id: contact
+    attributes:
+      label: Contact (optional)
+      description: Email if you want a direct follow-up
+      placeholder: "you@example.com"

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -67,7 +68,9 @@ import app.orubus.exwa.glass.ExwaGlass
 import app.orubus.exwa.glass.glassPanel
 import app.orubus.exwa.ui.theme.Accent
 import app.orubus.exwa.ui.theme.Duo
+import app.orubus.exwa.ui.theme.LocalPal
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -96,6 +99,12 @@ fun YouScreen(prefs: ExwaPrefs) {
     var otaStatus by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf<String?>(null) }
     var featureOpen by remember { mutableStateOf<String?>(null) }
+    var logoutAsk by remember { mutableStateOf(false) }
+    var loggingOut by remember { mutableStateOf(false) }
+    // the REAL account profile — name, jid and the actual WhatsApp avatar
+    var profName by remember { mutableStateOf("") }
+    var profJid by remember { mutableStateOf("") }
+    var profPic by remember { mutableStateOf("") }
     val featureStore = remember { app.orubus.exwa.features.FeatureStore(ctx) }
 
     if (featureOpen != null) {
@@ -141,6 +150,30 @@ fun YouScreen(prefs: ExwaPrefs) {
         }
     }
 
+    // ---- real profile sync ------------------------------------------------
+    // profile.get answers from the session (live avatar fetch against
+    // WhatsApp's w:profile:0) and falls back to its store cache offline —
+    // the name and picture are the account's own, never a placeholder
+    LaunchedEffect(Unit) {
+        suspend fun load() {
+            runCatching {
+                val res = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    CoreBus.request("profile.get", JSONObject())
+                }
+                val r = res.optJSONObject("result") ?: return@runCatching
+                r.optString("name").takeIf { it.isNotBlank() }?.let { profName = it }
+                r.optString("jid").takeIf { it.isNotBlank() }?.let { profJid = it }
+                r.optString("picture").takeIf { it.isNotBlank() }?.let { profPic = it }
+            }
+        }
+        load()
+        CoreBus.events.collect { ev ->
+            when (ev.optString("event")) {
+                "socket.opened", "connection.state", "history.progress" -> load()
+            }
+        }
+    }
+
     LazyColumn(
         Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -153,16 +186,18 @@ fun YouScreen(prefs: ExwaPrefs) {
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RoundCircle { Icon(Icons.Filled.Search, "search", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                val iconTint = LocalPal.current.text
+                RoundCircle { Icon(Icons.Filled.Search, "search", tint = iconTint, modifier = Modifier.size(20.dp)) }
                 Spacer(Modifier.weight(1f))
-                RoundCircle { Icon(Icons.Filled.QrCode2, "QR", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                RoundCircle { Icon(Icons.Filled.QrCode2, "QR", tint = iconTint, modifier = Modifier.size(20.dp)) }
                 Spacer(Modifier.width(10.dp))
-                RoundCircle { Icon(Icons.Filled.Edit, "edit", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                RoundCircle { Icon(Icons.Filled.Edit, "edit", tint = iconTint, modifier = Modifier.size(18.dp)) }
             }
         }
 
         // ---- 0.2.0 feature matrix hub ---------------------------------------
         item {
+            val p = LocalPal.current
             val hub = listOf(
                 Triple("vault", "Hidden Chat Vault", "PIN / pattern / biometric"),
                 Triple("privacy", "Privacy Hub", "lock · previews · DND · profiles"),
@@ -177,7 +212,7 @@ fun YouScreen(prefs: ExwaPrefs) {
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color.White.copy(alpha = 0.05f))
+                    .background(p.surface)
                     .padding(vertical = 6.dp)
             ) {
                 hub.forEach { (id, title, subtitle) ->
@@ -189,10 +224,10 @@ fun YouScreen(prefs: ExwaPrefs) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                            Text(subtitle, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.6f))
+                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                            Text(subtitle, fontSize = 11.5.sp, color = p.textDim)
                         }
-                        Text("›", fontSize = 18.sp, color = Color.White.copy(alpha = 0.5f))
+                        Text("›", fontSize = 18.sp, color = p.textDim)
                     }
                 }
             }
@@ -201,17 +236,18 @@ fun YouScreen(prefs: ExwaPrefs) {
 
         // ---- status bubble ---------------------------------------------------
         item {
+            val p = LocalPal.current
             Box(
                 Modifier
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF2A2E33))
+                    .background(p.pill)
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text(
                     if (phone.isBlank()) "Set your status" else "Away — leave a message",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White
+                    color = p.text
                 )
             }
         }
@@ -219,6 +255,7 @@ fun YouScreen(prefs: ExwaPrefs) {
         // ---- avatar + name + linked device ---------------------------------
         item {
             Spacer(Modifier.height(14.dp))
+            val p = LocalPal.current
             val ring = MaterialTheme.colorScheme.onSurfaceVariant
             Box(
                 Modifier
@@ -232,12 +269,26 @@ fun YouScreen(prefs: ExwaPrefs) {
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Avatar(if (phone.isBlank()) "exwa" else phone.takeLast(2), size = 112.dp)
+                Avatar(
+                    if (profName.isNotBlank()) profName
+                    else phone.trimStart('+').takeLast(2).ifBlank { "exwa" },
+                    size = 112.dp,
+                    imageUrl = profPic
+                )
             }
             Spacer(Modifier.height(14.dp))
+            // the number is stored WITH its leading + — formatting adds
+            // nothing (the "++234…" double-plus bug is fixed for good)
+            val shownNumber = phone.trimStart('+').ifBlank {
+                profJid.substringBefore('@').ifBlank { "" }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (phone.isBlank()) "exwa" else "+$phone",
+                    when {
+                        profName.isNotBlank() -> profName
+                        shownNumber.isNotBlank() -> "+$shownNumber"
+                        else -> "exwa"
+                    },
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground
@@ -247,6 +298,14 @@ fun YouScreen(prefs: ExwaPrefs) {
                     Icons.Filled.ExpandMore, "details",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
+                )
+            }
+            if (profName.isNotBlank() && shownNumber.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "+$shownNumber",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(Modifier.height(4.dp))
@@ -314,6 +373,62 @@ fun YouScreen(prefs: ExwaPrefs) {
                         if (m != null) runCatching { OtaManager.installLatest(ctx, m) }
                     }
                 }
+                Divider()
+                CardRow(Icons.Filled.Logout, "Log out", subtitle = "unlink this device", danger = true) {
+                    logoutAsk = true
+                }
+            }
+        }
+
+        // ---- logout confirmation ---------------------------------------------
+        if (logoutAsk) {
+            item {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { logoutAsk = false },
+                    title = { Text("Log out of WhatsApp?") },
+                    text = {
+                        Text(
+                            "Your chats stay on this device until you clear exwa's storage. " +
+                                "You can remove the device from your primary phone at any time.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    confirmButton = {
+                        Text(
+                            "Log out",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFF6961),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !loggingOut) {
+                                    loggingOut = true
+                                    scope.launch {
+                                        runCatching {
+                                            withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                CoreBus.request("session.logout", JSONObject())
+                                            }
+                                        }
+                                        prefs.setLinked(false)
+                                        prefs.clearPairing()
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    },
+                    dismissButton = {
+                        Text(
+                            "Cancel",
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { logoutAsk = false }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    },
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    textContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -421,37 +536,40 @@ fun YouScreen(prefs: ExwaPrefs) {
 
 @Composable
 private fun RoundCircle(content: @Composable () -> Unit) {
+    val p = LocalPal.current
     Box(
         Modifier
             .size(42.dp)
             .clip(CircleShape)
-            .background(Color(0xFF2A2E33))
+            .background(p.pill)
             .clickable(onClick = {}),
         contentAlignment = Alignment.Center
     ) { content() }
 }
 
-/** iOS grouped card — dark rounded container holding rows. */
+/** iOS grouped card — rounded container holding rows, themed. */
 @Composable
 private fun InfoCard(content: @Composable () -> Unit) {
+    val p = LocalPal.current
     Column(
         Modifier
             .padding(horizontal = 18.dp)
             .fillMaxWidth()
             .clip(RoundedCornerShape(26.dp))
-            .background(Color(0xFF1C1F24))
+            .background(p.surfaceHi)
             .padding(vertical = 4.dp)
     ) { content() }
 }
 
 @Composable
 private fun Divider() {
+    val p = LocalPal.current
     Box(
         Modifier
             .padding(start = 56.dp)
             .fillMaxWidth()
             .height(0.6.dp)
-            .background(Color.White.copy(alpha = 0.08f))
+            .background(p.divider)
     )
 }
 
@@ -461,8 +579,11 @@ private fun CardRow(
     label: String,
     subtitle: String? = null,
     expandable: Boolean = false,
+    danger: Boolean = false,
     onClick: () -> Unit
 ) {
+    val p = LocalPal.current
+    val rowTint = if (danger) Color(0xFFFF6961) else p.text.copy(alpha = 0.9f)
     Row(
         Modifier
             .fillMaxWidth()
@@ -470,29 +591,29 @@ private fun CardRow(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(22.dp))
+        Icon(icon, null, tint = rowTint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f)) {
-            Text(label, fontSize = 15.sp, color = Color.White)
+            Text(label, fontSize = 15.sp, color = rowTint)
             if (subtitle != null) {
                 Text(
                     subtitle,
                     fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.5f)
+                    color = if (danger) Color(0xFFFF6961).copy(alpha = 0.7f) else p.text.copy(alpha = 0.5f)
                 )
             }
         }
         if (!expandable) {
             Icon(
                 Icons.Filled.ChevronRight, null,
-                tint = Color.White.copy(alpha = 0.35f),
+                tint = p.text.copy(alpha = 0.35f),
                 modifier = Modifier.size(18.dp)
             )
         } else {
             Icon(
                 if (expandable) Icons.Filled.ExpandMore else Icons.Filled.ChevronRight,
                 null,
-                tint = Color.White.copy(alpha = 0.35f),
+                tint = p.text.copy(alpha = 0.35f),
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -501,6 +622,7 @@ private fun CardRow(
 
 @Composable
 private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val p = LocalPal.current
     Row(
         Modifier
             .fillMaxWidth()
@@ -508,8 +630,8 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChang
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
-            Text(subtitle, fontSize = 11.sp, color = Color.White.copy(alpha = 0.55f))
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = p.text)
+            Text(subtitle, fontSize = 11.sp, color = p.text.copy(alpha = 0.55f))
         }
         Switch(
             checked = checked,

@@ -62,3 +62,13 @@ exwa versions are `MAJOR.MINOR.FEATURE[.PATCH]` — e.g. `0.1.7` or `0.1.6.1`.
 Tag `vX.Y.Z` (or `vX.Y.Z.N` for a patch) on `main` → GitHub Actions builds
 and signs the APK → the release pins sha256 in `site/ota/latest.json` →
 site redeploy → in-app OTA picks it up.
+
+## Contact
+
+- **Bugs and feature ideas**: open a GitHub issue (the bug template keeps
+  reports useful).
+- **Direct line to the maintainer**: **orubusdev@gmail.com** — use it for
+  anything that does not fit an issue: early ideas, coordination,
+  questions about the protocol work, or a heads-up before a big refactor.
+- Security matters go to the same address — see SECURITY.md for what to
+  include.

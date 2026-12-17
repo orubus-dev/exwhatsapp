@@ -1,6 +1,6 @@
 [package]
 name = "exwa-core"
-version = "0.1.6"
+version = "0.2.3"
 edition = "2021"
 license = "MIT"
 description = "exwa on-device WhatsApp multidevice core (Rust, JNI)"

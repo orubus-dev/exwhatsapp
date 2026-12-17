@@ -7,7 +7,8 @@ seriousness you would give a messaging client.
 
 | version | supported |
 |---------|-----------|
-| 0.1.x   | yes (latest release only) |
+| 0.2.x   | yes (latest release only) |
+| 0.1.x   | best effort |
 
 ## What is in scope
 
@@ -29,7 +30,7 @@ seriousness you would give a messaging client.
 
 ## How to report
 
-Email: security@orubus.dev
+Email: **orubusdev@gmail.com** (the maintainers' direct inbox — this is the channel for everything security-related)
 
 Include: affected version, device/OS, a minimal reproduction, and logs if
 relevant (`adb logcat -s exwa-core`). You will get an acknowledgement within

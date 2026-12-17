@@ -1,0 +1,28 @@
+name: Feature request
+description: Describe the behavior you want — not the implementation.
+title: "[idea] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that exwa can't (or makes harder than it should be)?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The behavior you want
+      description: Concrete, user-visible behavior. "exwa should…" — one idea per issue.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: This fits exwa's rules (no telemetry, no extra endpoints — see CONTRIBUTING.md)
+          required: true
+        - label: I checked existing issues so this isn't a duplicate
+          required: true

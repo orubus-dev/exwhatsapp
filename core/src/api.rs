@@ -114,6 +114,12 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             crate::session::import_linked_creds(shared, creds).await
         }
 
+        // the linked account's own profile — real name + real avatar
+        "profile.get" => crate::session::get_own_profile(shared).await,
+
+        // log out on this device — wipes the local session, fresh identity
+        "session.logout" => crate::session::logout(shared).await,
+
         // network is back / app resumed: kick the session loop into
         // reconnecting right now instead of waiting out the backoff
         "session.reconnect" => {

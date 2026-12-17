@@ -136,7 +136,6 @@ class ExEngineService : Service() {
                     val socket = ExwaSocket(port)
                     CoreBus.attach(socket)
                     _state.value = EngineState.RUNNING
-                    reconcileLinkedState()
                 } else {
                     CoreBus.writeEnginePort(this@ExEngineService, 0)
                     // allow the next service start to retry — the UI status
@@ -150,27 +149,19 @@ class ExEngineService : Service() {
     }
 
     /**
-     * The app must NEVER sit on the home screen while the core is not
-     * registered — a stale `linked=true` after a failed link made the whole
-     * session look dead. Reconcile prefs against the engine's truth.
+     * AUTOMATIC UNLINK IS GONE — and that is deliberate.
+     *
+     * This used to reconcile prefs against `pair.status` seconds after the
+     * engine booted, and one cold read (store still opening, socket still
+     * climbing, a transient lock) flipped `linked=false` — which threw the
+     * user back to the login screen. Worst with data off: nothing in that
+     * path ever needed to happen, yet the app looked freshly unlinked.
+     *
+     * The ONLY honest unregistration is the edge's own verdict: the core
+     * emits `pair.failed` (reason=unlinked) when WhatsApp actually rejects
+     * the device, and MainNav listens for that event. A network-less phone
+     * now stays exactly where it was — linked, chats loaded, fully usable.
      */
-    private fun reconcileLinkedState() {
-        scope.launch {
-            kotlinx.coroutines.delay(1_500) // give the socket a beat to open
-            runCatching {
-                val snap = CoreBus.request("pair.status")
-                val registered = snap.optJSONObject("result")?.optBoolean("registered", false) == true
-                if (!registered) {
-                    val prefs = ExwaPrefs(this@ExEngineService)
-                    val linked = prefs.linked.first()
-                    if (linked) {
-                        prefs.setLinked(false)
-                        prefs.clearPairing()
-                    }
-                }
-            }
-        }
-    }
 
     private fun configJson(waVersion: IntArray?): String {
         val cfg = JSONObject()

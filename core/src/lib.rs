@@ -143,26 +143,47 @@ pub fn start(cfg: EngineConfig) -> i32 {
     let (events_tx, _events_rx) = tokio::sync::broadcast::channel::<String>(1024);
 
     // a corrupt / locked store must NEVER panic the process (that is the
-    // "cleared storage then the app keeps closing" loop); recover instead
-    let db = match store::Store::open(&cfg.db_path) {
-        Ok(db) => db,
-        Err(e) => {
-            log::warn!("session store failed to open ({e}) — moving it aside");
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let _ = std::fs::remove_file(format!("{}-wal", cfg.db_path));
-            let _ = std::fs::remove_file(format!("{}-shm", cfg.db_path));
-            let _ = std::fs::rename(&cfg.db_path, format!("{}.corrupt-{ts}", cfg.db_path));
+    // "cleared storage then the app keeps closing" loop); recover instead.
+    // TRANSIENT LOCKS must never cost the session either: SQLite can fail
+    // open for a moment right after a process kill (WAL still held by the
+    // dying instance) — that used to move the WHOLE session store aside,
+    // erasing the credentials and auto-logging the user out on the next
+    // launch. Three spaced attempts now run before any recovery.
+    let db = {
+        let mut opened = None;
+        for attempt in 0..3 {
             match store::Store::open(&cfg.db_path) {
-                Ok(db) => db,
-                Err(e2) => {
-                    log::error!("session store unrecoverable ({e2})");
-                    return -1;
+                Ok(db) => {
+                    opened = Some(db);
+                    break;
+                }
+                Err(e) if attempt < 2 => {
+                    log::warn!("session store open attempt {} failed ({e}) — retrying", attempt + 1);
+                    std::thread::sleep(std::time::Duration::from_millis(400 * (attempt as u64 + 1)));
+                }
+                Err(e) => {
+                    log::warn!("session store failed to open ({e}) — moving it aside");
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    let _ = std::fs::remove_file(format!("{}-wal", cfg.db_path));
+                    let _ = std::fs::remove_file(format!("{}-shm", cfg.db_path));
+                    let _ = std::fs::rename(&cfg.db_path, format!("{}.corrupt-{ts}", cfg.db_path));
+                    match store::Store::open(&cfg.db_path) {
+                        Ok(db) => {
+                            opened = Some(db);
+                            break;
+                        }
+                        Err(e2) => {
+                            log::error!("session store unrecoverable ({e2})");
+                            return -1;
+                        }
+                    }
                 }
             }
         }
+        opened.expect("store opened or recovered")
     };
     let privacy = db.load_privacy().ok().unwrap_or_default();
     let cfg_wa_version = cfg.wa_version;

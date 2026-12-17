@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: mailto:orubusdev@gmail.com
+    about: Security matters NEVER go to public issues — email the maintainer directly.
+  - name: Direct line to the maintainer
+    url: mailto:orubusdev@gmail.com
+    about: Questions, coordination and anything that does not fit an issue.

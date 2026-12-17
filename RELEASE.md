@@ -1,52 +1,60 @@
-# 0.2.1 — Phaseless Sky (major)
+# 0.2.3 — Tideglass (major)
 
-**The link lives in the sky, not in your phone's RAM. Phaseless Sky is the
-release where linking stops being a fight with Android: the WhatsApp pairing
-channel is held open by the relay on exwa.pages.dev, the code can't go stale
-while you paste it, and the finished session is handed to the app the moment
-WhatsApp accepts the link.**
+**The session behaves like the tide — it goes out, it always comes back.
+Tideglass is the release where nothing can silently log you out, the sync
+runs the moment login is confirmed, and the glass is finally visible.**
 
-The symptom was exact: you tap "Get linking code", the code shows, you leave
-the app to type it into WhatsApp — and the phone answers "Couldn't link
-device: something went wrong" or "check the phone number or get a new code".
-The cause was physics, not code: the companion handshake ran inside the app,
-and the moment the user left it, Android froze the engine mid-handshake and
-the edge dropped the channel. A wake lock and auto re-issue only moved the
-cliff. Phaseless Sky removes the cliff: the channel now lives on the server.
+Three separate failure paths were all converging on one symptom — "the app
+logged me out and my chats are gone": a startup reconciliation that flipped
+`linked` off after one cold engine read, a 409/440 conflict handler that
+destroyed credentials WhatsApp still considered valid, and a session-store
+recovery that moved the whole SQLite store aside on a transient lock. All
+three are gone. Offline is now the easy case: with zero network the app is
+exactly as you left it — linked, chats loaded, fully usable.
 
 ### Fixed
-- **Linking works when you leave the app.** The pairing channel is a real
-  WhatsApp companion connection held open by the exwa-relay on Cloudflare
-  (one Durable Object per session, Baileys-class protocol stack). The app
-  asks the relay for the code, shows it, and polls; you can close the app,
-  lock the phone, or switch networks — the channel is alive on the server
-  until WhatsApp accepts.
-- **The "wrong code" class of errors is gone.** Codes are issued server-side
-  against the same connection that completes the handshake, so the code the
-  phone checks is always the code a live channel expects.
-- **The site is where it should be.** Everything deploys to
-  **exwa.pages.dev** — the misspelled `exwas.pages.dev` deploy job is gone;
-  the product site, the OTA manifest and the pairing endpoints all live on
-  the correct URL.
-- **The battery-exemption gate is gone.** "Turn on work in background" before
-  linking existed only to keep the on-device handshake alive — the relay
-  makes it pointless, so the blur gate was removed from the login flow.
-- **The icon is the real one.** The green EX chat-bubble brand mark (the one
-  on the pairing screen) replaces the placeholder across the website, the
-  manifest, the OG/Twitter cards and the README.
+- **Going offline no longer logs you out.** The engine's startup
+  reconciliation compared prefs against `pair.status` seconds after boot and
+  one failed read wiped the session flag. That auto-unlink path is deleted;
+  the ONLY event that can return the app to the login screen is the edge's
+  own verdict (`pair.failed` / reason=unlinked) — WhatsApp actually
+  rejecting the device. A lost connection is a lost connection, not a
+  logout.
+- **The conflict race that ate sessions.** A `stream failure` with 409/440
+  (device slot taken over — a stale relay socket signing off late, or two
+  engine instances racing) used to reset `registered=false` and destroy the
+  credentials while WhatsApp still had the device registered. Conflicts now
+  reconnect like Baileys and whatsmeow do; only a real unregistration
+  (401/403 with an explicit logged-out verdict) resets. The relay's pairing
+  socket also signs off within 400ms of the link landing, so the app's
+  first connect never collides with it.
+- **The session store survives a process kill.** `Store::open` moved the
+  whole store aside on the FIRST open failure — a transient WAL lock right
+  after a kill erased the credentials. Three spaced retries now run before
+  any recovery.
+- **Real profile, no placeholders.** The You page shows the account's
+  actual WhatsApp display name and avatar — fetched from the live session
+  (`w:profile:0`), cached in the store, shown offline too. The
+  "++234…" double-plus number bug is fixed for good.
+- **Liquid glass you can see.** The drawn-frost tier was a near-invisible
+  0.05 wash — panels read as "just a border". Every tier now renders a real
+  translucent slab: depth shadow, strong frost, bright bevel, specular wash
+  (orubus-graphics-ui v0.3.0). A GPU hiccup degrades ONE panel to frost
+  instead of silently flattening everything; the blur radius has a floor.
+- **Light mode is global.** Screens hardcoded the dark replica ink no matter
+  the theme — light mode only ever reached the system bars. Every surface
+  (chats, chat, you, bubbles, chips, menus, composer) now resolves through
+  one theme palette with proper text contrast in both inks.
+- **The send button follows your accent.** The chat composer carried a
+  hard-coded WhatsApp green; your accent is the accent.
 
 ### New
-- **exwa.pages.dev is an endpoint, not only a download page.** `/api/pair/start`
-  opens a channel for your number, `/api/pair/state` mirrors it, and
-  `/api/pair/claim` hands the finished session over exactly once, guarded by
-  a 6-digit pin. The `/link` page runs the full flow from any browser.
-- **Session handoff into the app.** When WhatsApp accepts, the relay exports
-  the key set in exwa's native credential format (noise/identity/prekey hex),
-  wipes its copy, and the app adopts it via `pair.import_creds` — the engine
-  reconnects on the adopted keys and your chats land. The app can be killed
-  at any moment; relaunching resumes the poll and claims automatically.
-- **Web-first linking.** Start on the site (any browser, even a PC), get the
-  code, link, then paste the `sid.pin` handoff shown on the page into the
-  app — same one-time claim path, same result.
-- **Live channel telemetry stays.** `/api/link/state` keeps mirroring pairing
-  phases (code · linked · failed) — phase only, never codes, never keys.
+- **Log out, properly.** A real Log out row in Settings with a confirmation:
+  wipes the local session, generates a fresh identity for the next link,
+  returns you to the login screen. `session.logout` in the core.
+- **Icon-only tabs.** The labels under the bottom tabs are gone; the pill
+  shrinks and breathes, the liquid blob still glides on spring physics.
+- **The black bottom bar is gone.** Edge-to-edge with no enforced navigation
+  contrast — the app draws behind the gesture strip in both themes.
+- **This site wears the real mark.** The monochrome shark-bubble icon on
+  every favicon, touch icon and header — same as the repo.

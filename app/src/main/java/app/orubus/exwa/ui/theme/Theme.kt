@@ -56,9 +56,9 @@ private val DarkScheme = darkColorScheme(
     primary = Accent.MOON.primary,
     onPrimary = Color(0xFF0A0D12),
     secondary = Accent.MOON.dim,
-    background = DarkBg,
+    background = app.orubus.exwa.ui.theme.palFor(true).bg,
     onBackground = DarkText,
-    surface = DarkSurface,
+    surface = app.orubus.exwa.ui.theme.palFor(true).surface,
     onSurface = DarkText,
     surfaceVariant = DarkSurfaceHi,
     onSurfaceVariant = DarkTextDim,
@@ -72,12 +72,12 @@ private val DarkScheme = darkColorScheme(
 private val LightScheme = lightColorScheme(
     primary = Accent.MOON.dim,
     onPrimary = Color.White,
-    background = LightBg,
-    onBackground = Color(0xFF1A2027),
-    surface = LightSurface,
-    onSurface = Color(0xFF1A2027),
+    background = app.orubus.exwa.ui.theme.palFor(false).bg,
+    onBackground = Color(0xFF131714),
+    surface = app.orubus.exwa.ui.theme.palFor(false).surface,
+    onSurface = Color(0xFF131714),
     surfaceVariant = Color(0xFFE6EAF1),
-    onSurfaceVariant = Color(0xFF5B6675),
+    onSurfaceVariant = Color(0xFF4A5450),
     outline = LightOutline
 )
 
@@ -119,5 +119,11 @@ fun ExwaTheme(
         secondary = accent.dim,
         tertiary = accent.dim
     )
-    MaterialTheme(colorScheme = tinted, content = content)
+    // the surface palette rides the same switch — screens paint from the
+    // palette, never from hardcoded ink, so light mode is GLOBAL
+    androidx.compose.runtime.CompositionLocalProvider(
+        app.orubus.exwa.ui.theme.LocalPal provides app.orubus.exwa.ui.theme.palFor(dark)
+    ) {
+        MaterialTheme(colorScheme = tinted, content = content)
+    }
 }

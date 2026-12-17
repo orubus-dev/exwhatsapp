@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,7 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0) {
+fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0, imageUrl: String? = null) {
     val palettes = listOf(
         listOf(0xFF8FA3BC, 0xFFC9D6E3),
         listOf(0xFF6474C9, 0xFF8B9CFF),
@@ -59,12 +60,23 @@ fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0) {
             ),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            initials.uppercase(),
-            color = androidx.compose.ui.graphics.Color(0xFF0A0D12),
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value / 3).sp
-        )
+        // the REAL picture when the session knows one — the account's actual
+        // WhatsApp avatar, cached by Coil; initials only as the fallback
+        if (!imageUrl.isNullOrBlank()) {
+            coil.compose.AsyncImage(
+                model = imageUrl,
+                contentDescription = name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop
+            )
+        } else {
+            Text(
+                initials.uppercase(),
+                color = androidx.compose.ui.graphics.Color(0xFF0A0D12),
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value / 3).sp
+            )
+        }
     }
 }
 

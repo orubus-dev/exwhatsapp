@@ -78,16 +78,46 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
 
-// iOS WhatsApp dark chat palette — sampled from the reference shots
-private val WallpaperTop = Color(0xFF12161C)
-private val WallpaperMid = Color(0xFF14161A)
-private val WallpaperBottom = Color(0xFF2C2A20)
-private val BubbleIn = Color(0xFF232629)
-private val BubbleOutTop = Color(0xFF2569C4)
-private val BubbleOutBottom = Color(0xFF1D5BAE)
-private val ChatTextPrimary = Color(0xFFF2F5F3)
-private val ChatTextSecondary = Color(0xFF9BA5A0)
-private val HeaderSurface = Color(0xFF16191D)
+// iOS WhatsApp chat replica — resolved per theme (dark ink / light paper),
+// every bubble, pill and wallpaper follows the active palette
+import app.orubus.exwa.ui.theme.LocalPal
+
+private data class ChatPal(
+    val wallTop: Color,
+    val wallMid: Color,
+    val wallBottom: Color,
+    val bubbleIn: Color,
+    val bubbleOutTop: Color,
+    val bubbleOutBottom: Color,
+    val text: Color,
+    val textDim: Color,
+    val header: Color,
+    val hairline: Color,
+)
+
+private fun chatPal(dark: Boolean): ChatPal = if (dark) ChatPal(
+    wallTop = Color(0xFF12161C),
+    wallMid = Color(0xFF14161A),
+    wallBottom = Color(0xFF2C2A20),
+    bubbleIn = Color(0xFF232629),
+    bubbleOutTop = Color(0xFF2569C4),
+    bubbleOutBottom = Color(0xFF1D5BAE),
+    text = Color(0xFFF2F5F3),
+    textDim = Color(0xFF9BA5A0),
+    header = Color(0xFF16191D),
+    hairline = Color.White.copy(alpha = 0.12f),
+) else ChatPal(
+    wallTop = Color(0xFFE7EAEA),
+    wallMid = Color(0xFFEDEEEC),
+    wallBottom = Color(0xFFE3E4D8),
+    bubbleIn = Color(0xFFFFFFFF),
+    bubbleOutTop = Color(0xFFD7F0E2),
+    bubbleOutBottom = Color(0xFFC8E9D6),
+    text = Color(0xFF131714),
+    textDim = Color(0xFF5B6660),
+    header = Color(0xFFF6F7F6),
+    hairline = Color.Black.copy(alpha = 0.10f),
+)
 
 private val reactionRow = listOf("👍", "❤️", "😂", "😮", "😢", "🙏", "💜")
 
@@ -97,6 +127,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val accent = MaterialTheme.colorScheme.primary
+    val cp = chatPal(LocalPal.current.dark)
 
     var messages by remember { mutableStateOf(listOf<Message>()) }
     var input by remember { mutableStateOf("") }
@@ -210,13 +241,13 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        // the chat wallpaper — the same dark blue-to-haze wash iOS shows
+        // the chat wallpaper — the same wash iOS shows, per theme
         Column(
             Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(WallpaperTop, WallpaperMid, WallpaperBottom)
+                        listOf(cp.wallTop, cp.wallMid, cp.wallBottom)
                     )
                 )
         ) {
@@ -225,7 +256,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .background(HeaderSurface.copy(alpha = 0.97f))
+                    .background(cp.header.copy(alpha = 0.97f))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -233,13 +264,13 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                     Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.06f))
+                        .background(cp.hairline.copy(alpha = 0.6f))
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack, "back",
-                        tint = ChatTextPrimary, modifier = Modifier.size(19.dp)
+                        tint = cp.text, modifier = Modifier.size(19.dp)
                     )
                 }
                 Spacer(Modifier.width(10.dp))
@@ -250,17 +281,17 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                         chatTitle,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
-                        color = ChatTextPrimary
+                        color = cp.text
                     )
                     Text(
                         if (CoreBus.connected) "online" else "reconnecting…",
                         fontSize = 12.sp,
-                        color = ChatTextSecondary
+                        color = cp.textDim
                     )
                 }
-                RoundChatIcon { Icon(Icons.Filled.Videocam, "video", tint = ChatTextPrimary, modifier = Modifier.size(21.dp)) }
+                RoundChatIcon { Icon(Icons.Filled.Videocam, "video", tint = cp.text, modifier = Modifier.size(21.dp)) }
                 Spacer(Modifier.width(8.dp))
-                RoundChatIcon { Icon(Icons.Filled.MoreHoriz, "menu", tint = ChatTextPrimary, modifier = Modifier.size(20.dp)) }
+                RoundChatIcon { Icon(Icons.Filled.MoreHoriz, "menu", tint = cp.text, modifier = Modifier.size(20.dp)) }
             }
 
             // ---- messages ----------------------------------------------------
@@ -292,14 +323,14 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 RoundChatIcon(dark = false) {
-                    Icon(Icons.Filled.Add, "attach", tint = ChatTextPrimary, modifier = Modifier.size(23.dp))
+                    Icon(Icons.Filled.Add, "attach", tint = cp.text, modifier = Modifier.size(23.dp))
                 }
                 Spacer(Modifier.width(7.dp))
                 Column(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(HeaderSurface)
+                        .background(cp.header)
                         .padding(horizontal = 14.dp, vertical = 2.dp)
                 ) {
                     replyTo?.let { q ->
@@ -307,7 +338,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                             Modifier
                                 .padding(top = 6.dp)
                                 .fillMaxWidth()
-                                .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                                .background(cp.hairline.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                                 .padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -319,12 +350,12 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                             )
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text(q.body.take(60), fontSize = 12.sp, color = ChatTextSecondary, maxLines = 1)
+                                Text(q.body.take(60), fontSize = 12.sp, color = cp.textDim, maxLines = 1)
                             }
                             Spacer(Modifier.weight(1f))
                             Icon(
                                 Icons.Filled.Delete, "cancel reply",
-                                tint = ChatTextSecondary,
+                                tint = cp.textDim,
                                 modifier = Modifier
                                     .size(16.dp)
                                     .clip(CircleShape)
@@ -337,7 +368,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                         onValueChange = { input = it },
                         singleLine = false,
                         maxLines = 4,
-                        textStyle = TextStyle(fontSize = 15.sp, color = ChatTextPrimary),
+                        textStyle = TextStyle(fontSize = 15.sp, color = cp.text),
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -345,7 +376,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                         decorationBox = { inner ->
                             Box {
                                 if (input.isEmpty()) {
-                                    Text("Message", fontSize = 15.sp, color = ChatTextSecondary)
+                                    Text("Message", fontSize = 15.sp, color = cp.textDim)
                                 }
                                 inner()
                             }
@@ -354,14 +385,14 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                 }
                 Spacer(Modifier.width(7.dp))
                 RoundChatIcon(dark = false) {
-                    Icon(Icons.Filled.CameraAlt, "camera", tint = ChatTextPrimary, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Filled.CameraAlt, "camera", tint = cp.text, modifier = Modifier.size(21.dp))
                 }
                 Spacer(Modifier.width(7.dp))
                 Box(
                     Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .background(if (input.isNotBlank()) accent else Color(0xFF25D366))
+                        .background(accent)
                         .combinedClickableCompat(onClick = {
                             val text = input.trim()
                             if (text.isNotEmpty()) {
@@ -407,7 +438,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                     // reaction bar — the glass pill with 7 emoji + more
                     Row(
                         Modifier
-                            .glassPanel(RoundedCornerShape(32.dp), dark = true, intensity = 1.3f)
+                            .glassPanel(RoundedCornerShape(32.dp), dark = LocalPal.current.dark, intensity = 1.3f)
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(11.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -438,7 +469,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                             "+",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
-                            color = ChatTextPrimary,
+                            color = cp.text,
                             modifier = Modifier.combinedClickableCompat(onClick = { selected = null })
                         )
                     }
@@ -447,7 +478,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                     Column(
                         Modifier
                             .width(290.dp)
-                            .glassPanel(RoundedCornerShape(30.dp), dark = true, intensity = 1.25f)
+                            .glassPanel(RoundedCornerShape(30.dp), dark = LocalPal.current.dark, intensity = 1.25f)
                             .padding(vertical = 8.dp)
                     ) {
                         MessageMenuRow(Icons.Filled.Reply, "Reply") {
@@ -503,7 +534,7 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
                                 .padding(horizontal = 18.dp, vertical = 2.dp)
                                 .fillMaxWidth()
                                 .height(0.6.dp)
-                                .background(Color.White.copy(alpha = 0.12f))
+                                .background(cp.hairline)
                         )
                         MessageMenuRow(Icons.Filled.MoreHoriz, "More…") { selected = null }
                     }
@@ -515,13 +546,14 @@ fun ChatScreen(chatId: String, prefs: ExwaPrefs, onBack: () -> Unit) {
 
 @Composable
 private fun RoundChatIcon(dark: Boolean = true, content: @Composable () -> Unit) {
+    val cp = chatPal(LocalPal.current.dark)
     Box(
         Modifier
             .size(40.dp)
             .clip(CircleShape)
             .background(
-                if (dark) Color.White.copy(alpha = 0.09f)
-                else HeaderSurface
+                if (dark) cp.hairline.copy(alpha = 0.6f)
+                else cp.header
             )
             .clickable(onClick = {}),
         contentAlignment = Alignment.Center
@@ -532,6 +564,8 @@ private fun RoundChatIcon(dark: Boolean = true, content: @Composable () -> Unit)
 @Composable
 private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) {
     val mine = msg.fromMe
+    val cp = chatPal(LocalPal.current.dark)
+    val onOut = if (LocalPal.current.dark) Color.White else Color(0xFF0F1F16)
     val bubbleShape = RoundedCornerShape(
         topStart = if (mine) 18.dp else 4.dp,
         topEnd = 18.dp,
@@ -547,13 +581,13 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
             Row(
                 Modifier
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF1B1E21))
+                    .background(cp.bubbleIn)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     Icons.Filled.Check, null,
-                    tint = ChatTextSecondary,
+                    tint = cp.textDim,
                     modifier = Modifier.size(13.dp)
                 )
                 Spacer(Modifier.width(6.dp))
@@ -561,13 +595,13 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
                     "This message was deleted",
                     fontSize = 13.sp,
                     fontStyle = FontStyle.Italic,
-                    color = ChatTextSecondary
+                    color = cp.textDim
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     TimeFmt.short(msg.ts),
                     fontSize = 10.sp,
-                    color = ChatTextSecondary.copy(alpha = 0.7f)
+                    color = cp.textDim.copy(alpha = 0.7f)
                 )
             }
             return@Row
@@ -580,10 +614,10 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
                     .widthIn(max = 300.dp)
                     .then(
                         if (mine) Modifier.background(
-                            Brush.verticalGradient(listOf(BubbleOutTop, BubbleOutBottom)),
+                            Brush.verticalGradient(listOf(cp.bubbleOutTop, cp.bubbleOutBottom)),
                             bubbleShape
                         )
-                        else Modifier.background(BubbleIn, bubbleShape)
+                        else Modifier.background(cp.bubbleIn, bubbleShape)
                     )
                     .combinedClickableCompat(onClick = {}, onLongClick = onLongPress)
                     .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -593,12 +627,12 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
                         Text(
                             "view once · kept by anti-burn",
                             fontSize = 10.sp,
-                            color = if (mine) Color.White.copy(alpha = 0.75f) else accent
+                            color = if (mine) onOut.copy(alpha = 0.75f) else cp.textDim
                         )
                     }
                     Text(
                         msg.body.ifBlank { if (msg.kind != "text") "[${msg.kind}]" else "" },
-                        color = if (mine) Color.White else ChatTextPrimary,
+                        color = if (mine) onOut else cp.text,
                         fontSize = 15.sp,
                         lineHeight = 20.sp
                     )
@@ -609,8 +643,8 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
                         Text(
                             TimeFmt.short(msg.ts),
                             fontSize = 10.sp,
-                            color = if (mine) Color.White.copy(alpha = 0.72f)
-                                    else ChatTextSecondary
+                            color = if (mine) onOut.copy(alpha = 0.72f)
+                                    else cp.textDim
                         )
                         if (mine) {
                             Spacer(Modifier.width(3.dp))
@@ -618,7 +652,7 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
                                 if (msg.status == "read") Icons.Filled.DoneAll else Icons.Filled.Check,
                                 contentDescription = msg.status,
                                 tint = if (msg.status == "read") Color(0xFF53BDEB)
-                                       else Color.White.copy(alpha = 0.72f),
+                                       else onOut.copy(alpha = 0.72f),
                                 modifier = Modifier.size(13.dp)
                             )
                         }
@@ -633,7 +667,7 @@ private fun MessageBubble(msg: Message, accent: Color, onLongPress: () -> Unit) 
 private fun MessageMenuRow(
     icon: ImageVector,
     label: String,
-    tint: Color = Color.White,
+    tint: Color = chatPal(LocalPal.current.dark).text,
     onClick: () -> Unit
 ) {
     Row(

@@ -186,11 +186,15 @@ export class PairDO {
       this.phase = 'linked'
       this.error = null
       this.log('linked', `linked as ${this.jid || 'unknown'}`)
-      // free the device slot for the app: close our socket shortly after the
-      // link lands so the claim + first app connect never collide (409)
+      // free the device slot for the app IMMEDIATELY: the app polls /state
+      // every ~2s and claims within moments — if this socket is still on
+      // the edge when the app's first connect lands, the edge answers the
+      // NEW connection with a 409 conflict and the old handshake race
+      // becomes an auto-logout on the app side. A short beat (400ms) lets
+      // the final creds.update drain, then we sign off.
       setTimeout(() => {
         try { if (this.sock) this.sock.end(undefined) } catch (e) {}
-      }, 2500)
+      }, 400)
       try { await this.storage.setAlarm(Date.now() + CLAIM_TTL_MS) } catch (e) {}
     }
     if (connection === 'close') {

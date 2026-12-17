@@ -643,16 +643,34 @@ async fn handle_node(
         }
         "failure" => {
             let reason = node.attr("reason").unwrap_or("500").to_string();
-            // 401/403/409 on a REGISTERED login = the edge rejected this
-            // device (unlinked from the primary phone / stale creds). Reset
-            // so the app falls back to pairing instead of faking a login.
-            if creds.registered && matches!(reason.as_str(), "401" | "403" | "409") {
+            // 401/403 on a REGISTERED login = the edge rejected this device
+            // (the user removed the device from their primary phone). Only a
+            // REAL unregistration resets the session — that verdict also
+            // arrives as an explicit <logged-out/> or "device_removed".
+            //
+            // 409 / 440 ("conflict") is NOT an unregistration: it means
+            // another connection took over the device slot — a stale relay
+            // socket closing late, the app reconnecting before the relay
+            // signed off, two engine instances racing after a process kill.
+            // Baileys and whatsmeow both RECONNECT on conflict. Wiping here
+            // was the auto-logout bug: the user links fine, then the relay's
+            // goodbye handshake collides with the app's first connect and the
+            // credentials were destroyed locally while WhatsApp still had
+            // the device registered.
+            let conflict = node.child("conflict").is_some()
+                || matches!(reason.as_str(), "409" | "440" | "421" | "500" | "503");
+            let logged_out = node.child("logged-out").is_some()
+                || matches!(reason.as_str(), "401" | "403");
+            if creds.registered && logged_out && !conflict {
                 warn!("login rejected by edge (reason {reason}) — resetting session");
                 creds.registered = false;
                 creds.me = None;
                 creds.pairing_code = None;
                 save_creds(shared, creds);
                 shared.emit("pair.failed", json!({ "reason": "unlinked" }));
+            } else if creds.registered && conflict {
+                warn!("stream failure {reason} (conflict) — device slot raced, reconnecting");
+                shared.emit("connection.state", json!({ "state": "reconnecting" }));
             }
             Err(format!("stream failure ({reason})"))
         }
@@ -1634,6 +1652,97 @@ pub async fn send_iq(shared: &Arc<Shared>, node: proto::Node) -> Result<proto::N
         .await
         .map_err(|_| "Timed out".to_string())?
         .map_err(|_| "Closed".to_string())?
+}
+
+/// The linked account's own profile — jid, display name, lid and the REAL
+/// profile picture URL (WhatsApp's w:profile:0 fetch, cached in the store
+/// so the You page keeps showing the actual avatar while offline).
+pub async fn get_own_profile(shared: &Arc<Shared>) -> Result<serde_json::Value, String> {
+    let creds = load_creds(shared);
+    let jid = creds.phone_jid().unwrap_or_default();
+    if jid.is_empty() {
+        return Err("Not linked".into());
+    }
+    let me = creds.me.clone().unwrap_or_default();
+    let bare = crate::pipeline::strip_device(&jid);
+
+    // live picture fetch when the session is up; the store cache answers
+    // otherwise (and when the fetch fails) — the profile page never blanks
+    let mut picture = {
+        let db = shared.db.lock().unwrap();
+        db.load_pref("profile_picture").ok().filter(|s| !s.is_empty())
+    };
+    if let Ok(res) = send_iq(
+        shared,
+        {
+            let mut n = proto::Node::new("iq", vec![
+                ("to", bare.as_str()),
+                ("type", "get"),
+                ("id", &format!("{}.{}-prof", {
+                    let b = crypto::random_bytes(2);
+                    u16::from_be_bytes([b[0], b[1]])
+                }, {
+                    let b = crypto::random_bytes(2);
+                    u16::from_be_bytes([b[0], b[1]])
+                })),
+                ("xmlns", "w:profile:0"),
+            ]);
+            n.content = proto::NodeContent::Children(vec![
+                proto::Node::new("picture", vec![("type", "image")]),
+            ]);
+            n
+        }
+    ).await {
+        if let Some(pic) = res.child("picture") {
+            if let Some(url) = pic.attr("url") {
+                if !url.is_empty() {
+                    picture = Some(url.to_string());
+                    let db = shared.db.lock().unwrap();
+                    let _ = db.save_pref("profile_picture", &url);
+                }
+            }
+        }
+    }
+
+    // the display name rides the relay handoff (me.name) and message
+    // push_names; the freshest wins, cached for offline
+    let mut name = me.name.clone();
+    if name.is_empty() {
+        let db = shared.db.lock().unwrap();
+        name = db.load_pref("profile_name").ok().unwrap_or_default();
+    } else {
+        let db = shared.db.lock().unwrap();
+        let _ = db.save_pref("profile_name", &name);
+    }
+
+    Ok(json!({
+        "jid": jid,
+        "lid": me.lid.clone(),
+        "name": name,
+        "picture": picture.unwrap_or_default(),
+        "connected": shared.connected.load(Ordering::SeqCst),
+    }))
+}
+
+/// Log out on this device: the session is wiped locally (the WhatsApp app
+/// keeps the device listed until the user removes it from their primary
+/// phone — the You page says so honestly), the engine stops treating the
+//  install as linked, and a fresh identity is generated for the next link.
+pub async fn logout(shared: &Arc<Shared>) -> Result<serde_json::Value, String> {
+    {
+        let db = shared.db.lock().unwrap();
+        let _ = db.save_pref("pairing_phone", "");
+        let _ = db.save_pref("pairing_started_at", "");
+        let _ = db.save_pref("profile_picture", "");
+        let _ = db.save_pref("profile_name", "");
+    }
+    let fresh = Creds::generate();
+    save_creds(shared, &fresh);
+    shared.connected.store(false, Ordering::SeqCst);
+    shared.emit("pair.logout", json!({ "ok": true }));
+    // the running cycle holds the old creds — force a fresh cycle
+    shared.reconnect.notify_one();
+    Ok(json!({ "ok": true }))
 }
 
 // keep the pattern import referenced (documented constant)

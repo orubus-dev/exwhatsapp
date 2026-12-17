@@ -50,7 +50,7 @@
 <header class="nav">
   <div class="wrap navrow">
     <a class="brand" href="#top" aria-label="exwa home">
-      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 10C19.3 10 9 18.6 9 29.2c0 6 3.4 11.4 8.7 14.9L14.5 54l11.3-6.4c2 .5 4.1.8 6.2.8 12.7 0 23-8.6 23-19.2S44.7 10 32 10Z" fill="currentColor"/><circle cx="40.5" cy="26.5" r="3.4" fill="var(--ink)"/><path d="M45 32.5 36 35l7 3.6" stroke="var(--ink)" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <img class="mark" src="/logo192.png" alt="" width="25" height="25" style="border-radius:6px">
       <span>exwa</span>
     </a>
     <nav class="navlinks" aria-label="Sections">
@@ -133,9 +133,9 @@
   <!-- ============================== features ============================== -->
   <section class="sec" id="features">
     <div class="wrap">
-      <p class="kicker mono">0.2.1 — Phaseless Sky</p>
-      <h2 class="">A linked device, done properly.</h2>
-      <p class="lede">Phaseless Sky is the release where linking stops depending on your phone's mercy — the pairing channel lives on the relay, the code can't go stale, and the session is handed to the app the moment WhatsApp accepts it.</p>
+      <p class="kicker mono">0.2.3 — Tideglass</p>
+      <h2 class="">A session that will not die.</h2>
+      <p class="lede">Tideglass is the release where the connection behaves like the tide — it goes out, it always comes back. Data off, airplane mode, a reboot: nothing logs you out, nothing is lost, and the sync picks up the moment the network returns. Plus glass you can actually see.</p>
       <div class="grid" id="feature-grid">
         <article class="card">
           <span class="card-num mono">01</span>
@@ -152,8 +152,8 @@
         <article class="card">
           <span class="card-num mono">03</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sync"/></svg></div>
-          <h3>History sync</h3>
-          <p>Link once and your chats and messages land on the device — the backlog arrives with the first link, not piecemeal.</p>
+          <h3>Sync that actually lands</h3>
+          <p>Login confirmed → the sync starts. Chats, messages and statuses flow into the on-device store and keep flowing — every chunk answered, every receipt sent.</p>
         </article>
         <article class="card">
           <span class="card-num mono">04</span>
@@ -164,8 +164,8 @@
         <article class="card">
           <span class="card-num mono">05</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pulse"/></svg></div>
-          <h3>Persistent session</h3>
-          <p>A foreground service holds the session. Wi-Fi drops, airplane mode, a reboot — exwa reconnects the moment the network returns.</p>
+          <h3>Offline persistence</h3>
+          <p>Turn your data off and open exwa — nothing happens. The app stays exactly where you left it: linked, chats loaded, fully usable. The session never needs a network check to exist.</p>
         </article>
         <article class="card">
           <span class="card-num mono">06</span>
@@ -194,8 +194,8 @@
         <article class="card">
           <span class="card-num mono">10</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-glass"/></svg></div>
-          <h3>Glass UI</h3>
-          <p>A liquid-material interface with the flowing wave demarcation — and a plain material fallback when glass is off.</p>
+          <h3>Liquid glass v3</h3>
+          <p>Real backdrop blur, edge refraction, specular bevel and depth shadow in every tier — and a global light mode with proper contrast, icon-only tabs, and a real logout.</p>
         </article>
         <article class="card">
           <span class="card-num mono">11</span>
@@ -221,8 +221,8 @@
         <h2>Major releases carry a name.</h2>
         <p class="lede">A name marks a release worth remembering. Patch releases stay plain numbers — fixes only, no fanfare. Everything is logged in the changelog.</p>
         <div class="rel-ver">
-          <span class="rel-num mono">1.2.1</span>
-          <span class="rel-name">Phaseless</span>
+          <span class="rel-num mono">0.2.3</span>
+          <span class="rel-name">Tideglass</span>
           <span class="rel-tag mono">current major release</span>
         </div>
 
@@ -230,29 +230,36 @@
           <div class="rel-col">
             <h3>Fixed</h3>
             <ul>
-              <li><strong>Chats actually sync now.</strong> The history-sync handshake was losing the phone's opening chunk — the inline bootstrap payload was never read and the mandatory <span class="mono">hist_sync</span>/<span class="mono">peer_msg</span> receipts were never answered, so a freshly linked device sat on "No chats yet" forever. Both are handled exactly like the reference protocol does.</li>
-              <li><strong>Linking survives you walking away.</strong> Pairing codes are re-issued automatically when the connection drops mid-linking; a dead-but-open edge connection is detected within three keepalive windows instead of hanging forever.</li>
-              <li><strong>Back button navigates.</strong> It goes back to the previous screen — out of a chat, from any tab to Chats — instead of closing the app.</li>
-              <li><strong>Liquid glass, actually liquid.</strong> The lens was a faint rim smear; now the backdrop bends through a real signed-distance lens with a circle-map falloff, chromatic dispersion, and a specular rim wrapped on the true silhouette.</li>
-              <li>No more content fade-pop on this site — everything renders once, in place.</li>
+              <li><strong>Going offline no longer logs you out.</strong> A startup reconciliation was flipping the session off on a cold engine read — data off + app open = login screen. That path is gone: only WhatsApp's own verdict (the edge actually rejecting the device) can return you to the login screen now. Offline, the app is exactly as you left it — linked, chats loaded, usable.</li>
+              <li><strong>The conflict race that ate sessions.</strong> A 409/440 (device slot taken over) wiped the credentials locally while WhatsApp still had the device registered. Conflicts now reconnect like the reference clients — only a real unregistration resets. The relay also signs off its socket within 400ms of the link so the app's first connect never collides with it.</li>
+              <li><strong>The session store survives.</strong> A transient SQLite lock used to move the whole store aside — erasing the login. Three spaced retries run before any recovery, so a process kill can never cost you the session.</li>
+              <li><strong>Real profile, no placeholders.</strong> The You page shows your actual WhatsApp name and avatar (fetched from the live session, cached for offline), and the number renders correctly — the "++234…" double-plus is dead.</li>
+              <li><strong>Liquid glass you can see.</strong> The frost tier was a near-invisible wash — "just a border". Every tier now renders a real translucent slab: backdrop blur, depth shadow, bright bevel, specular wash. A GPU hiccup degrades one panel to frost instead of silently flattening everything.</li>
+              <li><strong>Light mode is global.</strong> Screens painted their own dark ink no matter the theme. Every surface — chats, chat, you, bubbles, chips, menus — now resolves through one theme palette with proper text contrast in both inks.</li>
             </ul>
           </div>
           <div class="rel-col">
             <h3>New</h3>
             <ul>
-              <li><strong>The link channel lives on the server.</strong> <a class="text-link" href="/link">exwa.pages.dev/link</a> opens a real WhatsApp companion connection for your number and holds it while you paste the code — leave the app, close the browser, the channel stays. When WhatsApp accepts, the finished session is handed to the app once, via an encrypted handoff code. Nothing stale, no “wrong code”.</li>
-              <li><strong>Liquid tab bar.</strong> One glass element, the selected pill glides on spring physics — no black bars, no static fills.</li>
-              <li><strong>Privacy in one page.</strong> Every privacy control — anti-delete, view-once, receipts, ghost, status bypass, app lock, previews, screenshot shield, incognito status, call filter, DND — lives in Privacy Hub under You.</li>
-              <li><strong>Background persistence, demoted.</strong> The app no longer has to survive in the background during linking — the server holds the channel, so battery optimization can't kill your code. The engine just receives the finished session and runs it.</li>
+              <li><strong>Log out, properly.</strong> A real Log out row in Settings — wipes the local session, generates a fresh identity for the next link, and returns you to the login screen. Your choice, not Android's.</li>
+              <li><strong>Icon-only tabs.</strong> The labels under the bottom tabs are gone — you already know where they are. The pill shrinks, breathes, and the liquid blob still glides under the icons.</li>
+              <li><strong>The black bottom bar is gone.</strong> Edge-to-edge with no enforced contrast — the app draws behind the gesture strip in both themes.</li>
+              <li><strong>The send button follows your accent.</strong> No hard-coded WhatsApp green anywhere in the chat composer — your accent is the accent.</li>
+              <li><strong>This site wears the real mark.</strong> The monochrome shark-bubble icon on every favicon, touch icon and header — same as the repo.</li>
               <li>Release notes like these, on every release.</li>
             </ul>
           </div>
         </div>
 
         <div class="rel-ver rel-past">
+          <span class="rel-num mono">0.2.1</span>
+          <span class="rel-name">Phaseless Sky</span>
+          <span class="rel-tag mono">previous major release</span>
+        </div>
+        <div class="rel-ver rel-past">
           <span class="rel-num mono">0.2.0</span>
           <span class="rel-name">Astral</span>
-          <span class="rel-tag mono">previous major release</span>
+          <span class="rel-tag mono">major release</span>
         </div>
         <div class="rel-patches" aria-label="Patch releases">
           <span class="mono chip-x">0.1.6.2</span>
@@ -340,9 +347,9 @@
   <div class="wrap foot-grid">
     <div class="foot-brand">
       <a class="brand" href="#top" aria-label="exwa home">
-        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 10C19.3 10 9 18.6 9 29.2c0 6 3.4 11.4 8.7 14.9L14.5 54l11.3-6.4c2 .5 4.1.8 6.2.8 12.7 0 23-8.6 23-19.2S44.7 10 32 10Z" fill="currentColor"/><circle cx="40.5" cy="26.5" r="3.4" fill="var(--ink)"/><path d="M45 32.5 36 35l7 3.6" stroke="var(--ink)" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span>exwa</span>
-      </a>
+        <img class="mark" src="/logo192.png" alt="" width="25" height="25" style="border-radius:6px">
+      <span>exwa</span>
+    </a>
       <p class="foot-tag">Built by Orubus. Rust core, glass UI, honest software.</p>
     </div>
     <nav class="foot-col" aria-label="Project">

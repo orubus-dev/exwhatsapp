@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.2.1_Phaseless_Sky-5865F2?style=flat-square"></a>
+  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.2.3_Tideglass-5865F2?style=flat-square"></a>
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-14181F?style=flat-square">
   <img alt="core" src="https://img.shields.io/badge/core-Rust%20%2B%20JNI-DEA584?style=flat-square">
   <img alt="ui" src="https://img.shields.io/badge/UI-Jetpack%20Compose-5865F2?style=flat-square">
@@ -205,6 +205,20 @@ app-private store on the device.
 **Why does WhatsApp show a "linked device" named Chrome (Linux)?** The
 engine presents itself with the same platform identity every WhatsApp Web
 companion uses — that is what the pairing flow validates against.
+
+## Reporting
+
+Something broke, something looks wrong, something should exist:
+
+- **Bugs** — open a GitHub issue with the bug template (what happened, what
+  you expected, build/version from You → Updates, logs from `adb logcat -s
+  exwa-core` if you can get them).
+- **Feature requests** — open an issue and describe the behavior, not the
+  implementation.
+- **Security** — never in public issues. Email **orubusdev@gmail.com**
+  directly; see [SECURITY.md](SECURITY.md) for scope and what to include.
+- **Everything else** (coordination, early ideas, questions) — the
+  maintainer's direct line is **orubusdev@gmail.com**.
 
 ## Contributing
 

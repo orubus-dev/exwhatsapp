@@ -72,13 +72,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
 
-// iOS WhatsApp dark palette — exact-replica surfaces
-private val ChatsBg = Color(0xFF0B0F0D)
-private val RowPressed = Color(0xFF161A18)
-private val SearchPill = Color(0xFF1E2320)
-private val ChipUnselected = Color(0xFF1E2320)
-private val TextPrimary = Color(0xFFF3F6F4)
-private val TextSecondary = Color(0xFF9AA6A0)
+// iOS WhatsApp replica surfaces — resolved per theme via LocalPal
+// (the dark replica ink on dark, the paper replica on light)
+import app.orubus.exwa.ui.theme.LocalPal
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -87,6 +83,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val prefs = remember { ExwaPrefs(ctx) }
     val accent = MaterialTheme.colorScheme.primary
+    val p = LocalPal.current
 
     var chats by remember { mutableStateOf(listOf<Chat>()) }
     var locals by remember { mutableStateOf(mapOf<String, ChatLocal.Flags>()) }
@@ -144,7 +141,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
         )
         .toList()
 
-    Box(Modifier.fillMaxSize().background(ChatsBg)) {
+    Box(Modifier.fillMaxSize().background(p.bg)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             // ---- top row: ··· | camera | + --------------------------------
             Row(
@@ -154,11 +151,11 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 RoundIcon {
-                    Icon(Icons.Filled.MoreHoriz, "menu", tint = Color.White, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Filled.MoreHoriz, "menu", tint = p.text, modifier = Modifier.size(22.dp))
                 }
                 Spacer(Modifier.weight(1f))
                 RoundIcon {
-                    Icon(Icons.Filled.CameraAlt, "camera", tint = Color.White, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Filled.CameraAlt, "camera", tint = p.text, modifier = Modifier.size(21.dp))
                 }
                 Spacer(Modifier.width(10.dp))
                 Box(
@@ -178,7 +175,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                 if (filter == 4) "Archived" else "Chats",
                 fontSize = 33.sp,
                 fontWeight = FontWeight.Black,
-                color = TextPrimary,
+                color = p.text,
                 modifier = Modifier.padding(horizontal = 18.dp)
             )
             Spacer(Modifier.height(10.dp))
@@ -189,13 +186,13 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp)
                     .clip(RoundedCornerShape(30.dp))
-                    .background(SearchPill)
+                    .background(p.pill)
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     Icons.Filled.Search, null,
-                    tint = TextSecondary, modifier = Modifier.size(19.dp)
+                    tint = p.textDim, modifier = Modifier.size(19.dp)
                 )
                 Spacer(Modifier.width(9.dp))
                 Box(Modifier.weight(1f)) {
@@ -203,14 +200,14 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                         Text(
                             if (filter == 4) "Search archived" else "Ask Meta AI or Search",
                             fontSize = 15.sp,
-                            color = TextSecondary
+                            color = p.textDim
                         )
                     }
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = TextStyle(fontSize = 15.sp, color = TextPrimary),
+                        textStyle = TextStyle(fontSize = 15.sp, color = p.text),
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -245,20 +242,20 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                 ) {
                     Icon(
                         Icons.Outlined.Archive, null,
-                        tint = TextSecondary, modifier = Modifier.size(20.dp)
+                        tint = p.textDim, modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(16.dp))
                     Text(
                         "Archived",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
-                        color = TextSecondary
+                        color = p.textDim
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
                         archivedCount.toString(),
                         fontSize = 13.sp,
-                        color = TextSecondary
+                        color = p.textDim
                     )
                 }
             }
@@ -271,14 +268,14 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                 ) {
                     Icon(
                         Icons.Filled.ChatBubble, null,
-                        tint = TextSecondary.copy(alpha = 0.4f),
+                        tint = p.textDim.copy(alpha = 0.4f),
                         modifier = Modifier.size(44.dp)
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
                         "No chats yet — everything lands here once the session syncs",
                         fontSize = 13.sp,
-                        color = TextSecondary,
+                        color = p.textDim,
                         modifier = Modifier.padding(horizontal = 40.dp),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
@@ -299,7 +296,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                                 .padding(start = 84.dp)
                                 .fillMaxWidth()
                                 .height(0.6.dp)
-                                .background(Color.White.copy(alpha = 0.07f))
+                                .background(p.divider)
                         )
                     }
                 }
@@ -384,11 +381,12 @@ fun ChatsScreen(openChat: (String) -> Unit) {
 
 @Composable
 private fun RoundIcon(content: @Composable () -> Unit) {
+    val p = LocalPal.current
     Box(
         Modifier
             .size(42.dp)
             .clip(CircleShape)
-            .background(Color(0xFF1E2320))
+            .background(p.pill)
             .clickable(onClick = {}),
         contentAlignment = Alignment.Center
     ) { content() }
@@ -396,10 +394,11 @@ private fun RoundIcon(content: @Composable () -> Unit) {
 
 @Composable
 private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+    val p = LocalPal.current
     Box(
         Modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) accent else ChipUnselected)
+            .background(if (selected) accent else p.pill)
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 7.dp)
     ) {
@@ -407,7 +406,7 @@ private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () ->
             label,
             fontSize = 13.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.White else TextPrimary
+            color = if (selected) Color.White else p.text
         )
     }
 }
@@ -421,6 +420,7 @@ private fun ChatRow(
     onClick: () -> Unit,
     onLongPress: () -> Unit
 ) {
+    val p = LocalPal.current
     val effectiveUnread = chat.unread > 0 || flags.unreadMark
     Row(
         Modifier
@@ -436,7 +436,7 @@ private fun ChatRow(
                 if (flags.pinned) {
                     Icon(
                         Icons.Filled.PushPin, null,
-                        tint = TextSecondary, modifier = Modifier.size(13.dp)
+                        tint = p.textDim, modifier = Modifier.size(13.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                 }
@@ -444,7 +444,7 @@ private fun ChatRow(
                     chat.name,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
-                    color = TextPrimary,
+                    color = p.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -454,7 +454,7 @@ private fun ChatRow(
                     TimeFmt.short(chat.ts),
                     fontSize = 13.sp,
                     fontWeight = if (effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (effectiveUnread) accent else TextSecondary
+                    color = if (effectiveUnread) accent else p.textDim
                 )
             }
             Spacer(Modifier.height(1.dp))
@@ -469,7 +469,7 @@ private fun ChatRow(
                 Text(
                     chat.lastMessage.ifBlank { "no messages yet" },
                     fontSize = 14.sp,
-                    color = TextSecondary,
+                    color = p.textDim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -478,7 +478,7 @@ private fun ChatRow(
                     Spacer(Modifier.width(6.dp))
                     Icon(
                         Icons.Filled.NotificationsOff, null,
-                        tint = TextSecondary, modifier = Modifier.size(14.dp)
+                        tint = p.textDim, modifier = Modifier.size(14.dp)
                     )
                 }
                 if (effectiveUnread) {
@@ -511,6 +511,7 @@ private fun ChatActionMenu(
     onDismiss: () -> Unit,
     onAction: (String) -> Unit
 ) {
+    val p = LocalPal.current
     Box(
         Modifier
             .fillMaxSize()
@@ -523,7 +524,7 @@ private fun ChatActionMenu(
             Modifier
                 .padding(14.dp)
                 .width(280.dp)
-                .glassPanel(RoundedCornerShape(30.dp), dark = true, intensity = 1.25f)
+                .glassPanel(RoundedCornerShape(30.dp), dark = p.dark, intensity = 1.25f)
                 .padding(vertical = 8.dp)
         ) {
             MenuRow(Icons.Filled.Check, if (flags.unreadMark) "Mark as read" else "Mark as unread") {
@@ -552,7 +553,7 @@ private fun ChatActionMenu(
 private fun MenuRow(
     icon: ImageVector,
     label: String,
-    tint: Color = Color.White,
+    tint: Color = LocalPal.current.text,
     onClick: () -> Unit
 ) {
     Row(

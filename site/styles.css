@@ -740,12 +740,12 @@ button.hash[disabled] { cursor: default; }
   font-size: 0.85rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--accent, #25D366);
+  color: var(--accent, #5865F2);
 }
 .rel-col ul { margin: 0; padding-left: 1.1em; display: grid; gap: 9px; }
 .rel-col li { font-size: 0.92rem; line-height: 1.55; color: rgba(255,255,255,0.82); }
 .rel-col li strong { color: #fff; }
-.rel-col .text-link { color: var(--accent, #25D366); }
+.rel-col .text-link { color: var(--accent, #5865F2); }
 .rel-past { opacity: 0.55; margin-top: 22px; }
 
 /* channel status page */
@@ -757,7 +757,7 @@ button.hash[disabled] { cursor: default; }
   border-radius: 14px; padding: 14px 18px;
 }
 .chan-phase { font-weight: 700; min-width: 9ch; }
-.chan-phase.ok { color: var(--accent, #25D366); }
+.chan-phase.ok { color: var(--accent, #5865F2); }
 .chan-phase.bad { color: #D83C3E; }
 .chan-meta { color: rgba(255,255,255,0.6); font-size: 0.9rem; }
 .chan-empty { color: rgba(255,255,255,0.55); padding: 30px 0; }
