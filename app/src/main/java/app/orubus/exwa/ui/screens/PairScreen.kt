@@ -226,7 +226,7 @@ fun PairScreen(prefs: ExwaPrefs) {
 
     /** Watch the server-held channel until WhatsApp accepts the link. */
     suspend fun relayPoll(sid: String, pin: String, full: String) {
-        while (isActive) {
+        while (kotlin.coroutines.coroutineContext.isActive) {
             delay(3_000)
             val st = runCatching { PairRelay.state(sid) }.getOrNull() ?: continue
             if (!st.optBoolean("ok")) continue

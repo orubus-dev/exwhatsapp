@@ -10,7 +10,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * The client for the linking relay — exwa.pages.dev/api/pair/*.
+ * The client for the linking relay — exwa.pages.dev under /api/pair.
  *
  * The pairing channel lives on the SERVER now: while the user leaves the app
  * to paste the code into WhatsApp, the relay (a WhatsApp companion connection
