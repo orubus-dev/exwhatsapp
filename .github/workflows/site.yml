@@ -10,24 +10,11 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy-download:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy exwas.pages.dev (download site)
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: "3.114.0"
-          workingDirectory: site
-          command: pages deploy . --project-name=exwas
-
   deploy-exwa:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Deploy exwa.pages.dev (product site)
+      - name: Deploy exwa.pages.dev (product site + relay proxy)
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

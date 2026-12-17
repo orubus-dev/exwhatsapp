@@ -1,0 +1,406 @@
+// PairDO — one linking session per Durable Object.
+//
+// This is the fix for "wrong code / unable to connect": the WhatsApp
+// companion connection lives HERE, on the relay, not inside the app. The
+// user opens the login page, the server connects to WhatsApp's edge and
+// requests the pairing code for their number; the user leaves the app (or
+// the browser), types the code into WhatsApp → Linked devices, and the
+// handshake completes against this socket — which never slept, never got
+// frozen by Doze, never lost its data connection.
+//
+// When the link is accepted, the DO exports the finished session in exwa's
+// native Creds format (noise/identity/prekey hex — the exact shape the Rust
+// core persists) for a ONE-TIME claim by the app. Claim wipes the DO. After
+// the export the socket is closed so the app takes the device slot without
+// a conflict.
+import makeWASocket, {
+  initAuthCreds,
+  makeCacheableSignalKeyStore,
+  Browsers,
+  DisconnectReason,
+} from 'baileys'
+
+const LINK_TTL_MS = 10 * 60 * 1000    // pairing window — codes and retries live this long
+const CLAIM_TTL_MS = 30 * 60 * 1000   // a linked-but-unclaimed session dies after this
+const CODE_GRACE_MS = 45 * 1000       // reuse an existing code instead of re-requesting
+
+export class PairDO {
+  constructor(state, env) {
+    this.storage = state.storage
+    this.sock = null
+    this.creds = null
+    this.phone = null
+    this.pin = null
+    this.code = null
+    this.codeAt = 0
+    this.pairing = false
+    this.pairError = null
+    this.phase = 'new' // new → issuing → waiting → linked → claimed | failed | expired | canceled
+    this.conn = 'disconnected'
+    this.jid = null
+    this.lid = null
+    this.name = null
+    this.startedAt = null
+    this.linkedAt = null
+    this.error = null
+    this.starting = false
+    this.disconnecting = false
+    this.closeAttempts = 0
+    this.events = []
+  }
+
+  // ---------- helpers ----------
+
+  log(type, note) {
+    this.events.push({ ts: Date.now(), type, note: String(note || '').slice(0, 160) })
+    while (this.events.length > 40) this.events.shift()
+  }
+
+  makeAuth() {
+    const self = this
+    const store = {
+      async get(type, ids) {
+        const out = {}
+        for (const id of ids) {
+          const v = await self.storage.get(`key:${type}:${id}`)
+          if (v !== undefined) out[id] = v
+        }
+        return out
+      },
+      async set(data) {
+        const ops = []
+        for (const type of Object.keys(data)) {
+          for (const [id, value] of Object.entries(data[type])) {
+            ops.push(self.storage.put(`key:${type}:${id}`, value))
+          }
+        }
+        if (ops.length) await Promise.all(ops)
+      },
+    }
+    const keys = makeCacheableSignalKeyStore(store, { level: 'silent', child: () => ({ level: 'silent' }), trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {} })
+    return { creds: this.creds, keys }
+  }
+
+  json(data, status = 200) {
+    return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' } })
+  }
+
+  snapshot() {
+    const now = Date.now()
+    let expiresAt = null
+    if (this.phase === 'linked' && this.linkedAt) expiresAt = this.linkedAt + CLAIM_TTL_MS
+    else if ((this.phase === 'waiting' || this.phase === 'issuing') && this.startedAt) expiresAt = this.startedAt + LINK_TTL_MS
+    return {
+      ok: true,
+      phase: this.phase,
+      code: this.phase === 'waiting' || this.phase === 'issuing' ? this.code : null,
+      error: this.error,
+      pairError: this.pairError,
+      phone: this.phone,
+      jid: this.jid,
+      name: this.name,
+      conn: this.conn,
+      ts: now,
+      expiresAt,
+      events: this.events.slice(-8),
+    }
+  }
+
+  // ---------- socket lifecycle ----------
+
+  async ensureSocket() {
+    if (this.starting) return
+    this.starting = true
+    try {
+      if (this.sock) {
+        try { this.sock.ev.removeAllListeners('connection.update') } catch (e) {}
+        try { await this.sock.end(undefined) } catch (e) {}
+        this.sock = null
+      }
+      if (!this.creds) this.creds = initAuthCreds()
+      const sock = makeWASocket({
+        auth: this.makeAuth(),
+        browser: Browsers.ubuntu('Chrome'),
+        connectTimeoutMs: 60000,
+        defaultQueryTimeoutMs: 60000,
+        keepAliveIntervalMs: 25000,
+        markOnlineOnConnect: true,
+        syncFullHistory: false,
+        emitOwnEvents: false,
+        printQRInTerminal: false,
+      })
+      this.sock = sock
+      this.disconnecting = false
+      sock.ev.on('connection.update', (u) => this.onConnectionUpdate(u).catch((e) => console.log('conn update err', e && e.message)))
+      sock.ev.on('creds.update', () => {
+        // persist the evolving auth state so a DO eviction mid-pairing resumes
+        this.storage.put('creds', this.creds).catch(() => {})
+        if (this.creds.registered) this.storage.put('credsDone', true).catch(() => {})
+      })
+    } catch (e) {
+      this.error = e && e.message
+      this.log('socket_error', e && e.message)
+      console.log('ensureSocket error', e && e.message)
+    } finally {
+      this.starting = false
+    }
+    try { await this.storage.setAlarm(Date.now() + 30000) } catch (e) {}
+  }
+
+  async onConnectionUpdate(u) {
+    const { connection, lastDisconnect } = u
+    if (u.qr && !this.creds.registered && this.phone && !this.code && !this.pairing) {
+      this.pairing = true
+      this.phase = 'issuing'
+      this.log('qr_stage', 'registration stage reached — requesting pairing code')
+      await new Promise((r) => setTimeout(r, 2000))
+      for (let i = 0; i < 6 && !this.code; i++) {
+        try {
+          const code = await this.sock.requestPairingCode(this.phone)
+          if (code) {
+            this.code = code
+            this.codeAt = Date.now()
+            this.phase = 'waiting'
+            this.pairError = null
+            this.log('pair_code', `pairing code issued for +${this.phone}`)
+            break
+          }
+        } catch (e) {
+          this.pairError = e && e.message
+          this.log('pair_code_error', e && e.message)
+          await new Promise((r) => setTimeout(r, 2500))
+        }
+      }
+      this.pairing = false
+    }
+    if (connection === 'connecting') this.conn = 'connecting'
+    if (connection === 'open') {
+      this.conn = 'open'
+      const me = this.sock?.user || {}
+      this.jid = me.id || this.creds?.me?.id || null
+      this.lid = me.lid || this.creds?.me?.lid || null
+      this.name = me.name || me.vname || me.notify || this.creds?.me?.name || null
+      this.linkedAt = Date.now()
+      this.code = null
+      this.pairError = null
+      this.phase = 'linked'
+      this.error = null
+      this.log('linked', `linked as ${this.jid || 'unknown'}`)
+      // free the device slot for the app: close our socket shortly after the
+      // link lands so the claim + first app connect never collide (409)
+      setTimeout(() => {
+        try { if (this.sock) this.sock.end(undefined) } catch (e) {}
+      }, 2500)
+      try { await this.storage.setAlarm(Date.now() + CLAIM_TTL_MS) } catch (e) {}
+    }
+    if (connection === 'close') {
+      const statusCode = lastDisconnect?.error?.output?.statusCode
+      const errMsg = lastDisconnect?.error?.message || lastDisconnect?.error?.output?.payload?.message
+      this.conn = 'closed'
+      this.log('conn_close', `code=${statusCode} msg=${errMsg}`)
+      if (this.phase === 'linked' || this.disconnecting) return // deliberate close after handoff
+      if (statusCode === DisconnectReason.loggedOut) {
+        this.phase = 'failed'
+        this.error = 'device logged out during pairing'
+        await this.wipe()
+        return
+      }
+      // mid-pairing drop: reconnect and re-request — the channel stays alive
+      if (this.closeAttempts < 4) {
+        this.closeAttempts++
+        this.code = null
+        this.log('reconnect', `channel dropped (code ${statusCode ?? '?'}), re-establishing`)
+        setTimeout(() => { if (!this.disconnecting && this.phase !== 'linked') this.ensureSocket().catch(() => {}) }, 3000)
+      } else {
+        this.phase = 'failed'
+        this.error = errMsg || `connection dropped ${this.closeAttempts} times — start a new link`
+        this.log('failed', this.error)
+      }
+    }
+  }
+
+  async wipe() {
+    this.disconnecting = true
+    this.conn = 'disconnected'
+    this.code = null
+    try { if (this.sock) await this.sock.end(undefined) } catch (e) {}
+    this.sock = null
+    this.creds = null
+    await this.storage.deleteAll()
+  }
+
+  async alarm() {
+    const now = Date.now()
+    if (this.phase === 'linked' && this.linkedAt && now - this.linkedAt > CLAIM_TTL_MS) {
+      this.phase = 'expired'
+      this.error = 'linked session expired unclaimed'
+      await this.wipe()
+      return
+    }
+    if ((this.phase === 'waiting' || this.phase === 'issuing') && this.startedAt && now - this.startedAt > LINK_TTL_MS) {
+      this.phase = 'expired'
+      this.error = 'pairing window expired — start a new link'
+      await this.wipe()
+      return
+    }
+    if (this.phase === 'claimed' || this.phase === 'canceled') {
+      await this.wipe()
+      return
+    }
+    if (this.phase === 'failed' || this.phase === 'expired') {
+      await this.wipe()
+      return
+    }
+    // keep reviving the channel while a link is in flight
+    if ((this.phase === 'waiting' || this.phase === 'issuing') && this.conn !== 'open' && !this.starting) {
+      if (!this.creds?.registered) await this.ensureSocket()
+    }
+    try { await this.storage.setAlarm(Date.now() + 30000) } catch (e) {}
+  }
+
+  // ---------- session export (exwa native Creds format) ----------
+
+  hexOf(v) {
+    if (v == null) return ''
+    if (typeof v === 'string') {
+      if (/^[0-9a-fA-F]{64}$/.test(v)) return v.toLowerCase()
+      try { return Buffer.from(v, 'base64').toString('hex') } catch (e) { return '' }
+    }
+    if (v instanceof Uint8Array) return Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString('hex')
+    if (v && v.type === 'Buffer' && Array.isArray(v.data)) return Buffer.from(v.data).toString('hex')
+    if (typeof v === 'object' && typeof v.length === 'number') {
+      try { return Buffer.from(Object.values(v)).toString('hex') } catch (e) { return '' }
+    }
+    return ''
+  }
+
+  async nextPreKeyId() {
+    let max = 0
+    try {
+      const list = await this.storage.list({ prefix: 'key:pre-key:' })
+      for (const name of list.keys) {
+        const n = parseInt(name.slice('key:pre-key:'.length), 10)
+        if (Number.isFinite(n) && n > max) max = n
+      }
+    } catch (e) { /* fresh store */ }
+    return max + 1
+  }
+
+  async exportCreds() {
+    const c = this.creds
+    if (!c) return { error: 'no creds' }
+    const noiseKey = this.hexOf(c.noiseKey?.private)
+    const eph = this.hexOf(c.pairingEphemeralKeyPair?.private)
+    const identity = this.hexOf(c.signedIdentityKey?.private)
+    const prePriv = this.hexOf(c.signedPreKey?.keyPair?.private)
+    const preSig = this.hexOf(c.signedPreKey?.signature)
+    for (const [label, v] of [['noise_key', noiseKey], ['pairing_ephemeral', eph], ['signed_identity', identity], ['signed_prekey.private', prePriv], ['signed_prekey.signature', preSig]]) {
+      if (!v) return { error: `export failed: ${label} missing` }
+    }
+    const adv = typeof c.advSecretKey === 'string' ? c.advSecretKey : Buffer.from(c.advSecretKey || '').toString('base64')
+    const me = {
+      id: this.jid || c.me?.id || '',
+      name: this.name || c.me?.name || '',
+      lid: this.lid || c.me?.lid || '',
+    }
+    if (!me.id || !me.id.includes('@s.whatsapp.net')) return { error: 'export failed: no account jid — link never completed' }
+    return {
+      noise_key: noiseKey,
+      pairing_ephemeral: eph,
+      signed_identity: identity,
+      signed_prekey: {
+        private: prePriv,
+        key_id: Number(c.signedPreKey?.keyId) || 1,
+        signature: preSig,
+      },
+      registration_id: Number(c.registrationId) || 0,
+      adv_secret_key: adv,
+      next_prekey_id: await this.nextPreKeyId(),
+      registered: true,
+      pairing_code: null,
+      me,
+      push_name: this.name || '',
+    }
+  }
+
+  // ---------- HTTP API ----------
+
+  async fetch(req) {
+    const url = new URL(req.url)
+    const path = url.pathname
+    const method = req.method
+
+    if (method === 'OPTIONS') return this.json({ ok: true })
+
+    if (path === '/start' && method === 'POST') {
+      const body = await req.json().catch(() => ({}))
+      const phone = String(body.phone || '').replace(/[^0-9]/g, '')
+      const pin = String(body.pin || '').replace(/[^0-9]/g, '')
+      if (phone.length < 7 || phone.length > 15) return this.json({ ok: false, error: 'bad phone' }, 400)
+
+      // a live code for the SAME number is reused inside the grace window
+      if (this.phone === phone && this.code && Date.now() - this.codeAt < CODE_GRACE_MS && (this.phase === 'waiting' || this.phase === 'issuing')) {
+        return this.json({ ok: true, phase: this.phase, code: this.code })
+      }
+      // different number → fresh session (fresh creds, fresh channel)
+      if (this.phone && this.phone !== phone) {
+        await this.wipe()
+        this.phase = 'new'
+        this.jid = null
+        this.lid = null
+        this.name = null
+        this.linkedAt = null
+        this.error = null
+        this.closeAttempts = 0
+      }
+      this.phone = phone
+      this.pin = pin
+      this.startedAt = Date.now()
+      this.error = null
+      this.pairError = null
+      this.closeAttempts = 0
+      if (this.phase === 'new' || this.phase === 'failed' || this.phase === 'expired' || this.phase === 'canceled') {
+        this.phase = 'issuing'
+        this.code = null
+      }
+      this.log('start', `pairing requested for +${phone}`)
+      await this.ensureSocket()
+      // give the channel a moment to reach the registration stage — usually
+      // the code is on screen in 3-6s; the app polls /state regardless
+      for (let i = 0; i < 15 && !this.code && !this.pairError && this.phase === 'issuing'; i++) {
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+      return this.json(this.snapshot())
+    }
+
+    if (path === '/state' && method === 'GET') {
+      return this.json(this.snapshot())
+    }
+
+    if (path === '/claim' && method === 'POST') {
+      const body = await req.json().catch(() => ({}))
+      const pin = String(body.pin || '').replace(/[^0-9]/g, '')
+      if (this.phase === 'claimed') return this.json({ ok: false, error: 'session already claimed' }, 410)
+      if (this.phase !== 'linked') return this.json({ ok: false, phase: this.phase, error: 'link not completed yet' }, 409)
+      if (!this.pin || pin !== this.pin) return this.json({ ok: false, error: 'bad handoff pin' }, 403)
+      const creds = await this.exportCreds()
+      if (creds.error) {
+        this.log('export_error', creds.error)
+        return this.json({ ok: false, error: creds.error }, 500)
+      }
+      await this.log('claimed', `session claimed for ${creds.me?.id || 'unknown'}`)
+      await this.storage.deleteAll()
+      this.phase = 'claimed'
+      return this.json({ ok: true, creds })
+    }
+
+    if (path === '/cancel' && method === 'POST') {
+      this.phase = 'canceled'
+      this.log('canceled', 'session canceled by client')
+      await this.wipe()
+      return this.json({ ok: true, phase: 'canceled' })
+    }
+
+    return this.json({ ok: false, error: 'not_found' }, 404)
+  }
+}

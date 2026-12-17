@@ -1,6 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0A0B0D"/>
-  <path d="M32 10C19.3 10 9 18.6 9 29.2c0 6 3.4 11.4 8.7 14.9L14.5 54l11.3-6.4c2 .5 4.1.8 6.2.8 12.7 0 23-8.6 23-19.2S44.7 10 32 10Z" fill="#F7F8FA"/>
-  <circle cx="40.5" cy="26.5" r="3.4" fill="#0A0B0D"/>
-  <path d="M45 32.5 36 35l7 3.6" stroke="#0A0B0D" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7EE8AC"/>
+      <stop offset="1" stop-color="#0B9B5C"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="120" fill="url(#g)"/>
+  <path d="M96 118 h296 a40 40 0 0 1 40 40 v158 a40 40 0 0 1 -40 40 h-198 l-42 38 -9 -38 h-47 a40 40 0 0 1 -40 -40 v-158 a40 40 0 0 1 40 -40 z" fill="#0A0E0C"/>
+  <g transform="translate(256,236)">
+    <text x="0" y="0" text-anchor="middle" dominant-baseline="central"
+      font-family="DejaVu Sans, Arial Black, Arial, sans-serif" font-weight="800" font-size="126"
+      letter-spacing="2" fill="#FFFFFF">EX</text>
+  </g>
+  <circle cx="408" cy="348" r="20" fill="#34E08C"/>
 </svg>

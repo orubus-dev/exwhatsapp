@@ -5,10 +5,9 @@
 <h1 align="center">exwa</h1>
 
 <p align="center">
-  <b>WhatsApp on your terms — one Android app, one Rust engine, zero servers.</b><br>
-  Link with a pairing code instead of a QR scanner. Keep the session alive in
-  the background. Unlock view-once, keep deleted messages, post statuses beyond
-  WhatsApp's limits. Everything stays on your phone.
+  <b>WhatsApp on your terms — one Android app, one Rust engine, everything on your phone.</b><br>
+  Link with a pairing code instead of a QR scanner — the channel is held open
+  by the relay, so leaving the app while you paste the code can't kill the link.
 </p>
 
 <p align="center">
@@ -22,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.1.5-5865F2?style=flat-square"></a>
+  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.2.1_Phaseless_Sky-5865F2?style=flat-square"></a>
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-14181F?style=flat-square">
   <img alt="core" src="https://img.shields.io/badge/core-Rust%20%2B%20JNI-DEA584?style=flat-square">
   <img alt="ui" src="https://img.shields.io/badge/UI-Jetpack%20Compose-5865F2?style=flat-square">
@@ -41,8 +40,11 @@ protocol and the Signal-style key exchange directly with WhatsApp's edge
 servers. No QR scanner on another screen. No desktop browser. No middleman
 server.
 
-Type your phone number, exwa generates a linking code in seconds, you paste it
-into WhatsApp → Linked devices, and the session lives in your pocket from then
+Type your phone number, the relay on exwa.pages.dev opens a real WhatsApp
+companion connection and shows the linking code, you paste it into WhatsApp →
+Linked devices — and the channel stays alive on the server the whole time, so
+"something went wrong" can't happen. When WhatsApp accepts, the finished
+session is handed to the app exactly once and lives in your pocket from then
 on.
 
 ## Use cases
@@ -134,6 +136,7 @@ Debug builds get a `.debug` application id and install alongside release.
 app/                          Kotlin · Jetpack Compose
 ├─ MainActivity               root composition + bottom nav
 ├─ engine/ExEngineService     foreground service that owns the core
+├─ engine/PairRelay           client for the linking relay (server-held pairing)
 ├─ data/ExwaSocket            auto-reconnecting WS client to the core
 ├─ data/CoreBus               app-wide handle: requests + live events
 ├─ data/ExwaPrefs             DataStore — settings, drafts, snapshots
@@ -154,6 +157,11 @@ core/                         Rust · compiled to libexwa_core.so (JNI)
 └─ api.rs                     local WS API the UI talks to (127.0.0.1 only)
 
 site/                         Cloudflare Pages landing + OTA manifest
+├─ functions/api/pair/        /api/pair/* — proxy into the exwa-relay worker
+└─ link.html                  full pairing flow from any browser
+relay/                        exwa-relay Worker — the WhatsApp pairing channel
+├─ src/pair-do.js             one Durable Object per linking session
+└─ src/ws-shim.js             workerd WebSocket shim (Baileys-compatible)
 site-bot/                     bot console page
 ```
 

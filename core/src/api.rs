@@ -106,6 +106,14 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
 
         "pair.status" => Ok(crate::session::pair_status(shared).await),
 
+        // adopt a session created on the relay (exwa.pages.dev/link): the
+        // server held the WhatsApp channel while the user pasted the code,
+        // WhatsApp accepted, and the finished key set comes back here once
+        "pair.import_creds" => {
+            let creds = params.get("creds").cloned().unwrap_or(Value::Null);
+            crate::session::import_linked_creds(shared, creds).await
+        }
+
         // network is back / app resumed: kick the session loop into
         // reconnecting right now instead of waiting out the backoff
         "session.reconnect" => {

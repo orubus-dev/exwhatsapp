@@ -42,6 +42,8 @@ class ExwaPrefs(private val context: Context) {
         val pairNational = stringPreferencesKey("pair_national") // mid-typing snapshot
         val pairCode = stringPreferencesKey("pair_code")        // last linking code shown
         val pairCodeAt = longPreferencesKey("pair_code_at")     // epoch millis it was issued
+        val pairRelaySid = stringPreferencesKey("pair_relay_sid")   // relay channel id (server-held linking)
+        val pairRelayPin = stringPreferencesKey("pair_relay_pin")   // handoff pin for the relay session
         val uiTab = intPreferencesKey("ui_tab")                 // last tab the user was on
         val draftStatus = stringPreferencesKey("draft_status")  // status composer snapshot
         val antiDelete = booleanPreferencesKey("anti_delete")
@@ -111,6 +113,8 @@ class ExwaPrefs(private val context: Context) {
     val pairNational: Flow<String> = safeData.map { it[K.pairNational] ?: "" }
     val pairCode: Flow<String> = safeData.map { it[K.pairCode] ?: "" }
     val pairCodeAt: Flow<Long> = safeData.map { it[K.pairCodeAt] ?: 0L }
+    val pairRelaySid: Flow<String> = safeData.map { it[K.pairRelaySid] ?: "" }
+    val pairRelayPin: Flow<String> = safeData.map { it[K.pairRelayPin] ?: "" }
     val uiTab: Flow<Int> = safeData.map { it[K.uiTab] ?: 0 }
     val draftStatus: Flow<String> = safeData.map { it[K.draftStatus] ?: "" }
 
@@ -166,11 +170,21 @@ class ExwaPrefs(private val context: Context) {
         }
     }
 
+    /** Remember the relay channel so a relaunch resumes the server-held linking. */
+    suspend fun setPairRelay(sid: String, pin: String) {
+        edit {
+            it[K.pairRelaySid] = sid
+            it[K.pairRelayPin] = pin
+        }
+    }
+
     suspend fun clearPairing() {
         edit {
             it[K.pairCode] = ""
             it[K.pairPhone] = ""
             it[K.pairCodeAt] = 0L
+            it[K.pairRelaySid] = ""
+            it[K.pairRelayPin] = ""
         }
     }
 

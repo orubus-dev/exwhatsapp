@@ -31,13 +31,13 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.activity.compose.BackHandler
-import app.orubus.exwa.glass.glassPanel
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +71,7 @@ import app.orubus.exwa.data.Country
 import app.orubus.exwa.data.CountryData
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.engine.ExEngineService
+import app.orubus.exwa.engine.PairRelay
 import app.orubus.exwa.engine.RelaySync
 import app.orubus.exwa.ui.components.flowingWave
 import app.orubus.exwa.ui.components.rememberWavePhase
@@ -102,20 +103,14 @@ private fun shortError(raw: String): String = when {
     raw.contains("core socket", true) -> "Engine starting"
     raw.contains("not running", true) -> "Engine starting"
     raw.contains("not permitted", true) -> "Engine starting"
-    raw.contains("Offline", true) -> "Reaching WhatsApp"
+    raw.contains("offline", true) -> "Reaching the relay"
     raw.contains("Timed out", true) || raw.contains("timeout", true) -> "Timed out"
-    raw.contains("refused", true) || raw.contains("not-authorized", true) -> "Code refused"
-    raw.contains("rate-overlimit", true) || raw.contains("Wait a moment", true) -> "Slow down"
-    raw.contains("Bad number", true) -> "Bad number"
+    raw.contains("bad handoff", true) || raw.contains("wrong code", true) -> "Handoff refused"
+    raw.contains("already claimed", true) -> "Session already claimed"
+    raw.contains("Bad number", true) || raw.contains("bad phone", true) -> "Bad number"
+    raw.contains("expired", true) -> "Pairing window expired"
     raw.contains("Closed", true) || raw.contains("closed", true) -> "Reconnecting"
     else -> "Try again"
-}
-
-/** errors that are worth an automatic retry (transport-level, not user faults) */
-private fun retryable(raw: String): Boolean {
-    val s = shortError(raw)
-    return s == "Engine starting" || s == "Reaching WhatsApp" ||
-        s == "Reconnecting" || s == "Timed out" || s == "Try again"
 }
 
 /**
@@ -168,17 +163,178 @@ fun PairScreen(prefs: ExwaPrefs) {
     var status by remember { mutableStateOf("Starting engine") }
     var copied by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableStateOf(0) }
-    var showBatteryNudge by remember { mutableStateOf(false) }
+    // the relay channel — the WhatsApp connection lives on the server, so the
+    // app may be closed at any point; sid+pin survive in prefs and the poll
+    // resumes on relaunch
+    var relaySid by remember { mutableStateOf<String?>(null) }
+    var relayPin by remember { mutableStateOf<String?>(null) }
+    var showHandoff by remember { mutableStateOf(false) }
+    var handoffInput by remember { mutableStateOf("") }
 
-    // one entry point into the code request — reached either directly (battery
-    // already exempt) or through the "turn on background" glass overlay
+    /** Display a code the relay issued and remember it across relaunches. */
+    fun showCode(c: String, expiresAt: Long = 0L) {
+        code = c
+        busy = false
+        error = null
+        secondsLeft = if (expiresAt > 0L) {
+            ((expiresAt - System.currentTimeMillis()) / 1000L).toInt().coerceIn(10, 600)
+        } else 600
+        val full = "+${country.dial}${national}"
+        scope.launch { prefs.setPairing(full, c) }
+    }
+
+    /**
+     * Open the relay channel and show the code it issues. THE fix for the
+     * two WhatsApp errors ("wrong code" / "couldn't connect"): the companion
+     * connection is on exwa.pages.dev, not in this app — leaving the app to
+     * paste the code can no longer kill the handshake.
+     */
     fun beginPairing() {
         if (busy) return
         error = null
-        requestWithRetry(scope, prefs, country, national) { c, e, b ->
-            if (c != null) code = c
-            if (e != null) error = e
-            busy = b
+        busy = true
+        status = "Opening the channel…"
+        val digits = "${country.dial}${national}"
+        val full = "+$digits"
+        scope.launch {
+            val res = runCatching { PairRelay.start(digits) }.getOrElse { e ->
+                busy = false
+                error = "Relay unreachable — ${e.message ?: "offline"}"
+                return@launch
+            }
+            if (!res.optBoolean("ok")) {
+                busy = false
+                error = shortError(res.optString("error", "relay refused"))
+                status = "Channel not opened"
+                return@launch
+            }
+            val sid = res.optString("sid")
+            val pin = res.optString("pin")
+            if (sid.isBlank()) {
+                busy = false
+                error = "Relay gave no channel id"
+                return@launch
+            }
+            relaySid = sid
+            relayPin = pin
+            scope.launch { prefs.setPairRelay(sid, pin) }
+            RelaySync.checkpoint(ctx, "start", full)
+            res.optString("code").takeIf { it.isNotBlank() }?.let { showCode(it) }
+            relayPoll(sid, pin, full)
+        }
+    }
+
+    /** Watch the server-held channel until WhatsApp accepts the link. */
+    suspend fun relayPoll(sid: String, pin: String, full: String) {
+        while (isActive) {
+            delay(3_000)
+            val st = runCatching { PairRelay.state(sid) }.getOrNull() ?: continue
+            if (!st.optBoolean("ok")) continue
+            when (st.optString("phase")) {
+                "issuing", "waiting" -> {
+                    busy = false
+                    val c = st.optString("code")
+                    if (c.isNotBlank() && c != code) showCode(c)
+                    status = if (c.isNotBlank())
+                        "Channel alive on the server — enter the code in WhatsApp (safe to leave the app)"
+                    else "Opening the channel…"
+                    st.optLong("expiresAt", 0L).takeIf { it > 0L }?.let {
+                        secondsLeft = ((it - System.currentTimeMillis()) / 1000L).toInt().coerceIn(0, 600)
+                    }
+                }
+                "linked" -> {
+                    claimAndImport(sid, pin, full)
+                    return
+                }
+                "failed", "expired", "canceled" -> {
+                    busy = false
+                    error = when (st.optString("phase")) {
+                        "expired" -> "Pairing window expired — get a new code"
+                        "canceled" -> "Channel canceled"
+                        else -> shortError(st.optString("error", "") + " " + st.optString("pairError", ""))
+                    }
+                    status = "Channel closed"
+                    relaySid = null
+                    relayPin = null
+                    scope.launch { prefs.clearPairing() }
+                    return
+                }
+            }
+        }
+    }
+
+    /**
+     * WhatsApp accepted — claim the finished session (one-time, pin-guarded)
+     * and hand it to the engine. The engine adopts the keys, reconnects, and
+     * the user lands in their chats.
+     */
+    suspend fun claimAndImport(sid: String, pin: String, full: String?) {
+        status = "WhatsApp accepted the link — receiving the session…"
+        val res = runCatching { PairRelay.claim(sid, pin) }.getOrElse { e ->
+            busy = false
+            error = "Claim failed — ${e.message ?: "offline"}"
+            return
+        }
+        val http = res.optInt("httpCode", 0)
+        if (http == 409) return // link verdict not settled yet — keep polling
+        if (!res.optBoolean("ok")) {
+            busy = false
+            error = when (http) {
+                403 -> "Handoff refused — wrong code"
+                410 -> "Session already claimed — reopen exwa"
+                else -> shortError(res.optString("error", "claim failed"))
+            }
+            status = "Session not claimed"
+            return
+        }
+        val creds = res.optJSONObject("creds")
+        if (creds == null) {
+            busy = false
+            error = "Session came back malformed"
+            return
+        }
+        // the engine is the only writer of the core store — hand the session over
+        val imp = runCatching {
+            CoreBus.request("pair.import_creds", JSONObject().put("creds", creds))
+        }.getOrNull()
+        if (imp == null || !imp.optBoolean("ok")) {
+            busy = false
+            error = "The engine could not adopt the session" +
+                (imp?.optString("error")?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
+            status = "Import failed"
+            return
+        }
+        busy = false
+        code = null
+        relaySid = null
+        relayPin = null
+        val jid = imp.optString("jid").ifBlank { full ?: "" }
+        prefs.setLinked(true, jid)
+        scope.launch { prefs.clearPairing() }
+        RelaySync.checkpoint(ctx, "linked", jid)
+        status = "Linked — opening your chats"
+        runCatching { CoreBus.request("session.reconnect") }
+    }
+
+    /** Sessions started on the website: paste the sid.pin handoff and claim. */
+    fun importHandoff(raw: String) {
+        val parts = raw.trim().replace("\n", "").split(".", ":")
+        val sid = parts.getOrNull(0)?.replace(Regex("[^0-9a-f]"), "") ?: ""
+        val pin = parts.getOrNull(1)?.replace(Regex("[^0-9]"), "") ?: ""
+        if (sid.length < 8 || pin.length != 6) {
+            error = "That handoff doesn't look right — it is sid.pin"
+            return
+        }
+        busy = true
+        error = null
+        status = "Receiving the session from the relay…"
+        scope.launch {
+            // wait for the engine before asking it to adopt keys
+            var waited = 0
+            while (!engineAlive() && waited < 20_000) {
+                delay(300); waited += 300
+            }
+            claimAndImport(sid, pin, null)
         }
     }
 
@@ -211,19 +367,31 @@ fun PairScreen(prefs: ExwaPrefs) {
         }
     }
 
-    // ---- restore an in-flight pairing after the app came back -----------
+    // ---- restore a server-held pairing after the app was killed -------
+    // the channel lives on the relay: the sid+pin survive in prefs, so the
+    // poll simply resumes — the code was never tied to this process
     val savedPhone by prefs.pairPhone.collectAsStateWithLifecycle(initialValue = "")
     val savedCode by prefs.pairCode.collectAsStateWithLifecycle(initialValue = "")
     val savedAt by prefs.pairCodeAt.collectAsStateWithLifecycle(initialValue = 0L)
-    LaunchedEffect(savedCode, savedAt) {
-        if (code == null && savedCode.isNotBlank() && savedPhone.isNotBlank()) {
+    val savedRelaySid by prefs.pairRelaySid.collectAsStateWithLifecycle(initialValue = "")
+    val savedRelayPin by prefs.pairRelayPin.collectAsStateWithLifecycle(initialValue = "")
+    LaunchedEffect(savedRelaySid, savedRelayPin, savedAt) {
+        if (code == null && relaySid == null && savedRelaySid.isNotBlank() && savedRelayPin.isNotBlank()) {
             val ageMs = System.currentTimeMillis() - savedAt
             if (ageMs < 10 * 60_000L) {
-                code = savedCode
-                if (national.isEmpty()) {
+                relaySid = savedRelaySid
+                relayPin = savedRelayPin
+                if (national.isEmpty() && savedPhone.isNotBlank()) {
                     national = savedPhone.removePrefix("+${country.dial}")
                 }
-                secondsLeft = ((10 * 60_000L - ageMs) / 1000L).toInt().coerceIn(10, 600)
+                if (savedCode.isNotBlank()) {
+                    code = savedCode
+                    secondsLeft = ((10 * 60_000L - ageMs) / 1000L).toInt().coerceIn(10, 600)
+                }
+                status = "Channel alive on the server — checking…"
+                relayPoll(savedRelaySid, savedRelayPin, savedPhone)
+            } else {
+                scope.launch { prefs.clearPairing() }
             }
         }
     }
@@ -316,23 +484,6 @@ fun PairScreen(prefs: ExwaPrefs) {
         }
     }
 
-    // ---- while a code is on screen, watch for the link completing ---------
-    LaunchedEffect(code) {
-        if (code == null) return@LaunchedEffect
-        while (isActive && code != null) {
-            delay(3_000)
-            val snap = pingSnapshot()
-            val registered = snap?.optBoolean("registered", false) == true ||
-                snap?.optJSONObject("result")?.optBoolean("registered", false) == true
-            if (registered) {
-                busy = false
-                prefs.setLinked(true, "+${country.dial}${national}")
-                scope.launch { prefs.clearPairing() }
-                return@LaunchedEffect
-            }
-        }
-    }
-
     if (showPicker) {
         BackHandler { showPicker = false }
         CountryPickerScreen(
@@ -348,31 +499,60 @@ fun PairScreen(prefs: ExwaPrefs) {
         return
     }
 
-    // the "turn on work in background" gate — a blurred-out screen with one
-    // glass card. Linking NEEDS the engine alive while you are away typing
-    // the code into WhatsApp; battery optimization freezing us mid-handshake
-    // is exactly the "Logging in… → something went wrong" failure.
-    if (showBatteryNudge) {
-        BatteryNudgeOverlay(
-            accentOnPaper = accentOnPaper,
-            onTurnOn = {
-                showBatteryNudge = false
-                runCatching {
-                    ctx.startActivity(
-                        android.content.Intent(
-                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            android.net.Uri.parse("package:${ctx.packageName}")
-                        )
+    // the web-handoff dialog — for pairings started on exwa.pages.dev/link:
+    // the site shows sid.pin once WhatsApp accepts; paste it here and the
+    // finished session is claimed and adopted
+    if (showHandoff) {
+        AlertDialog(
+            onDismissRequest = { showHandoff = false },
+            title = { Text("Paired on the website?", fontWeight = FontWeight.Black, color = Ink) },
+            text = {
+                Column {
+                    Text(
+                        "After WhatsApp accepts the link, exwa.pages.dev/link shows a handoff code like 1a2b3c4d.123456 — paste it below and the session moves into exwa.",
+                        fontSize = 14.sp,
+                        color = Ink.copy(alpha = 0.75f)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    BasicTextField(
+                        value = handoffInput,
+                        onValueChange = { handoffInput = it.take(40) },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = Ink
+                        ),
+                        cursorBrush = SolidColor(accentOnPaper),
+                        decorationBox = { inner ->
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .border(2.dp, Ink, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                if (handoffInput.isEmpty()) {
+                                    Text("sid.pin", fontSize = 14.sp, color = Color(0xFF9CA3AF))
+                                }
+                                inner()
+                            }
+                        }
                     )
                 }
-                beginPairing()
             },
-            onContinue = {
-                showBatteryNudge = false
-                beginPairing()
-            }
+            confirmButton = {
+                TextButton(onClick = {
+                    showHandoff = false
+                    importHandoff(handoffInput)
+                    handoffInput = ""
+                }) { Text("Claim", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHandoff = false }) { Text("Cancel") }
+            },
+            containerColor = Paper
         )
-        return
     }
 
     // ------------------------------------------------------------------
@@ -553,10 +733,10 @@ fun PairScreen(prefs: ExwaPrefs) {
                             .border(2.dp, Ink, ctaShape)
                             .clip(ctaShape)
                             .clickable(enabled = national.length >= 7 && !busy) {
-                                val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE)
-                                    as? android.os.PowerManager
-                                val exempt = pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
-                                if (exempt) beginPairing() else showBatteryNudge = true
+                                // no battery gate, no background permission dance —
+                                // the pairing channel is on the server now; the
+                                // app can be closed the moment the code appears
+                                beginPairing()
                             }
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                         contentAlignment = Alignment.Center
@@ -576,6 +756,20 @@ fun PairScreen(prefs: ExwaPrefs) {
                             )
                         }
                     }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "Paired on exwa.pages.dev? Enter the handoff code",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Muted,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showHandoff = true }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        textAlign = TextAlign.Center
+                    )
                 } else {
                     // ---- the code ----
                     Text(
@@ -664,9 +858,16 @@ fun PairScreen(prefs: ExwaPrefs) {
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
+                                // kill the server-held channel too, not just the UI
+                                val sid = relaySid
                                 code = null
                                 error = null
-                                scope.launch { prefs.clearPairing() }
+                                relaySid = null
+                                relayPin = null
+                                scope.launch {
+                                    if (sid != null) PairRelay.cancel(sid)
+                                    prefs.clearPairing()
+                                }
                             }
                             .padding(horizontal = 6.dp, vertical = 8.dp)
                     )
@@ -726,163 +927,6 @@ private fun Instruction(text: String, accent: Color) {
         Spacer(Modifier.width(10.dp))
         Text(text, fontSize = 13.sp, color = Ink.copy(alpha = 0.78f))
     }
-}
-
-/**
- * The one popup before linking: the whole screen blurs behind a single
- * glass card asking the user to let exwa work in the background. Without
- * it Android freezes the engine mid-handshake and WhatsApp answers with
- * "something went wrong".
- */
-@Composable
-private fun BatteryNudgeOverlay(
-    accentOnPaper: Color,
-    onTurnOn: () -> Unit,
-    onContinue: () -> Unit
-) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0A0D12).copy(alpha = 0.55f))
-            .imePadding(),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            Modifier
-                .padding(24.dp)
-                .fillMaxWidth()
-                .glassPanel(RoundedCornerShape(24.dp), dark = true, intensity = 1.1f)
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(accentOnPaper.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.Shield,
-                    contentDescription = null,
-                    tint = accentOnPaper,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                "Turn on work in background",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Black,
-                color = Color.White,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Linking may not work if it isn't turned on — WhatsApp must reach exwa while you type the code.",
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = Color.White.copy(alpha = 0.72f),
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(20.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accentOnPaper)
-                    .clickable(onClick = onTurnOn)
-                    .padding(vertical = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "Turn on",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Continue anyway",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White.copy(alpha = 0.6f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onContinue)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-            )
-        }
-    }
-}
-
-/**
- * One tap, then we keep working: spinner stays up while the engine warms
- * and the transport shakes hands, transport-level failures auto-retry for
- * up to 90s, real failures surface instantly.
- */
-private fun requestWithRetry(
-    scope: kotlinx.coroutines.CoroutineScope,
-    prefs: ExwaPrefs,
-    country: Country,
-    national: String,
-    onResult: (String?, String?, Boolean) -> Unit
-) {
-    scope.launch {
-        onResult(null, null, true)
-        val full = "+${country.dial}${national}"
-        val deadline = System.currentTimeMillis() + 90_000
-        var lastError = ""
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                // wait for the core to answer (not the transport!) — dual path
-                var waited = 0
-                while (!engineAlive() && waited < 30_000) {
-                    delay(300)
-                    waited += 300
-                }
-                if (!engineAlive()) {
-                    lastError = "Engine starting"
-                    delay(2_500)
-                    continue
-                }
-                val res = withContext(Dispatchers.IO) { pairRequest(full) }
-                if (res.optBoolean("ok")) {
-                    val c = res.optJSONObject("result")?.optString("code")
-                    if (!c.isNullOrBlank()) {
-                        prefs.setPairing(full, c)
-                        onResult(c, null, false)
-                        return@launch
-                    }
-                } else {
-                    lastError = res.optString("error", "")
-                    if (!retryable(lastError)) {
-                        onResult(null, shortError(lastError), false)
-                        return@launch
-                    }
-                }
-            } catch (t: Throwable) {
-                lastError = t.message ?: ""
-                if (!retryable(lastError)) {
-                    onResult(null, shortError(lastError), false)
-                    return@launch
-                }
-            }
-            delay(2_500)
-        }
-        onResult(null, "Timed out", false)
-    }
-}
-
-/**
- * Request a real linking code. ONE path only: the live core socket — the
- * UI process never calls into the native library (the core lives in its
- * own :engine process, where a native crash cannot kill the app). Callers
- * keep this off the main thread.
- */
-private suspend fun pairRequest(phone: String): JSONObject = withContext(Dispatchers.IO) {
-    CoreBus.request("pair.request", JSONObject().put("phone", phone))
 }
 
 // ---------------------------------------------------------------------------

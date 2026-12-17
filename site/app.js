@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
 
   /* Major releases carry a name; patches are plain numbers. */
-  const RELEASE_NAMES = { '1.2.1': 'Phaseless', '0.2.0': 'Astral' };
+  const RELEASE_NAMES = { '0.2.1': 'Phaseless Sky', '0.2.0': 'Astral' };
 
   /* Honest byte formatting. */
   const fmtBytes = (n) => {

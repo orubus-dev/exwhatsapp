@@ -1422,6 +1422,69 @@ pub async fn pair_status(shared: &Arc<Shared>) -> serde_json::Value {
     })
 }
 
+/// Adopt a session that was created on the relay (exwa.pages.dev/link).
+///
+/// The server held the WhatsApp companion connection while the user was away
+/// pasting the pairing code; the primary phone accepted; the relay exported
+/// the finished key set in THIS crate's exact Creds shape. Validate it hard
+/// (a malformed handoff must never replace good credentials), install it as
+/// the device credentials, and kick the session loop — the next connect
+/// cycle loads the adopted keys and takes the device slot.
+pub async fn import_linked_creds(
+    shared: &Arc<Shared>,
+    value: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if !value.is_object() {
+        return Err("creds must be an object".into());
+    }
+    let creds: Creds = serde_json::from_value(value).map_err(|e| format!("bad creds: {e}"))?;
+    if !creds.registered {
+        return Err("session is not marked registered".into());
+    }
+    let me = creds
+        .me
+        .as_ref()
+        .filter(|m| m.id.contains("@s.whatsapp.net"))
+        .ok_or("session has no account jid")?;
+
+    // key material sanity — 32 bytes of hex for every scalar pair
+    for (label, key) in [
+        ("noise_key", &creds.noise_key),
+        ("pairing_ephemeral", &creds.pairing_ephemeral),
+        ("signed_identity", &creds.signed_identity),
+        ("signed_prekey.private", &creds.signed_prekey.private),
+    ] {
+        let bytes = hex::decode(key).map_err(|_| format!("{label} is not hex"))?;
+        if bytes.len() != 32 {
+            return Err(format!("{label} must be 32 bytes, got {}", bytes.len()));
+        }
+    }
+    let sig = hex::decode(&creds.signed_prekey.signature)
+        .map_err(|_| "signed_prekey.signature is not hex")?;
+    if sig.len() != 64 {
+        return Err(format!("signature must be 64 bytes, got {}", sig.len()));
+    }
+    if creds.adv_secret_key.is_empty() {
+        return Err("adv_secret_key missing".into());
+    }
+
+    // drop any stale local pairing attempt, then install the adopted session
+    {
+        let db = shared.db.lock().unwrap();
+        let _ = db.save_pref("pairing_phone", "");
+        let _ = db.save_pref("pairing_started_at", "");
+    }
+    save_creds(shared, &creds);
+    info!("relay session imported for {} — reconnecting on the adopted keys", me.id);
+
+    // the running cycle holds the OLD creds in memory — force a fresh cycle
+    // so connect_cycle reloads from the store (registered → straight to
+    // passive + prekeys + presence, exactly like a plain restart)
+    shared.reconnect.notify_one();
+
+    Ok(json!({ "ok": true, "jid": me.id, "registered": true }))
+}
+
 /// Entry point the API uses to wait for a live session before pairing.
 pub async fn wait_session(shared: &Arc<Shared>, secs: u64) -> Option<mpsc::UnboundedSender<Cmd>> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);

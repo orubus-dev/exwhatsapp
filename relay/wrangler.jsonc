@@ -1,0 +1,27 @@
+// exwa relay — Cloudflare Worker + Durable Objects.
+// The linking engine: while the user leaves the exwa app to paste the
+// pairing code into WhatsApp, THIS server holds the persistent WhatsApp
+// connection. When the primary phone accepts the link, the finished session
+// is exported in exwa's native credential format and claimed once by the app.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "exwa-relay",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-01",
+  "compatibility_flags": ["nodejs_compat_v2"],
+  "rules": [
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }
+  ],
+  "alias": {
+    "ws": "./src/ws-shim.js"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "PAIR_DO", "class_name": "PairDO" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PairDO"] }
+  ],
+  "observability": { "enabled": true }
+}

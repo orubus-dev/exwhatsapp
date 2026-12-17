@@ -1,61 +1,52 @@
-## 1.2.1 — Phaseless (major)
+# 0.2.1 — Phaseless Sky (major)
 
-**The chats land. Phaseless is the release where linking finishes the job it
-started: the pairing completes, the history arrives, and the screen stops
-being a demo.**
+**The link lives in the sky, not in your phone's RAM. Phaseless Sky is the
+release where linking stops being a fight with Android: the WhatsApp pairing
+channel is held open by the relay on exwa.pages.dev, the code can't go stale
+while you paste it, and the finished session is handed to the app the moment
+WhatsApp accepts the link.**
 
-The symptom was exact and reproducible: the code goes in, the phone accepts
-it, "You're linked" — and then "No chats yet", forever. The cause was the
-end of the handshake nobody answered. The primary phone ships the first
-history chunk inline inside the encrypted protocol message, and it waits for
-two receipts — `peer_msg` and `hist_sync` — before it considers the
-bootstrap delivered. exwa read neither the inline payload nor sent the
-receipts, so the transfer never settled. Both are handled now, byte-for-byte
-like the reference protocol.
+The symptom was exact: you tap "Get linking code", the code shows, you leave
+the app to type it into WhatsApp — and the phone answers "Couldn't link
+device: something went wrong" or "check the phone number or get a new code".
+The cause was physics, not code: the companion handshake ran inside the app,
+and the moment the user left it, Android froze the engine mid-handshake and
+the edge dropped the channel. A wake lock and auto re-issue only moved the
+cliff. Phaseless Sky removes the cliff: the channel now lives on the server.
 
 ### Fixed
-- **Chats actually sync.** The `HistorySyncNotification` carries an inline
-  bootstrap payload (field 11) that was silently dropped — every history
-  download then ran off an empty `directPath` and failed. The inline chunk
-  is consumed directly (zlib → `HistorySync`), with the CDN blob path kept
-  for the chunks that follow.
-- **The bootstrap settles.** Every peer-protocol stanza (category "peer")
-  now gets its `peer_msg` receipt, and every history-sync notification its
-  `hist_sync` receipt — the phone stops re-sending and marks the device
-  caught up.
-- **A dead edge is a reconnect, not a hang.** A NAT-dead socket kept the
-  session "connected" while nothing flowed; three silent keepalive windows
-  now force a clean reconnect, and codes are re-issued automatically inside
-  the 2-minute pairing window (that part shipped earlier and now actually
-  has a reason to work).
-- **The back button navigates.** Out of a chat, from any tab back to Chats —
-  it no longer exits the app from anywhere.
-- **Liquid glass, actually liquid.** The old lens bent the backdrop a
-  fraction at the rim with a radial smear. The new engine (orubus-graphics-ui
-  v0.2.0) refracts through a signed-distance lens with the circle-map
-  falloff, splits channels along the bend (dispersion), tips the gradient
-  toward the panel center (depth), and wraps a specular rim plus a hairline
-  thickness cue on the true silhouette. Wobble is rim-weighted; the interior
-  stays stable.
-- **The tab bar is one element.** No black bars, no static selection fills —
-  the selected pill glides under the icons on spring physics, and the bar
-  itself is the refracting glass.
+- **Linking works when you leave the app.** The pairing channel is a real
+  WhatsApp companion connection held open by the exwa-relay on Cloudflare
+  (one Durable Object per session, Baileys-class protocol stack). The app
+  asks the relay for the code, shows it, and polls; you can close the app,
+  lock the phone, or switch networks — the channel is alive on the server
+  until WhatsApp accepts.
+- **The "wrong code" class of errors is gone.** Codes are issued server-side
+  against the same connection that completes the handshake, so the code the
+  phone checks is always the code a live channel expects.
+- **The site is where it should be.** Everything deploys to
+  **exwa.pages.dev** — the misspelled `exwas.pages.dev` deploy job is gone;
+  the product site, the OTA manifest and the pairing endpoints all live on
+  the correct URL.
+- **The battery-exemption gate is gone.** "Turn on work in background" before
+  linking existed only to keep the on-device handshake alive — the relay
+  makes it pointless, so the blur gate was removed from the login flow.
+- **The icon is the real one.** The green EX chat-bubble brand mark (the one
+  on the pairing screen) replaces the placeholder across the website, the
+  manifest, the OG/Twitter cards and the README.
 
 ### New
-- **The linking channel is a relay.** exwa.pages.dev is an endpoint now, not
-  only a download page: `/api/link/state` (KV-backed) and `/link` mirror the
-  pairing channel live — phase only, never the code, never keys. The app
-  checkpoints every phase change (code · linked · failed) so a return to the
-  app resumes an in-flight pairing instead of starting cold, and you can
-  watch the channel from any browser while you paste the code elsewhere.
-- **Background persistence, verified end to end.** Foreground engine service
-  (`dataSync`, own `:engine` process) + partial wake lock for the whole
-  linking window + the battery-exemption gate before a code is requested +
-  instant reconnect when data returns.
-- **Privacy in one page.** Anti-delete, view-once keeper, no blue ticks,
-  ghost last seen, status bypass, sound stickers, app lock, hidden previews,
-  screenshot shield, incognito status, unknown-call filter, DND window,
-  scheduled profiles, per-contact privacy — all under **You → Privacy**.
-- **Release notes like these, on every release** — majors named, patches
-  numbered.
-
+- **exwa.pages.dev is an endpoint, not only a download page.** `/api/pair/start`
+  opens a channel for your number, `/api/pair/state` mirrors it, and
+  `/api/pair/claim` hands the finished session over exactly once, guarded by
+  a 6-digit pin. The `/link` page runs the full flow from any browser.
+- **Session handoff into the app.** When WhatsApp accepts, the relay exports
+  the key set in exwa's native credential format (noise/identity/prekey hex),
+  wipes its copy, and the app adopts it via `pair.import_creds` — the engine
+  reconnects on the adopted keys and your chats land. The app can be killed
+  at any moment; relaunching resumes the poll and claims automatically.
+- **Web-first linking.** Start on the site (any browser, even a PC), get the
+  code, link, then paste the `sid.pin` handoff shown on the page into the
+  app — same one-time claim path, same result.
+- **Live channel telemetry stays.** `/api/link/state` keeps mirroring pairing
+  phases (code · linked · failed) — phase only, never codes, never keys.
