@@ -30,7 +30,7 @@ object PairRelay {
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS) // history batches can make the one-time claim large
+        .readTimeout(360, TimeUnit.SECONDS) // initial history can make the one-time claim large
         .build()
 
     private val jsonType = "application/json".toMediaType()
