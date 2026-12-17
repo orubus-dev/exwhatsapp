@@ -18,11 +18,13 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   Browsers,
   DisconnectReason,
+  proto,
 } from 'baileys'
 
 const LINK_TTL_MS = 10 * 60 * 1000    // pairing window — codes and retries live this long
 const CLAIM_TTL_MS = 30 * 60 * 1000   // a linked-but-unclaimed session dies after this
 const CODE_GRACE_MS = 45 * 1000       // reuse an existing code instead of re-requesting
+const HISTORY_SYNC_MAX_MS = 90 * 1000 // hard ceiling if WhatsApp stalls history
 
 export class PairDO {
   constructor(state, env) {
@@ -47,6 +49,10 @@ export class PairDO {
     this.disconnecting = false
     this.closeAttempts = 0
     this.events = []
+    this.historyStartedAt = null
+    this.historyTimer = null
+    this.historyWrite = Promise.resolve()
+    this.historyProgress = 0
   }
 
   // ---------- helpers ----------
@@ -89,6 +95,7 @@ export class PairDO {
     const now = Date.now()
     let expiresAt = null
     if (this.phase === 'linked' && this.linkedAt) expiresAt = this.linkedAt + CLAIM_TTL_MS
+    else if (this.phase === 'syncing' && this.historyStartedAt) expiresAt = this.historyStartedAt + HISTORY_SYNC_MAX_MS
     else if ((this.phase === 'waiting' || this.phase === 'issuing') && this.startedAt) expiresAt = this.startedAt + LINK_TTL_MS
     return {
       ok: true,
@@ -103,6 +110,7 @@ export class PairDO {
       ts: now,
       expiresAt,
       events: this.events.slice(-8),
+      historyProgress: this.historyProgress,
     }
   }
 
@@ -120,12 +128,13 @@ export class PairDO {
       if (!this.creds) this.creds = initAuthCreds()
       const sock = makeWASocket({
         auth: this.makeAuth(),
-        browser: Browsers.ubuntu('Chrome'),
+        browser: Browsers.macOS('Desktop'),
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
         keepAliveIntervalMs: 25000,
         markOnlineOnConnect: true,
-        syncFullHistory: false,
+        syncFullHistory: true,
+        shouldSyncHistoryMessage: () => true,
         emitOwnEvents: false,
         printQRInTerminal: false,
       })
@@ -137,6 +146,21 @@ export class PairDO {
         this.storage.put('creds', this.creds).catch(() => {})
         if (this.creds.registered) this.storage.put('credsDone', true).catch(() => {})
       })
+      // Baileys acknowledges history chunks itself. Capture the decoded
+      // payload before that acknowledgement so the native core can populate
+      // its own SQLite store during the one-time handoff.
+      sock.ev.on('messaging-history.set', (data) => {
+        this.historyWrite = this.historyWrite
+          .then(() => this.storeHistoryBatch(data))
+          .catch((e) => this.log('history_store_error', e && e.message))
+        this.scheduleHistoryFinish(10000)
+      })
+      sock.ev.on('messaging-history.status', (data) => {
+        this.log('history_status', `${data.status} / ${data.syncType}`)
+        if (data.status === 'complete' || data.status === 'paused') {
+          this.scheduleHistoryFinish(10000)
+        }
+      })
     } catch (e) {
       this.error = e && e.message
       this.log('socket_error', e && e.message)
@@ -145,6 +169,112 @@ export class PairDO {
       this.starting = false
     }
     try { await this.storage.setAlarm(Date.now() + 30000) } catch (e) {}
+  }
+
+
+  numberValue(value) {
+    if (typeof value === 'number') return value
+    if (typeof value === 'string') return Number(value) || 0
+    if (value && typeof value === 'object' && Number.isFinite(Number(value.low))) {
+      return (Number(value.high || 0) * 4294967296) + (Number(value.low) >>> 0)
+    }
+    return 0
+  }
+
+  timestampMillis(value) {
+    const n = this.numberValue(value)
+    if (!n) return 0
+    return n > 1000000000000 ? n : n * 1000
+  }
+
+  scheduleHistoryFinish(delayMs = 10000) {
+    if (this.historyTimer) clearTimeout(this.historyTimer)
+    this.historyTimer = setTimeout(() => {
+      this.finishHistorySync('history stream settled').catch((e) => {
+        this.log('history_finish_error', e && e.message)
+      })
+    }, delayMs)
+  }
+
+  async storeHistoryBatch(data) {
+    const chats = (Array.isArray(data.chats) ? data.chats : [])
+      .map((chat) => ({
+        id: String(chat.id || ''),
+        name: String(chat.name || chat.subject || chat.notify || ''),
+        ts: this.timestampMillis(chat.conversationTimestamp || chat.lastMessageRecvTimestamp),
+        unread: Math.max(0, Number(chat.unreadCount || 0)),
+        muted: this.numberValue(chat.muteEndTime) > Date.now(),
+        pinned: Boolean(chat.pinned && this.numberValue(chat.pinned) !== 0),
+        archived: Boolean(chat.archived),
+        favorite: false,
+      }))
+      .filter((chat) => chat.id)
+
+    const contacts = (Array.isArray(data.contacts) ? data.contacts : [])
+      .map((contact) => ({
+        id: String(contact.id || ''),
+        name: String(contact.name || contact.notify || contact.verifiedName || contact.pushName || ''),
+      }))
+      .filter((contact) => contact.id && contact.name)
+
+    const encoded = []
+    for (const message of (Array.isArray(data.messages) ? data.messages : [])) {
+      try {
+        const bytes = proto.WebMessageInfo.encode(message).finish()
+        encoded.push(Buffer.from(bytes).toString('base64'))
+      } catch (e) {
+        this.log('history_encode_error', e && e.message)
+      }
+    }
+
+    const chunks = []
+    for (let i = 0; i < encoded.length; i += 20) chunks.push(encoded.slice(i, i + 20))
+    if (!chunks.length) chunks.push([])
+
+    let next = Number(await this.storage.get('history:next') || 0)
+    for (let i = 0; i < chunks.length; i++) {
+      const key = `history:batch:${String(next).padStart(8, '0')}`
+      await this.storage.put(key, {
+        chats: i === 0 ? chats : [],
+        contacts: i === 0 ? contacts : [],
+        messages: chunks[i],
+        progress: Number(data.progress || 0),
+        syncType: data.syncType == null ? null : Number(data.syncType),
+      })
+      next++
+    }
+    await this.storage.put('history:next', next)
+    this.historyProgress = Math.max(this.historyProgress, Number(data.progress || 0))
+    this.log('history_batch', `chats=${chats.length} messages=${encoded.length} progress=${this.historyProgress}`)
+  }
+
+  async exportHistory() {
+    const listed = await this.storage.list({ prefix: 'history:batch:' })
+    const keys = [...listed.keys].sort()
+    const history = { chats: [], contacts: [], messages: [], batches: keys.length }
+    for (const key of keys) {
+      const batch = await this.storage.get(key)
+      if (!batch) continue
+      history.chats.push(...(batch.chats || []))
+      history.contacts.push(...(batch.contacts || []))
+      history.messages.push(...(batch.messages || []))
+    }
+    return history
+  }
+
+  async finishHistorySync(reason) {
+    if (this.phase !== 'syncing') return
+    if (this.historyTimer) clearTimeout(this.historyTimer)
+    this.historyTimer = null
+    await this.historyWrite
+    this.phase = 'linked'
+    this.linkedAt = Date.now()
+    this.log('history_ready', `${reason}; ${this.historyProgress}%`)
+    // Free the WhatsApp device slot only after the history payload is captured.
+    setTimeout(() => {
+      try { if (this.sock && this.phase === 'linked') this.sock.end(undefined) } catch (e) {}
+    }, 400)
+    try { await this.storage.setAlarm(Date.now() + CLAIM_TTL_MS) } catch (e) {}
   }
 
   async onConnectionUpdate(u) {
@@ -180,22 +310,17 @@ export class PairDO {
       this.jid = me.id || this.creds?.me?.id || null
       this.lid = me.lid || this.creds?.me?.lid || null
       this.name = me.name || me.vname || me.notify || this.creds?.me?.name || null
-      this.linkedAt = Date.now()
+      this.linkedAt = null
+      this.historyStartedAt = Date.now()
       this.code = null
       this.pairError = null
-      this.phase = 'linked'
+      this.phase = 'syncing'
       this.error = null
-      this.log('linked', `linked as ${this.jid || 'unknown'}`)
-      // free the device slot for the app IMMEDIATELY: the app polls /state
-      // every ~2s and claims within moments — if this socket is still on
-      // the edge when the app's first connect lands, the edge answers the
-      // NEW connection with a 409 conflict and the old handshake race
-      // becomes an auto-logout on the app side. A short beat (400ms) lets
-      // the final creds.update drain, then we sign off.
-      setTimeout(() => {
-        try { if (this.sock) this.sock.end(undefined) } catch (e) {}
-      }, 400)
-      try { await this.storage.setAlarm(Date.now() + CLAIM_TTL_MS) } catch (e) {}
+      this.log('linked', `linked as ${this.jid || 'unknown'}; downloading WhatsApp history`)
+      // History is asynchronous. Keep the relay connected until Baileys has
+      // emitted and persisted the history batches, then hand off to the app.
+      this.scheduleHistoryFinish(HISTORY_SYNC_MAX_MS)
+      try { await this.storage.setAlarm(Date.now() + 30000) } catch (e) {}
     }
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode
@@ -239,6 +364,10 @@ export class PairDO {
       this.phase = 'expired'
       this.error = 'linked session expired unclaimed'
       await this.wipe()
+      return
+    }
+    if (this.phase === 'syncing' && this.historyStartedAt && now - this.historyStartedAt > HISTORY_SYNC_MAX_MS) {
+      await this.finishHistorySync('history sync time limit')
       return
     }
     if ((this.phase === 'waiting' || this.phase === 'issuing') && this.startedAt && now - this.startedAt > LINK_TTL_MS) {
@@ -437,9 +566,10 @@ export class PairDO {
         return this.json({ ok: false, error: creds.error }, 500)
       }
       await this.log('claimed', `session claimed for ${creds.me?.id || 'unknown'}`)
+      const history = await this.exportHistory()
       await this.storage.deleteAll()
       this.phase = 'claimed'
-      return this.json({ ok: true, creds })
+      return this.json({ ok: true, creds, history })
     }
 
     if (path === '/cancel' && method === 'POST') {
