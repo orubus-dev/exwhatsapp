@@ -8,7 +8,7 @@ import { SessionRegistry } from '../src/registry-do.js'
 const mock = `
 export default function socket() { throw Error('Unexpected network') }
 export const initAuthCreds = null, makeCacheableSignalKeyStore = null, Browsers = {}
-export const DisconnectReason = { loggedOut: 401 }
+export const DisconnectReason = { loggedOut: 401, restartRequired: 515 }
 export const proto = { WebMessageInfo: { encode: m => ({ finish: () => Buffer.from(m) }) } }
 `
 registerHooks({ resolve(spec, context, next) {
@@ -184,4 +184,60 @@ test('an interrupted batch cannot become a silent empty import', async () => {
   await p.storeHistoryBatch({messages:['second']})
   p.storage.delete('history:batch:00000000')
   await assert.rejects(p.exportHistory(), /Incomplete history/)
+})
+test('a dropped pre-acceptance socket retires its displayed code',async()=>{
+  const p=fresh()
+  p.phase='waiting'
+  p.qrStageAt=Date.now()
+  p.code='TESTONLY'
+  p.sock={}
+  await p.onConnectionUpdate({connection:'close',lastDisconnect:{error:{output:{statusCode:408}}}})
+  assert.equal(p.snapshot().code,'')
+  assert.equal(p.qrStageAt,0)
+  assert.equal(p.phase,'expired')
+  assert.equal(p.sock,null)
+})
+test('acceptance invalidates the code before the expected reconnect',async()=>{
+  const p=fresh()
+  p.phase='waiting'
+  p.code='TESTONLY'
+  await p.onConnectionUpdate({isNewLogin:true})
+  assert.equal(p.snapshot().code,'')
+  assert.equal(p.accepted,true)
+  p.sock={requestPairingCode:()=>assert.fail('duplicate request')}
+  p.phone='fixture'
+  await p.issuePairingCode()
+  assert.equal(p.pairIqs,0)
+})
+test('unknown channel after local restart is expired rather than auto-reopened',async()=>{
+  const r=await fresh().fetch(new Request('https://do/state'))
+  assert.equal((await r.json()).phase,'expired')
+})
+test('a delayed reconnect never replaces an existing live socket', async()=>{
+  const p=fresh()
+  p.phase='waiting'
+  const socket={end:()=>assert.fail('unexpected close')}
+  p.sock=socket
+  await p.ensureSocket()
+  assert.equal(p.sock,socket)
+})
+test('accepted login survives a 515 restart without another pairing request',async()=>{
+  const p=fresh()
+  const identity={account:{},registered:true}
+  p.creds=identity
+  p.phase='waiting'
+  p.code='TESTONLY'
+  p.sock={}
+  let reconnects=0
+  p.ensureSocket=async()=>{reconnects++;p.sock={}}
+  await p.onConnectionUpdate({isNewLogin:true})
+  await p.onConnectionUpdate({connection:'close',lastDisconnect:{error:{output:{statusCode:515}}}})
+  await new Promise(resolve=>setTimeout(resolve,650))
+  assert.equal(reconnects,1)
+  assert.equal(p.creds,identity)
+  assert.equal(p.pairIqs,0)
+  assert.equal(p.code,null)
+  await p.onConnectionUpdate({connection:'open'})
+  assert.equal(p.phase,'syncing')
+  await p.wipe()
 })

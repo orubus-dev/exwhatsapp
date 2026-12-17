@@ -52,7 +52,15 @@ function namespace(Type) {
     return {fetch:(url,init)=>target.fetch(new Request(url,init))}
   }}
 }
-const env={PAIR_DO:namespace(PairDO), REGISTRY:namespace(SessionRegistry)}
+const stages = new Set(['code-issued','phone-confirmation-received','registration-acknowledged',
+  'accepted','connected','socket-closed','acceptance-failed','notification-failed',
+  'code-request-failed','handoff-started'])
+function onStage(stage, status) {
+  if (!stages.has(stage)) return
+  const category = Number.isInteger(status) && status >= 400 && status <= 599 ? ' ('+status+')' : ''
+  process.stdout.write('Pairing: '+stage+category+'\n')
+}
+const env={PAIR_DO:namespace(PairDO), REGISTRY:namespace(SessionRegistry), onStage}
 const ctx={waitUntil:task=>task.catch(()=>{})}
 let shuttingDown=false, ready=false
 async function shutdown() {

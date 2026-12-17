@@ -32,6 +32,10 @@ adb shell run-as app.orubus.exwa.debug rm -f no_backup/moonrise.json
 adb shell am force-stop app.orubus.exwa.debug
 ```
 
+## Connection recovery
+
+A code expires if its socket drops before acceptance. A delayed reconnect leaves a healthy socket alone. When WhatsApp accepts a link and requests a restart (515), the relay reuses the accepted identity. The development runner prints only predefined pairing stages and numeric error categories. On the Android 16 test device, a fresh attempt reached acceptance, resumed after the restart, imported real history and established a direct connection after handoff. No personal data or account counts are included in these notes. The production Worker still needs separate validation.
+
 ## Verification and limits
 
 - The Node tests exercise production handoff code with simulated storage, socket and protobuf boundaries. The Android unit-test task currently has no sources. Run the Rust suite separately with `cargo test --locked` in core.

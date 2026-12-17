@@ -55,6 +55,8 @@ const HISTORY_SYNC_MAX_MS = 5 * 60 * 1000 // bounded ceiling if WhatsApp stalls 
 export class PairDO {
   constructor(state, env) {
     this.storage = state.storage
+    this.diagnostic = typeof env?.onStage === 'function' ? env.onStage : () => {}
+    this.accepted = false
     // An evicted object has no live socket or claim authority. Never leave
     // orphaned material in storage, or revive a channel from a phone number.
     state.blockConcurrencyWhile(async () => {
@@ -186,7 +188,7 @@ export class PairDO {
     // v0.2.5.4 — the re-arm hole. Every entry point (qr hook, ensureSocket
     // timer, /start) funnels here; a spent or terminal channel must return
     // before ANY of them can fire another IQ.
-    if (this.pairing || this.code) return
+    if (this.pairing || this.code || this.accepted) return
     if (!this.sock || this.creds?.registered || !this.phone) return
     if (TERMINAL_PHASES.includes(this.phase)) return
     if (this.pairIqs >= MAX_PAIR_IQS) {
@@ -209,6 +211,7 @@ export class PairDO {
       // emits, conn stays 'connecting' until registration completes — and
       // (b) settle 2s past it before the first IQ.
       const staged = await this.waitUntilQrStage(QR_STAGE_WAIT_MS)
+      if (TERMINAL_PHASES.includes(this.phase) || this.accepted) return
       if (!staged) {
         if (this.issueRounds < 2 && this.pairIqs < MAX_PAIR_IQS) {
           this.issueRounds++
@@ -225,7 +228,7 @@ export class PairDO {
       if (sinceQr < QR_STAGE_SETTLE_MS) {
         await new Promise((r) => setTimeout(r, QR_STAGE_SETTLE_MS - sinceQr))
       }
-      if (TERMINAL_PHASES.includes(this.phase)) return
+      if (TERMINAL_PHASES.includes(this.phase) || this.accepted) return
       this.log('pair_code_request', 'registration stage settled — requesting phone pairing code from WhatsApp')
       // v0.2.5.2 — every attempt waits its turn; a dead socket is
       // re-established between attempts instead of burning requests into a
@@ -245,23 +248,29 @@ export class PairDO {
         if (this.lastIqAt && sinceLast < 8000) {
           await new Promise((r) => setTimeout(r, 8000 - sinceLast))
         }
-        if (TERMINAL_PHASES.includes(this.phase) || !this.sock) return
+        if (TERMINAL_PHASES.includes(this.phase) || this.accepted || !this.sock || this.creds?.registered) return
+        // A replacement socket needs its own registration challenge and settle time.
+        if (!this.qrStageAt || Date.now() - this.qrStageAt < QR_STAGE_SETTLE_MS) continue
         this.pairIqs++
         this.lastIqAt = Date.now()
         try {
-          const code = await this.sock.requestPairingCode(this.phone)
-          if (TERMINAL_PHASES.includes(this.phase)) return
+          const issuer = this.sock
+          const code = await issuer.requestPairingCode(this.phone)
+          if (this.sock !== issuer || this.accepted || TERMINAL_PHASES.includes(this.phase)) return
           if (code) {
             this.code = code
             this.codeAt = Date.now()
             this.phase = 'waiting'
             this.pairError = null
+            this.diagnostic('code-issued')
             this.log('pair_code', 'pairing code issued by WhatsApp')
             break
           }
           this.pairError = 'WhatsApp did not issue a pairing code'
           this.log('pair_code_error', 'empty resolve')
         } catch (e) {
+          if (TERMINAL_PHASES.includes(this.phase) || this.accepted) return
+          this.diagnostic('code-request-failed', e?.output?.statusCode)
           this.pairError = e && e.message ? e.message : String(e)
           this.log('pair_code_error', this.pairError)
           // rate-overlimit / not-registered / bad-request are hard nos —
@@ -300,18 +309,26 @@ export class PairDO {
   // ---------- socket lifecycle ----------
 
   async ensureSocket() {
-    if (this.starting || this.disconnecting) return
+    if (this.starting || this.disconnecting || this.sock) return
+    if (TERMINAL_PHASES.includes(this.phase) && this.phase !== 'syncing') return
     this.starting = true
     try {
-      if (this.sock) {
-        try { this.sock.ev.removeAllListeners('connection.update') } catch (e) {}
-        try { await this.sock.end(undefined) } catch (e) {}
-        this.sock = null
-      }
+      // A registration challenge belongs to exactly one transport.
+      this.qrStageAt = 0
       if (!this.creds) this.creds = initAuthCreds()
       const sock = makeWASocket({
         auth: this.makeAuth(),
-        logger: silentLogger,
+        logger: {
+          ...silentLogger,
+          error: (entry, label) => {
+            if (label === "unexpected error in 'handling notification'") {
+              this.diagnostic('notification-failed', entry?.err?.output?.statusCode)
+            }
+          },
+          info: (entry, label) => {
+            if (label === 'error in pairing') this.diagnostic('acceptance-failed')
+          },
+        },
         // v0.2.5.4 — the fingerprint of the proven reference implementation
         // (botexcalibur.pages.dev links reliably with this exact browser on
         // the same Workers runtime); macOS('Desktop') drew bad-requests.
@@ -326,6 +343,10 @@ export class PairDO {
       })
       this.sock = sock
       this.disconnecting = false
+      // The local runner reports only the stage, never the notification.
+      sock.ws?.on?.('CB:notification,type:link_code_companion_reg', () => {
+        if (this.sock === sock && !this.disconnecting) this.diagnostic('phone-confirmation-received')
+      })
       sock.ev.on('connection.update', (u) => {
         if (this.sock !== sock || this.disconnecting) return
         this.onConnectionUpdate(u).catch(() => this.log('connection_error', 'update failed'))
@@ -340,6 +361,7 @@ export class PairDO {
       sock.ev.on('creds.update', (update) => {
         if (this.sock !== sock || this.disconnecting) return
         Object.assign(this.creds, update)
+        if (update.registered) this.diagnostic('registration-acknowledged')
       })
       // Keep the same ordered write queue for history and messages that
       // arrive during the gap before the on-device socket takes ownership.
@@ -493,6 +515,11 @@ export class PairDO {
 
   async onConnectionUpdate(u) {
     const { connection, lastDisconnect } = u
+    if (u.isNewLogin) {
+      this.accepted = true
+      this.code = null
+      this.diagnostic('accepted')
+    }
     if (u.qr) {
       // the server pushed the pair-device IQ — the registration stage is
       // live; the settle clock for the pairing IQ starts here
@@ -504,6 +531,7 @@ export class PairDO {
     }
     if (connection === 'connecting') this.conn = 'connecting'
     if (connection === 'open') {
+      this.diagnostic('connected')
       this.conn = 'open'
       const me = this.sock?.user || {}
       this.jid = me.id || this.creds?.me?.id || null
@@ -531,6 +559,9 @@ export class PairDO {
       const statusCode = lastDisconnect?.error?.output?.statusCode
       const errMsg = lastDisconnect?.error?.message || lastDisconnect?.error?.output?.payload?.message
       this.conn = 'closed'
+      this.sock = null
+      this.qrStageAt = 0
+      this.diagnostic('socket-closed', statusCode)
       this.log('conn_close', `code=${statusCode} msg=${errMsg}`)
       if (this.disconnecting) return
       if (statusCode === DisconnectReason.loggedOut) {
@@ -540,7 +571,6 @@ export class PairDO {
         return
       }
       if (this.phase === 'linked') {
-        this.sock = null
         this.historyPartial = true
         return
       }
@@ -548,7 +578,6 @@ export class PairDO {
       // captured batches stay in storage and the counter just keeps going.
       if (this.phase === 'syncing') {
         clearTimeout(this.historyTimer)
-        this.sock = null
         if (this.syncRestarts < 4) {
           this.syncRestarts++
           this.log('reconnect', `channel dropped during history sync (code ${statusCode ?? '?'}), resuming`)
@@ -559,16 +588,26 @@ export class PairDO {
         }
         return
       }
-      // mid-pairing drop: reconnect and re-request — the channel stays alive
-      // v0.2.5.2 — six attempts instead of four: WhatsApp's edge drops
-      // connections in bursts; four was not enough for a bad evening
-      // v0.2.5.4 — a FAILED channel is a dead end: reconnecting into it only
-      // respawned the socket so the timer could fire another pairing IQ.
+      // The code is bound to the socket that requested it. Never silently
+      // replace it while a user is pasting it in the primary app. The normal
+      // post-acceptance restart keeps the same identity and requests no code.
+      if (this.phase === 'waiting' && !this.accepted && !this.creds?.account &&
+          !this.creds?.registered && statusCode !== DisconnectReason.restartRequired) {
+        this.phase = 'expired'
+        this.error = 'Pairing connection closed. Request a fresh code.'
+        await this.wipe()
+        return
+      }
+      if (this.creds?.account || this.creds?.registered) this.accepted = true
       if (this.closeAttempts < 6) {
         this.closeAttempts++
         this.code = null
         this.log('reconnect', `channel dropped (code ${statusCode ?? '?'}), re-establishing`)
-        setTimeout(() => { if (!this.disconnecting && !TERMINAL_PHASES.includes(this.phase)) this.ensureSocket().catch(() => {}) }, 3000)
+        setTimeout(() => {
+          if (!this.disconnecting && !this.sock && !TERMINAL_PHASES.includes(this.phase)) {
+            this.ensureSocket().catch(() => {})
+          }
+        }, this.accepted ? 500 : 3000)
       } else {
         this.phase = 'failed'
         this.error = errMsg || `connection dropped ${this.closeAttempts} times — start a new link`
@@ -627,7 +666,7 @@ export class PairDO {
     }
     // keep reviving the channel while a link is in flight
     if ((this.phase === 'waiting' || this.phase === 'issuing') && !this.sock && !this.starting) {
-      if (!this.creds?.registered) await this.ensureSocket()
+      await this.ensureSocket()
     }
     try { await this.storage.setAlarm(Date.now() + 30000) } catch (e) {}
   }
@@ -797,6 +836,9 @@ export class PairDO {
     }
 
     if (path === '/state' && method === 'GET') {
+      // A local restart loses the in-memory channel. Polling an unknown
+      // channel must never trigger a fresh pairing request on the phone.
+      if (this.phase === 'new') return this.json({ ok: true, phase: 'expired' })
       return this.json(this.snapshot())
     }
 
@@ -819,6 +861,7 @@ export class PairDO {
         return this.json({ ok: false, error: 'bad handoff pin' }, 403)
       }
       // Reserve before the first await so two requests cannot both win.
+      this.diagnostic('handoff-started')
       this.phase = 'claiming'
       try {
         this.disconnecting = true
