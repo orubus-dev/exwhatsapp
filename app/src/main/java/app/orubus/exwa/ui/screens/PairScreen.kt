@@ -194,7 +194,8 @@ fun PairScreen(prefs: ExwaPrefs) {
         val res = runCatching { PairRelay.claim(sid, pin) }.getOrElse { e ->
             busy = false
             error = "Claim failed — ${e.message ?: "offline"}"
-            return true
+            status = "Connection interrupted — retrying session claim…"
+            return false
         }
         val http = res.optInt("httpCode", 0)
         if (http == 409) {
