@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
@@ -116,7 +118,7 @@ private fun relStr(raw: String?): String? =
 private fun shortError(raw: String): String = when {
     raw.contains("rate-limit", true) || raw.contains("rate-overlimit", true) || raw.contains("rate limiting", true) ->
         "WhatsApp is rate-limiting pairing — wait a few minutes, then get a new code"
-    raw.contains("not registered on WhatsApp", true) || raw.contains("not-registered", true) -> "That number is not on WhatsApp"
+    raw.contains("not registered on WhatsApp", true) || raw.contains("not-registered", true) || raw.contains("bad-request", true) -> "That number is not on WhatsApp"
     raw.contains("core socket", true) -> "Engine starting"
     raw.contains("not running", true) -> "Engine starting"
     raw.contains("not permitted", true) -> "Engine starting"
@@ -144,7 +146,7 @@ private fun shortError(raw: String): String = when {
  */
 private fun pairingErrorIsTerminal(raw: String): Boolean = when {
     raw.contains("rate", true) || raw.contains("overlimit", true) -> true
-    raw.contains("not registered", true) || raw.contains("not-registered", true) -> true
+    raw.contains("not registered", true) || raw.contains("not-registered", true) || raw.contains("bad-request", true) -> true
     raw.contains("logged out", true) -> true
     else -> false
 }
@@ -212,6 +214,10 @@ fun PairScreen(prefs: ExwaPrefs) {
     var relayPin by remember { mutableStateOf<String?>(null) }
     var showHandoff by remember { mutableStateOf(false) }
     var handoffInput by remember { mutableStateOf("") }
+    // v0.2.5.3 — the message-history download is a real, visible thing: the
+    // relay reports 0-100 while it captures the chats, and the top of the
+    // screen carries a progress bar for it. -1 = no sync in flight.
+    var syncProgress by remember { mutableIntStateOf(-1) }
 
     /** Display a code the relay issued and remember it across relaunches. */
     fun showCode(c: String, expiresAt: Long = 0L) {
@@ -234,6 +240,7 @@ fun PairScreen(prefs: ExwaPrefs) {
      */
     suspend fun claimAndImport(sid: String, pin: String, full: String?): Boolean {
         busy = true
+        syncProgress = -1
         status = "WhatsApp accepted the link — importing chat history…"
         val res = runCatching { PairRelay.claim(sid, pin) }.getOrElse { e ->
             busy = false
@@ -316,6 +323,10 @@ fun PairScreen(prefs: ExwaPrefs) {
                     val c = relStr(st.optString("code"))
                     if (c != null && c != code) showCode(c)
                     val prog = st.optInt("historyProgress", 0).coerceIn(0, 100)
+                    // the top progress bar lives while the history download is
+                    // real: determinate once WhatsApp reports a percentage,
+                    // indeterminate while the stream is warming up
+                    syncProgress = if (st.optString("phase") == "syncing") prog else -1
                     status = when (st.optString("phase")) {
                         "syncing" -> if (prog in 1..99)
                             "WhatsApp linked — syncing your messages… $prog%"
@@ -364,6 +375,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         continue
                     }
                     busy = false
+                    syncProgress = -1
                     error = when (phaseNow) {
                         "expired" -> "Pairing window expired — get a new code"
                         "canceled" -> "Channel canceled"
@@ -723,6 +735,33 @@ fun PairScreen(prefs: ExwaPrefs) {
                         .padding(bottom = 118.dp) // clears the highest wave crest
                 ) {
                     Spacer(Modifier.height(22.dp))
+
+                    // v0.2.5.3 — the history-download bar, at the top where the
+                    // user asked for it: indeterminate while the channel warms
+                    // up or the claim is importing, determinate on the relay's
+                    // 0-100, gone the rest of the time
+                    if (syncProgress >= 0 || (busy && status.contains("import", true))) {
+                        val barModifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                        if (syncProgress in 1..99) {
+                            LinearProgressIndicator(
+                                progress = { syncProgress / 100f },
+                                modifier = barModifier,
+                                color = accentOnInk,
+                                trackColor = Color.White.copy(alpha = 0.14f),
+                            )
+                        } else {
+                            // warming up, settled, or claiming — indeterminate
+                            LinearProgressIndicator(
+                                modifier = barModifier,
+                                color = accentOnInk,
+                                trackColor = Color.White.copy(alpha = 0.14f),
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
 
                     // ---- brand row ----
                     Row(

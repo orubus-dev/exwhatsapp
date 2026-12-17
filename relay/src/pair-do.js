@@ -23,7 +23,10 @@ import makeWASocket, {
 
 const LINK_TTL_MS = 10 * 60 * 1000    // pairing window — codes and retries live this long
 const CLAIM_TTL_MS = 30 * 60 * 1000   // a linked-but-unclaimed session dies after this
-const CODE_GRACE_MS = 45 * 1000       // reuse an existing code instead of re-requesting
+// v0.2.6 — the reuse window matches WhatsApp's real code lifetime (~90s), not
+// a guess. A short window made every re-tap past 45s burn a fresh pairing IQ
+// for the SAME number — the exact behavior that earns rate limits.
+const CODE_GRACE_MS = 90 * 1000       // reuse an existing code instead of re-requesting
 const HISTORY_SYNC_MAX_MS = 5 * 60 * 1000 // bounded ceiling if WhatsApp stalls history
 
 export class PairDO {
@@ -162,11 +165,14 @@ export class PairDO {
           // v0.2.5.1 — WhatsApp rate-limits pairing-code requests (and refuses
           // unregistered numbers). Hammering the endpoint burns the budget and
           // widens the cooldown: stop immediately and surface a clear reason.
-          if (/rate-overlimit|not-registered|conflict|too many|blocked/i.test(this.pairError)) {
+          // v0.2.6 — bad-request is WhatsApp refusing the number itself (not
+          // on WhatsApp / malformed): retrying eight times against a hard no
+          // just wastes the window. Fail fast like the other terminals.
+          if (/rate-overlimit|not-registered|conflict|too many|blocked|bad-request/i.test(this.pairError)) {
             this.phase = 'failed'
             this.error = /rate-overlimit|too many/i.test(this.pairError)
               ? 'WhatsApp is rate-limiting pairing requests for this number — wait a few minutes, then get a new code'
-              : this.pairError.includes('not-registered')
+              : this.pairError.includes('not-registered') || this.pairError.includes('bad-request')
                 ? 'That number is not registered on WhatsApp'
                 : `WhatsApp refused the pairing request — ${this.pairError}`
             this.log('failed', this.error)

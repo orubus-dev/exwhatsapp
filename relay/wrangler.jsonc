@@ -17,11 +17,13 @@
   },
   "durable_objects": {
     "bindings": [
-      { "name": "PAIR_DO", "class_name": "PairDO" }
+      { "name": "PAIR_DO", "class_name": "PairDO" },
+      { "name": "REGISTRY", "class_name": "SessionRegistry" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["PairDO"] }
+    { "tag": "v1", "new_sqlite_classes": ["PairDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["SessionRegistry"] }
   ],
   "observability": { "enabled": true }
 }
