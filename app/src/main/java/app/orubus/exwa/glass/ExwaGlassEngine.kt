@@ -207,7 +207,9 @@ fun Modifier.exwaLiquidGlass(
                 if (!drawn) {
                     drawPath(path, Color.White.copy(alpha = style.fallbackAlpha.coerceIn(0.08f, 0.45f)))
                 }
-                drawPath(path, Color.White.copy(alpha = 0.30f), style = Stroke(width = 1.1.dp.toPx()))
+                // Keep a restrained glass rim; a bright full-strength
+                // outline reads as a horizontal light streak on the dock.
+                drawPath(path, Color.White.copy(alpha = 0.14f), style = Stroke(width = 0.9.dp.toPx()))
                 drawContent()
             }
         }
@@ -357,12 +359,6 @@ float4 main(float2 fragCoord) {
     // ---- inner shadow along the top seam (light enters from the top) ------
     float top = clamp((c.y + h.y) / max(rh, 0.001), 0.0, 1.0);
     col.rgb -= float3(pow(1.0 - top, 2.0) * 0.07 * uSpec);
-
-    // ---- travelling sheen ---------------------------------------------------
-    float diag = (p.x + p.y) / max(uPanelSize.x + uPanelSize.y, 1.0);
-    float sheenPos = fract(uTime * 0.05);
-    float sheen = exp(-pow((diag - sheenPos) * 12.0, 2.0)) * 0.045 * uSpec;
-    col.rgb += float3(sheen);
 
     // ---- fine grain against banding ------------------------------------------
     float grain = fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453);
