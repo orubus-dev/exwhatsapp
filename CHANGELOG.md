@@ -5,6 +5,23 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.5.4 — The relay stops shooting itself (bad-request at the root)
+
+**The server maintains the connection; Baileys on the server generates the
+code.** The bug was *how* the server asked: the pairing IQ fired ~300ms
+after the QR stage — mid-provisioning — and WhatsApp answered `bad-request`,
+which the UI printed as "That number is not registered on WhatsApp" for
+perfectly real numbers. After the failure a re-armed timer fired more IQs
+until `rate-overlimit`. Now: the relay waits for the registration stage,
+settles 2s (the botexcalibur recipe), asks once per attempt with a hard
+4-IQ channel budget and zero re-arms from terminal phases; refused numbers
+cool down 45s at the registry on the same sid; rate-limited numbers keep
+the 90s cooldown. App-side: the number is assembled in one place (trunk
+zero dropped, pasted full numbers never double-glued, impossible lengths
+refused locally), the false "Reaching WhatsApp" pill is gone, and a slow
+opening says so after 20s. Verified live: 234 809 277 3002 — the number
+that failed all day — issued a clean code on the first settled request.
+
 ## 0.2.5.2 — Undertow patch (the pairing spinner + channel deaths)
 
 **The spinner died before the answer did.** Tap "Get linking code" and the
