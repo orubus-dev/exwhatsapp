@@ -46,7 +46,10 @@ class ExwaSocket(val port: Int) {
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val counter = AtomicLong(0)
 
+    @Volatile
     private var ws: WebSocket? = null
+
+    @Volatile
     private var shouldRun = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -60,10 +63,23 @@ class ExwaSocket(val port: Int) {
     fun stop() {
         shouldRun = false
         runCatching { ws?.close(1000, "client stopping") }
+        pending.values.forEach { it.cancel() }
+        pending.clear()
+        ws = null
         scope.cancel()
     }
 
     val isConnected: Boolean get() = ws != null
+
+    /** Wait until OkHttp has completed the local WebSocket handshake. */
+    suspend fun awaitConnected() {
+        if (!shouldRun) start()
+        while (shouldRun && scope.isActive) {
+            if (ws != null) return
+            delay(50)
+        }
+        throw IllegalStateException("core socket stopped before connecting")
+    }
 
     private suspend fun connectLoop() {
         var backoff = 500L
@@ -122,6 +138,7 @@ class ExwaSocket(val port: Int) {
     }
 
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {
+        awaitConnected()
         val id = "r${counter.incrementAndGet()}"
         val payload = JSONObject()
             .put("id", id)
@@ -129,8 +146,18 @@ class ExwaSocket(val port: Int) {
             .put("params", params)
         val deferred = CompletableDeferred<JSONObject>()
         pending[id] = deferred
-        val socket = ws ?: throw IllegalStateException("core socket not connected")
-        socket.send(payload.toString())
-        return withTimeout(60_000) { deferred.await() }
+        val socket = ws ?: run {
+            pending.remove(id)
+            throw IllegalStateException("core socket disconnected before request")
+        }
+        if (!socket.send(payload.toString())) {
+            pending.remove(id)
+            throw IllegalStateException("core socket rejected request")
+        }
+        return try {
+            withTimeout(60_000) { deferred.await() }
+        } finally {
+            pending.remove(id)
+        }
     }
 }
