@@ -12,7 +12,8 @@
 export async function onRequest(context) {
   const request = context.request;
   const url = new URL(request.url);
-  const path = url.pathname.replace(/^\/api\/pair/, '') || '/';
+  // /api/pair/start -> /pair/start on the worker (the worker mounts /pair/*)
+  const path = url.pathname.replace(/^\/api\/pair/, '/pair') || '/pair';
   const upstream = 'https://exwa-relay.orubus.workers.dev' + path + (url.search || '');
 
   const cors = {
