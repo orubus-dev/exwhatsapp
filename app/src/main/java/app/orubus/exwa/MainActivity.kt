@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -398,6 +399,8 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
                 darkTheme = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme()),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth(0.88f)
+                    .widthIn(max = 420.dp)
                     .navigationBarsPadding()
                     .padding(bottom = 12.dp),
                 onSelect = { current = it }
@@ -476,23 +479,22 @@ private fun FloatingTabBar(
             Box(
                 Modifier
                     .offset(x = blobX)
-                    .width(42.dp)
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(18.dp))
                     .background(accent.copy(alpha = if (darkTheme) 0.20f else 0.14f))
             )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                Modifier.fillMaxWidth().height(48.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { i, tab ->
                     val isSel = selected == i
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable { onSelect(i) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onSelect(i) },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
