@@ -316,23 +316,37 @@ fn fetch_and_decrypt_media(url: &str, media_key: &[u8], info: &str) -> Result<Ve
     resp.into_reader()
         .read_to_end(&mut data)
         .map_err(|e| format!("media read: {e}"))?;
-    if data.len() < 27 {
+    if data.len() < 27 {  // 16 (min block) + 10 (mac) + 1
         return Err("media too short".into());
     }
     let (iv, ck, mk) = media_keys(media_key, info);
-    let (head, mac) = data.split_at(data.len() - 10);
-    let expect = crate::crypto::hmac_sha256(&mk, head);
+    // file layout is ciphertext || mac10 (no IV prefix); the MAC covers
+    // iv || ciphertext (baileys/whatsmeow validateMedia)
+    let (ct, mac) = data.split_at(data.len() - 10);
+    let mut mac_in = Vec::with_capacity(16 + ct.len());
+    mac_in.extend_from_slice(&iv);
+    mac_in.extend_from_slice(ct);
+    let expect = crate::crypto::hmac_sha256(&mk, &mac_in);
     if expect[..10] != *mac {
         return Err("media mac mismatch".into());
     }
-    let ct = &head[16..];
     let pt = crate::crypto::aes_cbc_decrypt(&ck, &iv, ct).map_err(|e| format!("aes: {e}"))?;
     Ok(pt)
 }
 
 /// HKDF "WhatsApp <class> Keys" -> (iv 16, cipher 32, mac 32)
 fn media_keys(media_key: &[u8], info: &str) -> ([u8; 16], [u8; 32], [u8; 32]) {
-    let info_full = format!("WhatsApp {info} Keys");
+    // HKDF info uses WhatsApp's class names, not the wire/media-type ids
+    let class = match info {
+        "md-msg-hist" | "history" | "History" => "History",
+        "md-app-state" | "App State" => "App State",
+        "image" | "sticker" | "Image" => "Image",
+        "video" | "Video" => "Video",
+        "audio" | "ptt" | "Audio" => "Audio",
+        "document" | "Document" => "Document",
+        other => other,
+    };
+    let info_full = format!("WhatsApp {class} Keys");
     let out = crate::crypto::hkdf_sha256(media_key, &[0u8; 32], info_full.as_bytes(), 80);
     let mut iv = [0u8; 16];
     let mut ck = [0u8; 32];
