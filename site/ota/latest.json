@@ -1,9 +1,9 @@
 {
-  "version": "0.2.1",
-  "code": 12,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.1/exwa-0.2.1.apk",
-  "sha256": "3d0622e19dbb09ccd23dece85088efc08005b10b6778f0e3dc40547c12bfbebc",
-  "sizeBytes": 13631632,
-  "notes": "Phaseless Sky — linking stops being a fight with Android: the WhatsApp pairing channel is held open by the exwa-relay on Cloudflare (one Durable Object per session), so leaving the app while you paste the code can't kill the handshake and the 'wrong code / couldn't connect' errors are gone. The finished session is handed to the app exactly once (pin-guarded, /api/pair/claim) and adopted by the core via pair.import_creds; the app can be killed at any moment — relaunching resumes the poll and claims automatically. Web-first linking from exwa.pages.dev/link with a sid.pin handoff, battery-exemption gate removed, everything deployed to the canonical exwa.pages.dev (exwas job deleted), and the real EX chat-bubble icon across the site, manifest and cards. 13,631,632 B",
+  "version": "0.2.3",
+  "code": 13,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.3/exwa-0.2.3.apk",
+  "sha256": "25ec20dc2c5427e33d38c40ec59545c973cda333df0121ff0e75b5bd3d225c2b",
+  "sizeBytes": 13738632,
+  "notes": "Tideglass \u2014 nothing can silently log you out anymore. Going offline is safe: data off, airplane mode, a reboot \u2014 the app stays exactly as you left it. Conflicts (409/440) reconnect instead of wiping the session; the relay signs off within 400ms of the link so the app never races it; the session store survives transient locks. The You page shows your REAL name and avatar (cached offline) with the ++ number bug dead. Liquid glass v3: the frost finally reads as glass in every tier. Light mode is global with proper contrast. Icon-only tabs, no black bottom bar, accent send button, and a real Log out in Settings. 13,738,632 B.",
   "minCode": 1
 }
