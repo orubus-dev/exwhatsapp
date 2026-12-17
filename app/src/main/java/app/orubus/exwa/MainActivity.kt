@@ -123,7 +123,9 @@ class MainActivity : ComponentActivity() {
         // edge-to-edge plus no enforced contrast means the app draws behind
         // the gesture area and the strip takes the content's color
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            window.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+        }
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
