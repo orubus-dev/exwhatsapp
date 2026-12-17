@@ -459,7 +459,7 @@ private fun FloatingTabBar(
             // liquid material: one element, real blur + refraction from the
             // glass engine, tinted to follow the theme — never a black slab
             // on paper or a white slab on ink
-            Modifier.glassPanel(shape, dark = darkTheme, intensity = 1.15f)
+            Modifier.glassPanel(shape, dark = darkTheme, intensity = 0.9f)
         } else {
             Modifier.background(
                 if (darkTheme) MaterialTheme.colorScheme.surfaceVariant
