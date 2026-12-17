@@ -213,6 +213,12 @@
           show($('card-linked'));
           return;
         }
+        if (d.phase === 'syncing') {
+          const p = Math.max(0, Math.min(100, d.historyProgress | 0));
+          setStatus('ok', p > 0 && p < 100
+            ? 'WhatsApp linked — capturing your message history… ' + p + '%'
+            : 'WhatsApp linked — capturing your message history (you can close WhatsApp now)');
+        }
         if (d.phase === 'failed' || d.phase === 'expired') {
           stop();
           setStatus('err', d.error || d.pairError || 'The channel dropped — start a new link');

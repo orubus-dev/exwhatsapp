@@ -50,6 +50,8 @@ export class PairDO {
     this.closeAttempts = 0
     this.events = []
     this.historyStartedAt = null
+    this.lastHistoryAt = null
+    this.syncRestarts = 0
     this.historyTimer = null
     this.historyWrite = Promise.resolve()
     this.historyProgress = 0
@@ -189,12 +191,16 @@ export class PairDO {
         this.historyWrite = this.historyWrite
           .then(() => this.storeHistoryBatch(data))
           .catch((e) => this.log('history_store_error', e && e.message))
-        this.scheduleHistoryFinish(10000)
+        this.lastHistoryAt = Date.now()
+        // Large accounts stream batches with multi-second gaps; a 10s settle
+        // cut the stream short mid-sync. 22s of quiet means WhatsApp really
+        // stopped talking.
+        this.scheduleHistoryFinish(22000)
       })
       sock.ev.on('messaging-history.status', (data) => {
         this.log('history_status', `${data.status} / ${data.syncType}`)
         if (data.status === 'complete' || data.status === 'paused') {
-          this.scheduleHistoryFinish(10000)
+          this.scheduleHistoryFinish(8000)
         }
       })
     } catch (e) {
@@ -304,6 +310,7 @@ export class PairDO {
     if (this.phase !== 'syncing') return
     if (this.historyTimer) clearTimeout(this.historyTimer)
     this.historyTimer = null
+    this.syncRestarts = 0
     await this.historyWrite
     this.phase = 'linked'
     this.linkedAt = Date.now()
@@ -329,15 +336,23 @@ export class PairDO {
       this.lid = me.lid || this.creds?.me?.lid || null
       this.name = me.name || me.vname || me.notify || this.creds?.me?.name || null
       this.linkedAt = Date.now()
-      this.historyStartedAt = null
+      this.historyStartedAt = Date.now()
+      this.lastHistoryAt = Date.now()
+      this.syncRestarts = 0
       this.code = null
       this.pairError = null
-      this.phase = 'linked'
+      // Hold the claim until the message history stream settles: the phone
+      // keeps this server as its linked companion while WhatsApp streams the
+      // full history (chats, contacts, messages). Only when the stream is
+      // complete does the session become claimable, credentials AND history
+      // travel together, and the app reconnects already fully synced.
+      this.phase = 'syncing'
       this.error = null
-      this.log('linked', `linked as ${this.jid || 'unknown'}; handing credentials to the app`)
-      // The relay's job ends at the authenticated handoff. The native app
-      // reconnects with these credentials and performs its own history sync.
-      try { await this.storage.setAlarm(Date.now() + CLAIM_TTL_MS) } catch (e) {}
+      this.log('linked', `linked as ${this.jid || 'unknown'} — holding the channel for message history`)
+      // Floor: an account with little or no history may never emit a batch —
+      // finish anyway so the claim is never blocked longer than the floor.
+      this.scheduleHistoryFinish(45000)
+      try { await this.storage.setAlarm(Date.now() + 45000) } catch (e) {}
     }
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode
@@ -351,12 +366,24 @@ export class PairDO {
         await this.wipe()
         return
       }
+      // A drop mid-history-sync resumes the SAME sync on reconnect — the
+      // captured batches stay in storage and the counter just keeps going.
+      if (this.phase === 'syncing') {
+        if (this.syncRestarts < 4) {
+          this.syncRestarts++
+          this.log('reconnect', `channel dropped during history sync (code ${statusCode ?? '?'}), resuming`)
+          setTimeout(() => { if (this.phase === 'syncing') this.ensureSocket().catch(() => {}) }, 3000)
+        } else {
+          await this.finishHistorySync('history sync restarts exhausted')
+        }
+        return
+      }
       // mid-pairing drop: reconnect and re-request — the channel stays alive
       if (this.closeAttempts < 4) {
         this.closeAttempts++
         this.code = null
         this.log('reconnect', `channel dropped (code ${statusCode ?? '?'}), re-establishing`)
-        setTimeout(() => { if (!this.disconnecting && this.phase !== 'linked') this.ensureSocket().catch(() => {}) }, 3000)
+        setTimeout(() => { if (!this.disconnecting && this.phase !== 'linked' && this.phase !== 'syncing') this.ensureSocket().catch(() => {}) }, 3000)
       } else {
         this.phase = 'failed'
         this.error = errMsg || `connection dropped ${this.closeAttempts} times — start a new link`
@@ -383,9 +410,17 @@ export class PairDO {
       await this.wipe()
       return
     }
-    if (this.phase === 'syncing' && this.historyStartedAt && now - this.historyStartedAt > HISTORY_SYNC_MAX_MS) {
-      await this.finishHistorySync('history sync time limit')
-      return
+    if (this.phase === 'syncing' && this.historyStartedAt) {
+      if (now - this.historyStartedAt > HISTORY_SYNC_MAX_MS) {
+        await this.finishHistorySync('history sync time limit')
+        return
+      }
+      // Durable fallback for the in-memory settle timer: if no batch has
+      // arrived for 75s the stream is done (or the device is stuck).
+      if (now - (this.lastHistoryAt || this.historyStartedAt) > 75000) {
+        await this.finishHistorySync('history stream quiet')
+        return
+      }
     }
     if ((this.phase === 'waiting' || this.phase === 'issuing') && this.startedAt && now - this.startedAt > LINK_TTL_MS) {
       this.phase = 'expired'
@@ -582,13 +617,23 @@ export class PairDO {
         this.log('export_error', creds.error)
         return this.json({ ok: false, error: creds.error }, 500)
       }
-      await this.log('claimed', `session claimed for ${creds.me?.id || 'unknown'}`)
+      // Credentials and captured history travel together: the app imports the
+      // batches into its own SQLite store the moment it adopts the session,
+      // so it lands in a fully synced UI without a second history pass.
+      let history = null
+      try {
+        const h = await this.exportHistory()
+        if (h && (h.batches > 0)) history = h
+      } catch (e) {
+        this.log('history_export_error', e && e.message)
+      }
+      await this.log('claimed', `session claimed for ${creds.me?.id || 'unknown'}${history ? ` with ${history.batches} history batches` : ''}`)
       await this.storage.deleteAll()
       this.phase = 'claimed'
       this.disconnecting = true
       try { if (this.sock) await this.sock.end(undefined) } catch (e) {}
       this.sock = null
-      return this.json({ ok: true, creds })
+      return this.json({ ok: true, creds, history })
     }
 
     if (path === '/cancel' && method === 'POST') {

@@ -218,10 +218,9 @@ fun PairScreen(prefs: ExwaPrefs) {
             error = "Session came back malformed"
             return true
         }
-        // The relay now hands off credentials and one-time prekeys only.
-        // WhatsApp sends the history directly to the native core after it
-        // reconnects with these credentials; legacy relay history is still
-        // accepted by the core when an older relay supplies it.
+        // The relay hands off credentials AND the message history it captured
+        // while the channel was open. The core imports the batches straight
+        // into its SQLite store, so the app opens already fully synced.
         res.optJSONObject("history")?.let { creds.put("history", it) }
         // the engine is the only writer of the core store — hand the session over
         val imp = runCatching {
@@ -242,9 +241,10 @@ fun PairScreen(prefs: ExwaPrefs) {
         prefs.setLinked(true, jid)
         scope.launch { prefs.clearPairing() }
         RelaySync.checkpoint(ctx, "linked", jid)
-        status = "Linked — opening your chats"
-        // pair.import_creds already interrupts the active core socket and
-        // reconnects it with the adopted credentials before history sync.
+        val hc = imp.optInt("historyChats", 0)
+        val hm = imp.optInt("historyMessages", 0)
+        status = if (hm > 0) "Linked — $hc chats / $hm messages imported"
+                 else "Linked — opening your chats"
         return true
     }
 
@@ -259,14 +259,21 @@ fun PairScreen(prefs: ExwaPrefs) {
                     busy = false
                     val c = st.optString("code")
                     if (c.isNotBlank() && c != code) showCode(c)
+                    val prog = st.optInt("historyProgress", 0).coerceIn(0, 100)
                     status = when (st.optString("phase")) {
-                        "syncing" -> "WhatsApp linked — syncing your messages…"
+                        "syncing" -> if (prog in 1..99)
+                            "WhatsApp linked — syncing your messages… $prog%"
+                        else "WhatsApp linked — receiving your message history…"
                         else -> if (c.isNotBlank())
                             "Channel alive on the server — enter the code in WhatsApp (safe to leave the app)"
                         else "Opening the channel…"
                     }
-                    st.optLong("expiresAt", 0L).takeIf { it > 0L }?.let {
-                        secondsLeft = ((it - System.currentTimeMillis()) / 1000L).toInt().coerceIn(0, 600)
+                    // the sync window is not a countdown — keep the TTL ring
+                    // for the pairing code itself
+                    if (st.optString("phase") != "syncing") {
+                        st.optLong("expiresAt", 0L).takeIf { it > 0L }?.let {
+                            secondsLeft = ((it - System.currentTimeMillis()) / 1000L).toInt().coerceIn(0, 600)
+                        }
                     }
                 }
                 "linked" -> {
