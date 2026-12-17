@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.orubus.ui.glass.GlassStyle
-import app.orubus.ui.glass.liquidGlass
 import app.orubus.ui.motion.pressScale
 
 /**
@@ -105,7 +104,7 @@ fun Modifier.glassPanel(
         fallbackAlpha = if (dark) 0.13f * intensity else 0.55f * intensity,
         corner = ExwaGlass.radiusPanel
     )
-    return this.liquidGlass(shape, style, enabled = true)
+    return this.exwaLiquidGlass(shape, style, enabled = true)
 }
 
 /** A tinted glow bleeding from the element edge — used for focus states. */

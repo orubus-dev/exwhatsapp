@@ -75,7 +75,7 @@ import app.orubus.exwa.ui.screens.PairScreen
 import app.orubus.exwa.ui.screens.SetupWizardScreen
 import app.orubus.exwa.ui.screens.UpdatesScreen
 import app.orubus.exwa.ui.screens.YouScreen
-import app.orubus.ui.glass.OrubusGlassRoot
+import app.orubus.exwa.glass.ExwaGlassRoot
 import app.orubus.exwa.ui.theme.Accent
 import app.orubus.exwa.ui.theme.ExwaTheme
 import kotlinx.coroutines.delay
@@ -190,7 +190,7 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
     // Material mode runs with zero graphics-engine code, so a device whose
     // GPU/shader stack went sick always has a fully working escape hatch.
     if (uiMode == "glass") {
-        OrubusGlassRoot(modifier = Modifier.fillMaxSize()) {
+        ExwaGlassRoot(modifier = Modifier.fillMaxSize()) {
             RootContent(linked, wizardDone, showBrand, uiMode, prefs)
         }
     } else {

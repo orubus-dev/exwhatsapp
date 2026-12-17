@@ -1,0 +1,373 @@
+package app.orubus.exwa.glass
+
+import android.graphics.RuntimeShader
+import android.os.Build
+import android.util.Log
+import androidx.annotation.RequiresApi
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import app.orubus.ui.glass.GlassStyle
+import app.orubus.ui.glass.liquidGlass
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * ExwaGlass engine (v2) - the per-panel backdrop pipeline.
+ *
+ * WHY THIS EXISTS: orubus-ui v0.3.0 sets a different RenderEffect on ONE
+ * shared GraphicsLayer for every panel and resets it to null in `finally`.
+ * Android reads RenderNode properties when the frame syncs (after the whole
+ * draw pass), so the effect was already null and every panel drew the raw
+ * upscaled backdrop - glass that "does nothing". Here every panel owns its
+ * OWN layer: it records a slice of the shared backdrop and keeps its own
+ * RenderEffect permanently, so each panel really gets blur + AGSL refraction.
+ *
+ * Tiers: API 33+ full AGSL; below that (or if AGSL fails) the library's
+ * drawn-frost modifier takes over.
+ */
+internal class ExwaGlassState(val layer: GraphicsLayer) {
+    @Volatile var recording: Boolean = false
+    var rootCoordinates: LayoutCoordinates? = null
+    var captureScale: Float = 0.35f
+    var time by mutableFloatStateOf(0f)
+}
+
+internal val LocalExwaGlass = staticCompositionLocalOf<ExwaGlassState?> { null }
+
+@Volatile
+private var agslOk: Boolean = true
+
+/** The window's glass root - everything inside is what panels refract. */
+@Composable
+fun ExwaGlassRoot(
+    modifier: Modifier = Modifier,
+    captureScale: Float = 0.35f,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val layer = rememberGraphicsLayer()
+    val state = remember(layer) { ExwaGlassState(layer) }
+    val engineOn = Build.VERSION.SDK_INT >= 33
+    val sc = captureScale.coerceIn(0.15f, 1f)
+    state.captureScale = sc
+
+    if (engineOn) {
+        LaunchedEffect(state) {
+            while (true) {
+                withFrameNanos { nanos ->
+                    state.time = (nanos % 3_600_000_000_000L) / 1_000_000_000f
+                }
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalExwaGlass provides if (engineOn) state else null) {
+        Box(
+            modifier
+                .onGloballyPositioned { state.rootCoordinates = it }
+                .drawWithCache {
+                    onDrawWithContent {
+                        if (engineOn) {
+                            // pass 1: record what is BEHIND glass (panels stand down)
+                            state.recording = true
+                            val scope = this
+                            layer.record(
+                                scope,
+                                scope.layoutDirection,
+                                IntSize(
+                                    (scope.size.width * sc).roundToInt().coerceAtLeast(1),
+                                    (scope.size.height * sc).roundToInt().coerceAtLeast(1)
+                                )
+                            ) {
+                                scale(sc, sc, pivot = Offset.Zero) {
+                                    scope.drawContent()
+                                }
+                            }
+                            state.recording = false
+                        }
+                        // pass 2: the real frame - panels now refract pass 1
+                        drawContent()
+                    }
+                },
+            content = content
+        )
+    }
+}
+
+/**
+ * The liquid glass surface. Inside an [ExwaGlassRoot] on API 33+: real blur +
+ * AGSL refraction through a per-panel layer. Otherwise: the library's frost.
+ */
+@Composable
+fun Modifier.exwaLiquidGlass(
+    shape: Shape,
+    style: GlassStyle,
+    enabled: Boolean = true
+): Modifier {
+    val state = LocalExwaGlass.current
+    if (state == null || Build.VERSION.SDK_INT < 33 || !enabled) {
+        return if (enabled) this.libFrost(shape, style) else this
+    }
+    val coords = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val panelLayer = rememberGraphicsLayer()
+
+    return this
+        .onGloballyPositioned { coords.value = it }
+        .drawWithCache {
+            // one shader per panel size; uniforms are refreshed per frame
+            val shader: RuntimeShader? =
+                if (agslOk) runCatching { RuntimeShader(AGSL_EXWA_GLASS) }.getOrElse {
+                    agslOk = false
+                    Log.w("exwa-glass", "AGSL compile failed - frost fallback", it)
+                    null
+                } else null
+            val path = shape.toPath(size, layoutDirection, this)
+            val cornerPx = shape.cornerPx(size, this, style.corner)
+            val blurPx = style.blur.toPx().coerceAtLeast(1f)
+            val edgePx = style.edgeWidth.toPx()
+            val distortPx = style.distort.toPx()
+            val flowPx = style.flow.toPx()
+            val pad = ceil(max(edgePx, distortPx) + blurPx * 2f).toInt()
+            val w = size.width.roundToInt().coerceAtLeast(1)
+            val h = size.height.roundToInt().coerceAtLeast(1)
+            val tint = if (style.tint == Color.Unspecified) Color.White.copy(alpha = 0.07f) else style.tint
+
+            onDrawWithContent {
+                if (state.recording) return@onDrawWithContent // panels are not their own backdrop
+                val pc = coords.value
+                val rc = state.rootCoordinates
+                var drawn = false
+                if (shader != null && agslOk && pc != null && rc != null && rc.isAttached && pc.isAttached) {
+                    val pos = rc.localPositionOf(pc, Offset.Zero)
+                    val effect = runCatching {
+                        buildEffect(
+                            shader, (w + 2 * pad).toFloat(), (h + 2 * pad).toFloat(),
+                            pad.toFloat(), w.toFloat(), h.toFloat(), cornerPx, blurPx,
+                            edgePx, distortPx, flowPx, style, state.time, tint
+                        )
+                    }.getOrElse {
+                        agslOk = false
+                        Log.w("exwa-glass", "AGSL unavailable - frost fallback", it)
+                        null
+                    }
+                    if (effect != null) {
+                        val sc = state.captureScale
+                        panelLayer.renderEffect = effect
+                        panelLayer.record(
+                            this, layoutDirection, IntSize(w + 2 * pad, h + 2 * pad)
+                        ) {
+                            translate(pad - pos.x, pad - pos.y) {
+                                scale(1f / sc, 1f / sc, pivot = Offset.Zero) {
+                                    drawLayer(state.layer)
+                                }
+                            }
+                        }
+                        clipPath(path) {
+                            translate(-pad.toFloat(), -pad.toFloat()) { drawLayer(panelLayer) }
+                        }
+                        drawn = true
+                    }
+                }
+                if (!drawn) {
+                    drawPath(path, Color.White.copy(alpha = style.fallbackAlpha.coerceIn(0.08f, 0.45f)))
+                }
+                drawPath(path, Color.White.copy(alpha = 0.30f), style = Stroke(width = 1.1.dp.toPx()))
+                drawContent()
+            }
+        }
+}
+
+@RequiresApi(33)
+private fun buildEffect(
+    shader: RuntimeShader,
+    layerW: Float, layerH: Float, pad: Float, panelW: Float, panelH: Float,
+    cornerPx: Float, blurPx: Float, edgePx: Float, distortPx: Float, flowPx: Float,
+    style: GlassStyle, time: Float, tint: Color
+): RenderEffect {
+    shader.setFloatUniform("uLayerSize", layerW, layerH)
+    shader.setFloatUniform("uFragOffset", 0f, 0f)
+    shader.setFloatUniform("uPanelPos", pad, pad)
+    shader.setFloatUniform("uPanelSize", panelW, panelH)
+    shader.setFloatUniform("uCornerRadius", cornerPx)
+    shader.setFloatUniform("uEdgeWidth", edgePx)
+    shader.setFloatUniform("uDistort", distortPx)
+    shader.setFloatUniform("uDispersion", style.dispersion)
+    shader.setFloatUniform("uDepth", style.depth)
+    shader.setFloatUniform("uFlow", flowPx)
+    shader.setFloatUniform("uSpec", style.spec)
+    shader.setFloatUniform("uSat", style.sat)
+    shader.setFloatUniform("uTime", time)
+    shader.setColorUniform("uTint", tint.toArgb())
+    val blur = android.graphics.RenderEffect.createBlurEffect(
+        blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP
+    )
+    val lens = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "uBackdrop")
+    return android.graphics.RenderEffect.createChainEffect(lens, blur).asComposeRenderEffect()
+}
+
+private fun Shape.toPath(size: Size, dir: LayoutDirection, density: Density): Path =
+    when (val o = createOutline(size, dir, density)) {
+        is Outline.Rectangle -> Path().apply { addRect(o.rect) }
+        is Outline.Rounded -> Path().apply { addRoundRect(o.roundRect) }
+        is Outline.Generic -> o.path
+    }
+
+private fun Shape.cornerPx(size: Size, density: Density, fallback: Dp): Float =
+    if (this is CornerBasedShape) topStart.toPx(size, density) else fallback.value * density.density
+
+/** Pre-33 / no-engine path: the library's drawn frost (no root provided -> scrim tier). */
+@Composable
+private fun Modifier.libFrost(shape: Shape, style: GlassStyle): Modifier =
+    this.liquidGlass(shape, style, enabled = true)
+
+private const val AGSL_EXWA_GLASS: String = """
+uniform shader uBackdrop;
+uniform float2 uLayerSize;
+uniform float2 uFragOffset;
+uniform float2 uPanelPos;
+uniform float2 uPanelSize;
+uniform float  uCornerRadius;
+uniform float  uEdgeWidth;
+uniform float  uDistort;
+uniform float  uDispersion;
+uniform float  uDepth;
+uniform float  uFlow;
+uniform float  uSpec;
+uniform float  uSat;
+uniform float  uTime;
+layout(color) uniform float4 uTint;
+
+// Signed distance to a rounded rectangle centered at origin, half extents h.
+float sdRRect(float2 p, float2 h, float r) {
+    float2 q = abs(p) - (h - r);
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// Outward normal of the rounded-rect SDF at p (unit length).
+float2 gradSdRRect(float2 p, float2 h, float r) {
+    float2 q = abs(p) - (h - r);
+    float2 oq = max(q, float2(0.0));
+    float l = length(oq);
+    if (l > 0.0001) return sign(p) * oq / l;
+    // interior straight region — axis-aligned normal
+    if (q.x > q.y) return float2(sign(p.x), 0.0);
+    return float2(0.0, sign(p.y));
+}
+
+// The circle map: 1 - sqrt(1 - x^2). Edge-band displacement curve —
+// maximum at the rim, easing to zero at the band's inner boundary.
+// This curve is what makes the bend read as thick glass instead of a smear.
+float circleMap(float x) { return 1.0 - sqrt(1.0 - x * x); }
+
+float4 main(float2 fragCoord) {
+    // ---- geometry -------------------------------------------------------
+    float2 layerPos = fragCoord + uFragOffset;   // position in backdrop space
+    float2 p     = layerPos - uPanelPos;         // panel-local position
+    float2 h     = uPanelSize * 0.5;
+    float2 c     = p - h;                        // centered position
+
+    float r   = min(uCornerRadius, min(h.x, h.y));
+    float sdf = sdRRect(c, h, r);
+    float n_in = -sdf;                           // px inside the silhouette
+    float2 n  = gradSdRRect(c, h, r);            // outward normal
+
+    // refraction band height: never wider than the smallest half-extent
+    float rh = min(uEdgeWidth, min(h.x, h.y));
+    // band position: 1.0 at the rim, 0.0 at the band's inner boundary
+    float band = clamp(n_in / max(rh, 0.001), 0.0, 1.0);
+
+    // ---- living wobble — subtle, rim-weighted so the interior stays stable
+    float w1 = sin(p.y * 0.016 + uTime * 0.9) * cos(p.x * 0.012 - uTime * 0.7);
+    float2 wob = float2(w1, -w1) * uFlow * (0.30 + 0.70 * band);
+
+    // ---- sampling (refraction) ------------------------------------------
+    float2 safeMax = max(uLayerSize - float2(1.0), float2(1.0));
+    float2 sPos = layerPos - wob;
+    float4 col;
+    if (n_in >= rh) {
+        // interior — clean sample, the lens only bends near the rim
+        col = uBackdrop.eval(clamp(sPos, float2(0.0), safeMax));
+    } else {
+        // the lens: displacement follows the circle map, deepest at the rim
+        float d = circleMap(1.0 - band) * min(uDistort, rh);
+        // depth effect tips the gradient toward the panel center — a bulge
+        float2 dir = normalize(n + uDepth * normalize(c + float2(0.0001)) + float2(0.0001));
+        float2 base = clamp(sPos - dir * d, float2(0.0), safeMax);
+        // chromatic dispersion — channels split along the bend direction,
+        // strongest where the bend is deepest (the rim), gone at the boundary
+        float2 off = dir * (d * uDispersion * 0.55);
+        col.r = uBackdrop.eval(clamp(base - off, float2(0.0), safeMax)).r;
+        col.g = uBackdrop.eval(clamp(base, float2(0.0), safeMax)).g;
+        col.b = uBackdrop.eval(clamp(base + off, float2(0.0), safeMax)).b;
+        col.a = 1.0;
+    }
+
+    // ---- clarity: saturation lift ----------------------------------------
+    float lum = dot(col.rgb, float3(0.2126, 0.7152, 0.0722));
+    col.rgb = mix(float3(lum), col.rgb, uSat);
+
+    // ---- material tint -----------------------------------------------------
+    col.rgb = mix(col.rgb, uTint.rgb, clamp(uTint.a, 0.0, 1.0));
+
+    // ---- specular rim: light from the top-left, wrapped on the true SDF ----
+    float facing = 0.5 + 0.5 * dot(n, normalize(float2(-0.7, -0.7)));
+    float spec = pow(band, 2.0) * (0.30 + 0.70 * facing) * uSpec;
+    col.rgb += float3(spec * 0.42);
+
+    // bright hairline just inside the rim — the glass thickness cue
+    float hair = exp(-pow((n_in - 1.6) * 1.1, 2.0)) * 0.16 * uSpec;
+    col.rgb += float3(hair);
+
+    // ---- inner shadow along the top seam (light enters from the top) ------
+    float top = clamp((c.y + h.y) / max(rh, 0.001), 0.0, 1.0);
+    col.rgb -= float3(pow(1.0 - top, 2.0) * 0.07 * uSpec);
+
+    // ---- travelling sheen ---------------------------------------------------
+    float diag = (p.x + p.y) / max(uPanelSize.x + uPanelSize.y, 1.0);
+    float sheenPos = fract(uTime * 0.05);
+    float sheen = exp(-pow((diag - sheenPos) * 12.0, 2.0)) * 0.045 * uSpec;
+    col.rgb += float3(sheen);
+
+    // ---- fine grain against banding ------------------------------------------
+    float grain = fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453);
+    col.rgb += float3((grain - 0.5) * 0.010);
+
+    return col;
+}
+"""
