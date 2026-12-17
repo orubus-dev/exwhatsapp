@@ -27,10 +27,13 @@ import makeWASocket, {
 // issuePairingCode(), firing pairing IQ after pairing IQ into a closed door
 // until WhatsApp answered rate-overlimit — the relay was the hammer.
 const TERMINAL_PHASES = ['failed', 'expired', 'canceled', 'claimed', 'linked', 'syncing']
-// the pairing IQ is only legal once the noise handshake is fully provisioned;
-// an IQ sent mid-handshake gets bad-request, which the UI reads as "that
-// number is not on WhatsApp" even for a perfectly real number
-const OPEN_WAIT_MS = 20000
+// the pairing IQ is only legal once the server has engaged the device — the
+// QR (pair-device IQ) stage is that signal. `open` NEVER fires for an
+// unregistered socket (the passive IQ it waits on gets no reply), and an IQ
+// sent 0ms after the QR stage gets bad-request — the edge needs ~2s to
+// provision the companion. This is the botexcalibur recipe verbatim.
+const QR_STAGE_SETTLE_MS = 2000
+const QR_STAGE_WAIT_MS = 20000
 // hard ceiling of real requestPairingCode calls per channel — re-arming the
 // same credentials over and over is exactly what earns a rate limit
 const MAX_PAIR_IQS = 4
@@ -75,6 +78,7 @@ export class PairDO {
     this.historyProgress = 0
     this.pairIqs = 0
     this.lastIqAt = 0
+    this.qrStageAt = 0
   }
 
   // ---------- helpers ----------
@@ -142,16 +146,19 @@ export class PairDO {
     }
   }
 
-  /** poll until the noise handshake is provisioned (conn === 'open'). */
-  async waitUntilOpen(ms) {
+  /**
+   * poll until the registration (QR / pair-device) stage is live — the one
+   * server-driven readiness signal an unregistered companion ever emits.
+   */
+  async waitUntilQrStage(ms) {
     const deadline = Date.now() + ms
     while (Date.now() < deadline) {
       if (TERMINAL_PHASES.includes(this.phase)) return false
-      if (this.conn === 'open') return true
+      if (this.qrStageAt) return true
       if (!this.sock && !this.starting) await this.ensureSocket()
       await new Promise((r) => setTimeout(r, 500))
     }
-    return this.conn === 'open'
+    return !!this.qrStageAt
   }
 
   async issuePairingCode() {
@@ -172,26 +179,33 @@ export class PairDO {
     this.pairError = null
     try {
       // v0.2.5.4 — THE bad-request fix. The old code sent the very first
-      // requestPairingCode ~300ms after the QR stage, while the handshake was
-      // still mid-flight (conn='connecting'). WhatsApp answers a pairing IQ
-      // from an unprovisioned device with bad-request — which surfaced as
-      // "That number is not registered on WhatsApp" for perfectly valid
-      // numbers. botexcalibur.pages.dev pauses at this exact stage and never
-      // misses; we now wait for the channel to be genuinely open first.
-      const opened = await this.waitUntilOpen(OPEN_WAIT_MS)
-      if (!opened) {
+      // requestPairingCode ~300ms after the QR stage — 0ms of settle. The
+      // edge answers an IQ from a not-yet-provisioned companion with
+      // bad-request, which surfaced as "That number is not registered on
+      // WhatsApp" for perfectly valid numbers. botexcalibur.pages.dev waits
+      // 2s at this exact stage and never misses; we now (a) wait for the QR
+      // stage itself — the one readiness signal an unregistered socket ever
+      // emits, conn stays 'connecting' until registration completes — and
+      // (b) settle 2s past it before the first IQ.
+      const staged = await this.waitUntilQrStage(QR_STAGE_WAIT_MS)
+      if (!staged) {
         if (this.issueRounds < 2) {
           this.issueRounds++
-          this.log('pair_code_deferred', 'channel never opened — scheduling another round')
+          this.log('pair_code_deferred', 'registration stage never arrived — scheduling another round')
           setTimeout(() => this.issuePairingCode().catch((e) => this.log('pair_code_error', e && e.message)), 8000)
         } else {
           this.phase = 'failed'
-          this.error = 'The channel to WhatsApp never opened — check the relay, then start a new link'
+          this.error = 'The channel to WhatsApp never reached the registration stage — start a new link'
           this.log('failed', this.error)
         }
         return
       }
-      this.log('pair_code_request', 'channel open — requesting phone pairing code from WhatsApp')
+      const sinceQr = Date.now() - this.qrStageAt
+      if (sinceQr < QR_STAGE_SETTLE_MS) {
+        await new Promise((r) => setTimeout(r, QR_STAGE_SETTLE_MS - sinceQr))
+      }
+      if (TERMINAL_PHASES.includes(this.phase)) return
+      this.log('pair_code_request', 'registration stage settled — requesting phone pairing code from WhatsApp')
       // v0.2.5.2 — every attempt waits its turn; a dead socket is
       // re-established between attempts instead of burning requests into a
       // closed wire. v0.2.5.4 — 3 real attempts per round, all counted in
@@ -199,9 +213,9 @@ export class PairDO {
       for (let i = 0; i < 3 && !this.code; i++) {
         if (i > 0) {
           await new Promise((r) => setTimeout(r, 2500))
-          if (!this.sock || this.conn !== 'open') {
+          if (!this.sock) {
             if (!this.starting) await this.ensureSocket()
-            if (!this.sock || this.conn !== 'open') continue
+            if (!this.sock) continue
           }
         }
         if (TERMINAL_PHASES.includes(this.phase)) return
@@ -440,6 +454,11 @@ export class PairDO {
 
   async onConnectionUpdate(u) {
     const { connection, lastDisconnect } = u
+    if (u.qr) {
+      // the server pushed the pair-device IQ — the registration stage is
+      // live; the settle clock for the pairing IQ starts here
+      this.qrStageAt = Date.now()
+    }
     if (u.qr && !this.creds.registered && this.phone && !this.code && !this.pairing) {
       this.log('qr_stage', 'WhatsApp QR stage observed; requesting phone pairing code')
       await this.issuePairingCode()
