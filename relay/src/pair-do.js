@@ -93,6 +93,12 @@ export class PairDO {
     return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' } })
   }
 
+  // v0.2.5.1 — every field Android's org.json reads with optString() must be
+  // a STRING, never JSON null: optString() turns null into the literal text
+  // "null", which the app then displayed as the pairing code. All optional
+  // fields leave this class as '' instead of null.
+  nz(v) { return v == null ? '' : String(v) }
+
   snapshot() {
     const now = Date.now()
     let expiresAt = null
@@ -102,17 +108,17 @@ export class PairDO {
     return {
       ok: true,
       phase: this.phase,
-      code: this.phase === 'waiting' || this.phase === 'issuing' ? this.code : null,
-      error: this.error,
-      pairError: this.pairError,
-      phone: this.phone,
-      jid: this.jid,
-      name: this.name,
-      conn: this.conn,
+      code: this.phase === 'waiting' || this.phase === 'issuing' ? this.nz(this.code) : '',
+      error: this.nz(this.error),
+      pairError: this.nz(this.pairError),
+      phone: this.nz(this.phone),
+      jid: this.nz(this.jid),
+      name: this.nz(this.name),
+      conn: this.nz(this.conn),
       ts: now,
       expiresAt,
       events: this.events.slice(-8),
-      historyProgress: this.historyProgress,
+      historyProgress: this.historyProgress || 0,
     }
   }
 
@@ -137,6 +143,19 @@ export class PairDO {
         } catch (e) {
           this.pairError = e && e.message ? e.message : String(e)
           this.log('pair_code_error', this.pairError)
+          // v0.2.5.1 — WhatsApp rate-limits pairing-code requests (and refuses
+          // unregistered numbers). Hammering the endpoint burns the budget and
+          // widens the cooldown: stop immediately and surface a clear reason.
+          if (/rate-overlimit|not-registered|conflict|too many|blocked/i.test(this.pairError)) {
+            this.phase = 'failed'
+            this.error = /rate-overlimit|too many/i.test(this.pairError)
+              ? 'WhatsApp is rate-limiting pairing requests for this number — wait a few minutes, then get a new code'
+              : this.pairError.includes('not-registered')
+                ? 'That number is not registered on WhatsApp'
+                : `WhatsApp refused the pairing request — ${this.pairError}`
+            this.log('failed', this.error)
+            return
+          }
           if (i < 5) await new Promise((r) => setTimeout(r, 2500))
         }
       }
@@ -569,7 +588,7 @@ export class PairDO {
 
       // a live code for the SAME number is reused inside the grace window
       if (this.phone === phone && this.code && Date.now() - this.codeAt < CODE_GRACE_MS && (this.phase === 'waiting' || this.phase === 'issuing')) {
-        return this.json({ ok: true, phase: this.phase, code: this.code })
+        return this.json({ ok: true, phase: this.phase, code: this.nz(this.code) })
       }
       // different number → fresh session (fresh creds, fresh channel)
       if (this.phone && this.phone !== phone) {

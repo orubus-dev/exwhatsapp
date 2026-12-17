@@ -99,7 +99,18 @@ private val Muted = Color(0xFF6C7280)
 //  honest, one-line status copy
 // ---------------------------------------------------------------------------
 
+/**
+ * v0.2.5.1 — org.json's optString() renders a JSON null as the literal text
+ * "null", which this screen once displayed as the pairing code. Every string
+ * read out of a relay response goes through this filter first.
+ */
+private fun relStr(raw: String?): String? =
+    raw?.takeIf { it.isNotBlank() && it != "null" && it != "NULL" }
+
 private fun shortError(raw: String): String = when {
+    raw.contains("rate-limit", true) || raw.contains("rate-overlimit", true) ->
+        "WhatsApp is rate-limiting pairing — wait a few minutes, then get a new code"
+    raw.contains("not registered on WhatsApp", true) -> "That number is not on WhatsApp"
     raw.contains("core socket", true) -> "Engine starting"
     raw.contains("not running", true) -> "Engine starting"
     raw.contains("not permitted", true) -> "Engine starting"
@@ -173,6 +184,8 @@ fun PairScreen(prefs: ExwaPrefs) {
 
     /** Display a code the relay issued and remember it across relaunches. */
     fun showCode(c: String, expiresAt: Long = 0L) {
+        // never display or persist a null-string relay artifact
+        val c = relStr(c) ?: return
         code = c
         busy = false
         error = null
@@ -257,14 +270,14 @@ fun PairScreen(prefs: ExwaPrefs) {
             when (st.optString("phase")) {
                 "issuing", "waiting", "syncing" -> {
                     busy = false
-                    val c = st.optString("code")
-                    if (c.isNotBlank() && c != code) showCode(c)
+                    val c = relStr(st.optString("code"))
+                    if (c != null && c != code) showCode(c)
                     val prog = st.optInt("historyProgress", 0).coerceIn(0, 100)
                     status = when (st.optString("phase")) {
                         "syncing" -> if (prog in 1..99)
                             "WhatsApp linked — syncing your messages… $prog%"
                         else "WhatsApp linked — receiving your message history…"
-                        else -> if (c.isNotBlank())
+                        else -> if (!c.isNullOrBlank())
                             "Channel alive on the server — enter the code in WhatsApp (safe to leave the app)"
                         else "Opening the channel…"
                     }
@@ -332,7 +345,7 @@ fun PairScreen(prefs: ExwaPrefs) {
             relayPin = pin
             scope.launch { prefs.setPairRelay(sid, pin) }
             RelaySync.checkpoint(ctx, "start", full)
-            res.optString("code").takeIf { it.isNotBlank() }?.let { showCode(it) }
+            relStr(res.optString("code"))?.let { showCode(it) }
             relayPoll(sid, pin, full)
         }
     }
@@ -405,8 +418,11 @@ fun PairScreen(prefs: ExwaPrefs) {
                 if (national.isEmpty() && savedPhone.isNotBlank()) {
                     national = savedPhone.removePrefix("+${country.dial}")
                 }
-                if (savedCode.isNotBlank()) {
+                if (relStr(savedCode) != null) {
                     code = savedCode
+                } else if (savedCode == "null") {
+                    // a stale null-string artifact from the 0.2.5 bug — drop it
+                    scope.launch { prefs.clearPairing() }
                     secondsLeft = ((10 * 60_000L - ageMs) / 1000L).toInt().coerceIn(10, 600)
                 }
                 status = "Channel alive on the server — checking…"

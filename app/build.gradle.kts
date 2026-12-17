@@ -12,8 +12,8 @@ android {
         applicationId = "app.orubus.exwa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.2.5"
+        versionCode = 16
+        versionName = "0.2.5.1"
         manifestPlaceholders["appLabel"] = "exwa"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

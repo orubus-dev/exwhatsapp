@@ -54,7 +54,10 @@ export default {
           body: JSON.stringify({ phone, pin }),
         })
         const data = await r.json()
-        return json({ ok: data.ok !== false, sid, pin, phone, phase: data.phase || 'issuing', code: data.code || null, error: data.error || null }, r.status)
+        // v0.2.5.1 — keep optional fields as strings: Android's org.json
+        // optString() renders JSON null as the literal text "null", which the
+        // pairing UI showed as the code. Never emit null here.
+        return json({ ok: data.ok !== false, sid, pin, phone, phase: data.phase || 'issuing', code: data.code || '', error: data.error || '' }, r.status)
       } catch (e) {
         return json({ ok: false, error: e && e.message }, 500)
       }

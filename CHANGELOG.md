@@ -5,6 +5,40 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.5.1 — Undertow patch (pairing-code null fix)
+
+**The code on the pairing screen said "null" — every time.** Three defects,
+one visible: WhatsApp enforced a new protocol version and terminated the
+relay's every connection (428 "Connection Terminated") before a code could
+be issued; the relay then answered with JSON `null` for the code field; and
+Android's org.json renders a JSON null with `optString()` as the literal
+text `"null"` — which the pairing screen printed as the code and saved.
+
+### Fixed
+- **Pairing codes never issue again.** The relay rides baileys 7.2.0 →
+  7.2.3: WhatsApp's client version constant moves to
+  `[2, 3000, 1058448691]`, pairing requests carry the new
+  `companion_platform` fields through `getPairingCodePlatform` and the
+  one-byte `link_code_pairing_nonce`, and a mid-pairing keep-alive no
+  longer drops the channel. Connections hold and the pairing IQ
+  round-trips — the 428 mass-termination is gone.
+- **The "null" code on screen.** The relay never emits JSON null in a
+  pairing response anymore (`code`/`error`/`pairError`/`jid`/`name`/`phone`
+  are always strings), the worker entry no longer re-nullifies the DO's
+  empty strings, and the app filters every relay string through a
+  null-text guard before display or persistence — a stale saved `"null"`
+  code is cleared on relaunch.
+- **Rate limits fail fast, with a human message.** WhatsApp rate-limits
+  pairing-code requests per number; the relay stops hammering on
+  `rate-overlimit`/`not-registered` immediately and the app says plainly:
+  "WhatsApp is rate-limiting pairing — wait a few minutes, then get a new
+  code."
+- **Smoke-tested end to end.** Relay redeployed and verified live: the
+  session opens, the pairing IQ reaches WhatsApp and comes back with the
+  refusal a fake test number deserves — the code path the old relay never
+  survived to see. Core: 28/28 tests green; both release APKs build and
+  sign (CN=Orubus AI).
+
 ## 0.2.5 — Undertow (major)
 
 **The server does the deep work. Undertow is the release where the linking

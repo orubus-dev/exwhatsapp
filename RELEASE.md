@@ -1,61 +1,47 @@
-# 0.2.5 — Undertow (major)
+# 0.2.5.1 — Undertow patch (pairing-code null fix)
 
-**The server does the deep work. Undertow is the release where the linking
-relay stops being a handshake relay and becomes the history carrier: while
-the user pastes the code into WhatsApp, the server stays linked and captures
-the entire message history, and only hands the app a session that is already
-fully synced.**
+**The pairing screen said "null" — every time.** This patch finds the whole
+chain and repairs it end to end.
 
-ChatGPT's history-sync branch had the right architecture and a dead
-implementation: the `syncing` phase was never entered, `exportHistory()` was
-never called, and `/claim` returned credentials while `storage.deleteAll()`
-destroyed every captured batch behind it. Linking therefore stalled 1-3
-minutes and failed intermittently — the app claimed sessions whose history
-was mid-flight or wiped. Undertow finishes the design and makes it real.
+## What broke
 
-### New
-- **The server carries the history.** On link, the relay enters a real
-  `syncing` phase: it stays WhatsApp's companion (`syncFullHistory`) and
-  captures every `messaging-history.set` batch — chats, contacts, messages —
-  into durable storage. The claim stays gated until the stream settles
-  (22s quiet / 8s after a complete-paused status), with a 45s floor for
-  quiet accounts and a 5-minute hard ceiling. `/claim` then returns
-  credentials AND the captured history in one response.
-- **The core imports relay history into SQLite.** Decoded WebMessageInfo
-  batches enter the exact same schema as live messages (upsert chats,
-  contacts, messages, last-message previews only when newer), so the app
-  opens on a filled chat list. Statuses, communities and calls ride the
-  same session handoff and keep flowing live afterwards.
-- **The sync you can see.** The pairing screen shows live capture progress
-  and lands on "Linked — N chats / M messages imported"; the site's link
-  page shows the capture percentage too. No more staring at an empty list.
-- **Liquid glass lens — ported from BitChord.** BitChord vendors
-  Kyant0/backdrop v2.0.0, the iOS-26 liquid-glass engine; exwa's per-panel
-  AGSL shader now carries its optics: seven-tap spectral dispersion with
-  corner-product weighted intensity, depth-tipped gradient with Kyant's
-  gradRadius, directional highlight with pow falloff, unclamped refraction
-  amount. Exwa extras stay: rim-weighted wobble, tint, saturation lift,
-  hairline rim, top inner shadow, anti-banding grain.
+WhatsApp now enforces the client protocol version and terminated the
+relay's every connection with 428 "Connection Terminated" before a pairing
+code could be requested — the relay rode baileys 7.2.0, pinned to the old
+version constant `[2, 3000, 1057620564]`. Every "Get linking code" tap
+burned six retries against a dead socket. The relay then answered with JSON
+`null` for the code field, and Android's org.json turns a JSON null read
+through `optString()` into the literal text `"null"` — which the pairing
+screen displayed as the code and persisted across relaunches.
 
-### Fixed
-- **Linking stalled 1-3 minutes and failed on retries.** The dead sync gate
-  meant claims raced an open relay socket; the relay also kept its
-  WhatsApp connection open until claim, so the edge could answer the app's
-  first connect with a 409. The gate is real now and the relay frees the
-  device slot the moment history settles, before the claim is served.
-- **Mid-sync drops no longer lose batches.** A channel drop during
-  `syncing` resumes the same capture (bounded restarts, storage preserved)
-  instead of falling into the pairing-reconnect path; a 75s quiet check in
-  the durable alarm covers DO timer eviction.
-- **Stale engine sockets.** A credential handoff or explicit reconnect now
-  interrupts an already-open core cycle instead of waiting for it to die
-  ("reconnect requested"); the app-side request path waits for the engine
-  port AND the WebSocket handshake instead of failing the first UI call.
-- **One-time prekeys survive failed decryptions.** The lookup no longer
-  deletes the key before Signal successfully authenticates the
-  PreKeyMessage — a transient delivery stays retryable; the key is
-  consumed only after plaintext is established.
-- **Dock geometry.** The floating dock keeps its distance from both screen
-  edges (72% width cap), the selected lens sits centered under the icon
-  with its own glass panel, the softer specular no longer reads as a light
-  streak, and the navigation divider line is transparent on older Androids.
+## Fixed
+
+- **Pairing codes issue again.** Relay upgraded baileys 7.2.0 → 7.2.3:
+  protocol version `[2, 3000, 1058448691]`, the new companion-platform
+  fields via `getPairingCodePlatform`, the one-byte pairing nonce, and
+  stronger keep-alive during pairing. Connections hold; the pairing IQ
+  round-trips — the 428 mass-termination is gone.
+- **No more "null" on screen.** The relay emits strings, never JSON null
+  (`code`, `error`, `pairError`, `jid`, `name`, `phone`); the worker entry
+  no longer re-nullifies the Durable Object's empty strings; the app
+  filters every relay string through a null-text guard before display or
+  persistence, and clears a stale saved `"null"` code on relaunch.
+- **Rate limits fail fast, in plain words.** WhatsApp rate-limits pairing
+  requests per number; the relay stops hammering immediately on
+  `rate-overlimit` / `not-registered` and the app shows:
+  "WhatsApp is rate-limiting pairing — wait a few minutes, then get a new
+  code."
+- **Verified live.** Relay redeployed to exwa-relay.orubus.workers.dev and
+  smoke-tested: sessions open, the pairing IQ reaches WhatsApp and returns
+  the refusal an unregistered test number deserves — a round-trip the old
+  relay never survived to see. Native core 28/28 tests green; both release
+  APKs build and sign (CN=Orubus AI).
+
+## Install
+
+- In-app OTA: Settings → Updates (or re-open the app; v0.2.5 prompts the
+  patch automatically).
+- Direct: download `exwa-0.2.5.1.apk` below — sha256 pinned in
+  exwa.pages.dev/ota/latest.json.
+- Fresh identity (per-package state went sick): `exwa2-0.2.5.1.apk` installs
+  alongside as a second, clean package.
