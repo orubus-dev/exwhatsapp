@@ -478,7 +478,7 @@ private fun FloatingTabBar(
             )
             Box(
                 Modifier
-                    .offset(x = blobX)
+                    .offset(x = blobX, y = 3.dp)
                     .size(42.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(accent.copy(alpha = if (darkTheme) 0.20f else 0.14f))
