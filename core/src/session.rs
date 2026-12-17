@@ -2976,6 +2976,7 @@ fn handle_receipt(shared: &Arc<Shared>, node: &proto::Node) {
 mod relay_handoff_tests {
     use super::*;
     use crate::store::Store;
+    use prost::Message as _;
 
     /// The adopted session must install the relay's one-time prekeys: without
     /// them every inbound PreKeyMessage (first contact message, retry
