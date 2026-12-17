@@ -86,9 +86,9 @@ object CoreBus {
         val ctx = appCtx ?: return
         val port = withContext(Dispatchers.IO) { readEnginePort(ctx) }
         if (port <= 0) {
-            // engine down (or starting) — drop a dead socket so `connected`
-            // tells the truth; events fall back to the idle flow
-            if (attached != null && attached?.isConnected != true) detach()
+            // Engine is down or still starting. Drop the old transport;
+            // collectors remain on the stable process-wide event stream.
+            if (attached != null) detach()
             return
         }
         val cur = attached
