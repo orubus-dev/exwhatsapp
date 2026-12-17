@@ -1,9 +1,9 @@
 {
-  "version": "0.2.4",
-  "code": 14,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.4/exwa-0.2.4.apk",
-  "sha256": "0f673093f8e39bdc01ff856b11f577f853c6ffe98bbd2ce16d15a29a08451db1",
-  "sizeBytes": 13757928,
-  "notes": "Confluence — the sync actually lands. The relay's session handoff now carries the one-time prekeys (the keys every inbound PreKeyMessage is encrypted to): first messages, chats, groups, communities, statuses, calls and history decrypt from the first connected minute. Retry receipts carry registration id + decryption error class, so the edge re-encrypts anything undecryptable and peer sessions rebuild organically. Media and history blobs verify their MAC again (HKDF class names + iv||ct layout). Liquid glass v3: every panel owns its graphics layer — real backdrop blur chained into an AGSL shader with lens refraction, dispersion and specular rim; no more glass-as-a-border. 13,757,928 B.",
+  "version": "0.2.5",
+  "code": 15,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.5/exwa-0.2.5.apk",
+  "sha256": "bbca3e51ed79e0b4c243cd8383e2509511ab11611f80ca63f1316554bbda5501",
+  "sizeBytes": 13812244,
+  "notes": "Undertow \u2014 the server carries the history. While you paste the code into WhatsApp, the relay stays linked and captures every history batch (chats, contacts, messages); only when the stream settles does it hand over, credentials AND history in one claim, so the app opens already fully synced \u2014 statuses, communities and calls ride the same handoff and keep flowing live. The sync you can see: live capture progress plus imported chat/message counts on landing. Liquid glass lens ported from BitChord (Kyant0/backdrop): seven-tap spectral dispersion, depth-tipped gradient, directional highlight \u2014 the iOS-26 prism edge. Fixed: linking no longer stalls 1-3 minutes or fails on retries (the dead sync gate is real now: 22s settle, 45s floor, 5-min ceiling, resume-without-losing-batches), stale engine sockets interrupted at handoff, prekeys survive failed decryptions, dock geometry. 13,812,244 B.",
   "minCode": 1
 }
