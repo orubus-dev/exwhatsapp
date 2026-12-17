@@ -18,6 +18,10 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Test session handoff and history
+        working-directory: relay
+        run: npm test
+
       - name: Install relay deps (postinstall patches baileys for workerd)
         working-directory: relay
         run: npm install --no-audit --no-fund

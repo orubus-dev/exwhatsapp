@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,7 +35,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-fun CommunitiesScreen(openChat: (String) -> Unit = {}) {
+fun CommunitiesScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
     var groups by remember { mutableStateOf(listOf<Chat>()) }
 
     // real communities: every group chat the account syncs shows here
@@ -61,7 +62,7 @@ fun CommunitiesScreen(openChat: (String) -> Unit = {}) {
     Column(Modifier.fillMaxSize()) {
         ExwaTopBar(
             title = "Communities",
-            menuItems = listOf("New community" to {}, "Settings" to {})
+            onSettings = onSettings
         )
         if (groups.isEmpty()) {
             EmptyState("No groups yet — group chats arrive with history sync once your account is linked.")
@@ -80,7 +81,7 @@ fun CommunitiesScreen(openChat: (String) -> Unit = {}) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .clickable { openChat(g.id) }.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Avatar(g.name.ifBlank { g.id }, accentIndex = g.id.hashCode())

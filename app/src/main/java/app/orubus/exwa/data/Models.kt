@@ -75,7 +75,11 @@ object Json {
                     kind = o.optString("kind", "text"),
                     deleted = o.optBoolean("deleted"),
                     viewOnce = o.optBoolean("viewOnce"),
-                    status = o.optString("status", "sent")
+                    status = o.optString("status", "sent"),
+                    meta = o.optString("meta"),
+                    sender = o.optString("sender"),
+                    edited = o.optBoolean("edited"),
+                    reactions = o.optString("reactions")
                 )
             )
         }

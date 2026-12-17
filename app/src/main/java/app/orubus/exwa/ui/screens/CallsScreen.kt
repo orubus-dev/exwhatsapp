@@ -42,7 +42,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-fun CallsScreen() {
+fun CallsScreen(onSettings: () -> Unit) {
     var filter by remember { mutableStateOf(0) }
     var calls by remember { mutableStateOf(listOf<Message>()) }
 
@@ -78,7 +78,7 @@ fun CallsScreen() {
     Column(Modifier.fillMaxSize()) {
         ExwaTopBar(
             title = "Calls",
-            menuItems = listOf("Call history" to {}, "Settings" to {})
+            onSettings = onSettings
         )
         FilterChips(listOf("All", "Missed", "Incoming", "Outgoing"), filter) { filter = it }
         Spacer(Modifier.height(4.dp))

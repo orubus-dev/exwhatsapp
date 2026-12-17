@@ -118,14 +118,14 @@ class ExEngineService : Service() {
                     app.orubus.exwa.engine.CrashNet.log(
                         "engine.start: native core UNAVAILABLE — ${ExwaCore.loadErrorText}"
                     )
-                } else repeat(3) { attempt ->
+                } else for (attempt in 0 until 3) {
                     val t0 = android.os.SystemClock.elapsedRealtime()
                     port = runCatching { ExwaCore.start(configJson(waVersion)) }.getOrElse { -1 }
                     app.orubus.exwa.engine.CrashNet.log(
                         "engine.start attempt=$attempt port=$port " +
                             "took=${android.os.SystemClock.elapsedRealtime() - t0}ms"
                     )
-                    if (port > 0) return@repeat
+                    if (port > 0) break
                     kotlinx.coroutines.delay(700L * (attempt + 1))
                 }
 

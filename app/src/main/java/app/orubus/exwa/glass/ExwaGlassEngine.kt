@@ -176,7 +176,13 @@ fun Modifier.exwaLiquidGlass(
             val tint = if (style.tint == Color.Unspecified) Color.White.copy(alpha = 0.07f) else style.tint
 
             onDrawWithContent {
-                if (state.recording) return@onDrawWithContent // panels are not their own backdrop
+                if (state.recording) {
+                    // A scroll container may cache this pass in a RenderNode.
+                    // Keep its children visible without sampling our own layer.
+                    drawPath(path, Color.White.copy(alpha = style.fallbackAlpha.coerceIn(0.08f, 0.45f)))
+                    drawContent()
+                    return@onDrawWithContent
+                }
                 val pc = coords.value
                 val rc = state.rootCoordinates
                 var drawn = false
@@ -322,7 +328,7 @@ float4 main(float2 fragCoord) {
 
     // ---- living wobble — subtle, rim-weighted so the interior stays stable
     float w1 = sin(p.y * 0.016 + uTime * 0.9) * cos(p.x * 0.012 - uTime * 0.7);
-    float2 wob = float2(w1, -w1) * uFlow * (0.30 + 0.70 * band);
+    float2 wob = float2(w1, -w1) * uFlow * (1.0 - 0.70 * band);
 
     // ---- sampling (refraction, Kyant0 lens core) -------------------------
     float2 safeMax = max(uLayerSize - float2(1.0), float2(1.0));
@@ -367,11 +373,14 @@ float4 main(float2 fragCoord) {
     // ---- directional highlight (Kyant0) — light from the top-left, Plus ----
     float2 n = gradSdRRect(c, h, gradRadius);
     float dh = dot(n, normalize(float2(-0.60, -0.80)));
-    float hl = pow(abs(dh), 2.0) * band * uSpec;
-    col.rgb += float3(hl * 0.45);
+    // Fade to zero before the SDF normal changes direction in the center.
+    float rim = 1.0 - smoothstep(0.0, min(0.55 * rh, 18.0), max(n_in, 0.0));
+    float hl = dh * dh * rim * uSpec;
+    col.rgb += float3(hl * 0.21);
 
     // bright hairline just inside the rim — the glass thickness cue
-    float hair = exp(-pow((n_in - 1.6) * 1.1, 2.0)) * 0.16 * uSpec;
+    float hairDistance = (n_in - 1.6) * 1.1;
+    float hair = exp(-hairDistance * hairDistance) * 0.16 * uSpec;
     col.rgb += float3(hair);
 
     // ---- inner shadow along the top seam (light enters from the top) ------
@@ -382,6 +391,6 @@ float4 main(float2 fragCoord) {
     float grain = fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453);
     col.rgb += float3((grain - 0.5) * 0.010);
 
-    return col;
+    return float4(clamp(col.rgb, 0.0, 1.0), 1.0);
 }
 """

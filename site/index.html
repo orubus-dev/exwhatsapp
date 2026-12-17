@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>exwa — WhatsApp, actually yours.</title>
-<meta name="description" content="exwa is a real linked-device WhatsApp client for Android with a Rust core. End-to-end encrypted, everything on-device. History sync, anti-delete, view-once bypass, ghost receipts, glass UI. No servers, no telemetry.">
+<meta name="description" content="exwa is an Android companion client with a Rust engine, server-assisted linking and optional Orubus AI chat.">
 <meta name="theme-color" content="#0A0B0D">
 <meta name="color-scheme" content="dark">
 <meta property="og:title" content="exwa — WhatsApp, actually yours.">
-<meta property="og:description" content="A real linked-device WhatsApp client with a Rust core. End-to-end encrypted, everything on-device.">
+<meta property="og:description" content="An Android companion with server-assisted linking and a Rust engine that runs on your phone.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://exwa.pages.dev/">
 <meta property="og:site_name" content="exwa">
@@ -117,7 +117,7 @@ h3{font-weight:700}
       <div class="hero-copy">
         <p class="kicker mono">exwa · an Orubus project</p>
         <h1 class="">WhatsApp,<br><span class="accent">actually yours.</span></h1>
-        <p class="lede">A real linked-device WhatsApp client with a Rust core. End-to-end encrypted, everything on-device.</p>
+        <p class="lede">An Android companion with server-assisted linking and a Rust engine that runs on your phone.</p>
         <div class="actions">
           <a class="btn btn-primary" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener"><svg class="bic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-dl"/></svg>Download APK</a>
           <a class="btn btn-ghost" href="/link">Link your number</a>
@@ -127,7 +127,7 @@ h3{font-weight:700}
           <li>Rust core</li>
           <li>Signal-protocol E2E</li>
           <li>On-device</li>
-          <li>No telemetry</li>
+          <li>Pairing relay</li>
         </ul>
       </div>
       <div class="hero-visual" aria-hidden="false">
@@ -175,27 +175,27 @@ h3{font-weight:700}
   <!-- ============================== features ============================== -->
   <section class="sec" id="features">
     <div class="wrap">
-      <p class="kicker mono">0.2.5 — Undertow</p>
-      <h2 class="">Every stream lands.</h2>
-      <p class="lede">Undertow is the release where the server does the deep work: while you paste the code into WhatsApp, the relay stays linked and captures your entire message history — then hands the app a session that is already fully synced.</p>
+      <p class="kicker mono">0.2.6 — Moonrise preview</p>
+      <h2 class="">From pairing to chats.</h2>
+      <p class="lede">The relay holds the connection while you enter the pairing code in WhatsApp. Return to exwa to import available messages and check your sync summary.</p>
       <div class="grid" id="feature-grid">
         <article class="card">
           <span class="card-num mono">01</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cpu"/></svg></div>
           <h3>Rust core</h3>
-          <p>The whole WhatsApp session is native Rust — Noise handshake, Signal protocol, SQLite session store. No webview, no browser engine pretending.</p>
+          <p>After linking, the native engine connects directly to WhatsApp and stores messages in SQLite.</p>
         </article>
         <article class="card">
           <span class="card-num mono">02</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-lock"/></svg></div>
           <h3>End-to-end encrypted</h3>
-          <p>Full Signal-protocol messaging: send and receive, and groups via sender keys. Your keys never leave the device.</p>
+          <p>The relay acts as the linked endpoint during pairing and can read incoming messages until the phone takes over.</p>
         </article>
         <article class="card">
           <span class="card-num mono">03</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sync"/></svg></div>
-          <h3>Sync that actually lands</h3>
-          <p>The relay hands over the full key set at claim — one-time prekeys included — so the very first message from every contact decrypts. Chats, groups, communities, statuses, calls and media keep flowing; anything undecryptable comes back re-encrypted on a retry receipt and lands anyway.</p>
+          <h3>History import</h3>
+          <p>Moonrise reports the number of imported messages. A partial sync warning appears when the relay reaches the transfer limit or the app imports fewer records than it received.</p>
         </article>
         <article class="card">
           <span class="card-num mono">04</span>
@@ -230,8 +230,8 @@ h3{font-weight:700}
         <article class="card">
           <span class="card-num mono">09</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-type"/></svg></div>
-          <h3>Status length bypass</h3>
-          <p>Write statuses past the official character limit. The words fit.</p>
+          <h3>Status drafts</h3>
+          <p>Compose text in Updates and confirm your audience in WhatsApp.</p>
         </article>
         <article class="card">
           <span class="card-num mono">10</span>
@@ -333,23 +333,22 @@ h3{font-weight:700}
   <section class="sec paper-sec" id="privacy">
     <div class="wrap">
       <p class="kicker mono">Privacy</p>
-      <h2 class="">Nothing leaves your phone.</h2>
-      <p class="lede">exwa talks to WhatsApp directly. There is no exwa server, no relay, no account to create.</p>
+      <h2 class="">Where your messages go</h2>
+      <p class="lede">Linking temporarily gives the exwa relay access to your session and readable history. Only link your own account.</p>
       <div class="priv-grid">
         <div class="priv">
-          <h3>No middleman servers</h3>
-          <p>Your session connects straight to WhatsApp's own infrastructure. There is no exwa backend — there is nothing to breach.</p>
+          <h3>During linking</h3>
+          <p>The relay holds the session while you switch apps. Return to exwa to import it. Never share a pairing or handoff code.</p>
         </div>
         <div class="priv">
-          <h3>No telemetry</h3>
-          <p>No analytics, no crash uploads, no identifiers. CrashNet reports stay on the device — yours to read, copy, or delete.</p>
+          <h3>After handoff</h3>
+          <p>The relay clears its temporary session data on claim, cancellation or expiry. The phone keeps a local copy of imported chats.</p>
         </div>
         <div class="priv">
-          <h3>Loopback-only API</h3>
-          <p>The local API exwa's UI speaks to is bound to <span class="mono pkg">127.0.0.1</span>. Unreachable from the network, by anyone, ever.</p>
+          <h3>Optional AI chat</h3>
+          <p>Review the text before pressing Send. Orubus can save your prompts and answers. Check important details yourself.</p>
         </div>
       </div>
-      <p class="priv-line mono">listener → 127.0.0.1 · nothing else</p>
     </div>
   </section>
 

@@ -31,12 +31,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.Brush
+import app.orubus.exwa.ui.screens.OrubusScreen
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Groups
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material3.Icon
@@ -161,6 +165,12 @@ class MainActivity : ComponentActivity() {
             val wizardDone by prefs.wizardDone.collectAsStateWithLifecycle(initialValue = true)
             val uiMode by prefs.uiMode.collectAsStateWithLifecycle(initialValue = "glass")
 
+            val light = darkMode == "light" || (darkMode == "system" && !androidx.compose.foundation.isSystemInDarkTheme())
+            androidx.compose.runtime.SideEffect {
+                val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = light && linked
+                bars.isAppearanceLightNavigationBars = light || !linked
+            }
             ExwaTheme(accent = Accent.byId(accentId), darkMode = darkMode) {
                 Root(
                     linked = linked,
@@ -203,12 +213,11 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
         }
     }
 
-    // ---- the post-link moment -------------------------------------------
-    // "Turn off notifications on your main WhatsApp and enjoy WhatsApp like
-    // never before" — shown exactly once, right after the account links.
+    // Show the actual import result once after linking.
     val celebrated by prefs.celebrated.collectAsStateWithLifecycle(initialValue = true)
     if (linked && !celebrated) {
-        LinkCelebration(onDone = { rememberCelebrated(prefs) })
+        val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
+        LinkCelebration(summary, onDone = { rememberCelebrated(prefs) })
     }
 }
 
@@ -229,7 +238,7 @@ private fun rememberCelebrated(prefs: ExwaPrefs) {
 }
 
 @Composable
-private fun LinkCelebration(onDone: () -> Unit) {
+private fun LinkCelebration(summary: String, onDone: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
         Modifier
@@ -243,6 +252,7 @@ private fun LinkCelebration(onDone: () -> Unit) {
                 .padding(26.dp)
                 .fillMaxWidth()
                 .glassPanel(RoundedCornerShape(26.dp), dark = true, intensity = 1.2f)
+                .background(Color(0xEB171A20), RoundedCornerShape(26.dp))
                 .padding(26.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -269,7 +279,7 @@ private fun LinkCelebration(onDone: () -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "Turn off notifications on your main WhatsApp and enjoy WhatsApp like never before.",
+                summary.ifBlank { "Your device is linked. Check your chats for new messages." },
                 fontSize = 13.5.sp,
                 lineHeight = 19.sp,
                 color = Color.White.copy(alpha = 0.74f),
@@ -299,19 +309,17 @@ private fun LinkCelebration(onDone: () -> Unit) {
 @Composable
 private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     // the app resumes on the tab the user left — part of the exit snapshot
-    val savedTab by prefs.uiTab.collectAsStateWithLifecycle(initialValue = 0)
     var current by remember { mutableIntStateOf(0) }
     var restoredTab by remember { mutableStateOf(false) }
     var openChatId by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(savedTab) {
-        if (!restoredTab) {
-            current = savedTab.coerceIn(0, 4)
-            restoredTab = true
-        }
+    var settings by remember { mutableStateOf(false) }
+    var aiDraft by remember { mutableStateOf<String?>(null) }
+    val openSettings = { settings = true }
+    LaunchedEffect(prefs) {
+        current = prefs.uiTab.first().takeIf { it in 0..3 } ?: 0
+        restoredTab = true
     }
 
-    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val glass = uiMode != "material"
 
@@ -334,7 +342,7 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     }
 
     // snapshot: remember the tab for the next launch
-    LaunchedEffect(current) {
+    LaunchedEffect(current, restoredTab) {
         if (restoredTab) prefs.setUiTab(current)
     }
 
@@ -342,27 +350,16 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
         TabSpec("Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline),
         TabSpec("Updates", Icons.Filled.Update, Icons.Outlined.Update),
         TabSpec("Communities", Icons.Filled.Groups, Icons.Outlined.Groups),
-        TabSpec("Calls", Icons.Filled.Phone, Icons.Outlined.Phone),
-        TabSpec("You", Icons.Filled.Person, Icons.Outlined.Person)
+        TabSpec("Calls", Icons.Filled.Phone, Icons.Outlined.Phone)
     )
-
-    val screen: @Composable (Int) -> Unit = { idx ->
-        when (idx) {
-            0 -> ChatsScreen(openChat = { openChatId = it })
-            1 -> UpdatesScreen(prefs)
-            2 -> CommunitiesScreen(openChat = { openChatId = it })
-            3 -> CallsScreen()
-            else -> YouScreen(prefs = prefs)
-        }
-    }
-
     val inChat = openChatId != null
-
-    // the back button NAVIGATES, never nukes the app: inside a chat it steps
-    // back to the list, on any other tab it steps back to Chats, and only
-    // Chats itself lets the system do its thing
-    BackHandler(enabled = inChat || current != 0) {
-        if (inChat) openChatId = null else current = 0
+    BackHandler(enabled = settings || aiDraft != null || inChat || current != 0) {
+        when {
+            aiDraft != null -> aiDraft = null
+            settings -> settings = false
+            inChat -> openChatId = null
+            else -> current = 0
+        }
     }
 
     // Hidden Chat Vault: opening a vaulted chat requires the device
@@ -383,31 +380,48 @@ private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
-            if (inChat) {
-                ChatScreen(chatId = openChatId ?: "", prefs = prefs, onBack = { openChatId = null })
-            } else {
-                Box(Modifier.padding(bottom = 72.dp)) { screen(current) }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        val dark = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
+        when {
+            aiDraft != null -> OrubusScreen(prefs, aiDraft.orEmpty()) { aiDraft = null }
+            settings -> YouScreen(prefs) { settings = false }
+            inChat -> ChatScreen(openChatId.orEmpty(), prefs, { openChatId = null }, { aiDraft = it })
+            else -> {
+                Box(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = if (current == 0) 0.dp else 82.dp)
+                    .then(if (current == 0) Modifier else Modifier.statusBarsPadding())) {
+                    when (current) {
+                        0 -> ChatsScreen({ openChatId = it }, openSettings)
+                        1 -> UpdatesScreen(prefs, openSettings)
+                        2 -> CommunitiesScreen({ openChatId = it }, openSettings)
+                        3 -> CallsScreen(openSettings)
+                    }
+                }
+                if (current == 0) {
+                    val bg = MaterialTheme.colorScheme.background
+                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                        .height(106.dp).background(Brush.verticalGradient(
+                            listOf(bg.copy(alpha = 0f), bg.copy(alpha = 0.68f), bg))))
+                }
+                Row(
+                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                        .widthIn(max = 460.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FloatingTabBar(tabs, current, MaterialTheme.colorScheme.primary, glass, dark,
+                        Modifier.weight(1f)) { current = it }
+                    val lens = if (glass) Modifier.glassPanel(CircleShape, dark = dark,
+                        intensity = 0.88f, blur = 14.dp, edgeWidth = 9.dp, distort = 7.dp)
+                        else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                    Box(Modifier.size(60.dp).clip(CircleShape).then(lens)
+                        .background(if (dark) Color(0xC71C1E28) else Color(0xCCF1F4FF))
+                        .background(Brush.linearGradient(listOf(Color(0x406F9EFF), Color(0x406F44FF), Color(0x4071F8DF))))
+                        .clickable(role = Role.Button) { aiDraft = "" }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.AutoAwesome, "Orubus AI", Modifier.size(28.dp),
+                            tint = if (dark) Color(0xFFD5CCFF) else Color(0xFF4625A5))
+                    }
+                }
             }
-        }
-
-        // ---- the floating glass tab bar — iOS WhatsApp's pill --------------
-        if (!inChat) {
-            FloatingTabBar(
-                tabs = tabs,
-                selected = current,
-                accent = MaterialTheme.colorScheme.primary,
-                glass = glass,
-                darkTheme = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme()),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth(0.72f)
-                    .widthIn(max = 360.dp)
-                    .navigationBarsPadding()
-                    .padding(bottom = 12.dp),
-                onSelect = { current = it }
-            )
         }
     }
 }
@@ -449,7 +463,7 @@ private fun FloatingTabBar(
         CoreBus.events.collect { ev ->
             when (ev.optString("event")) {
                 "socket.opened" -> refresh()
-                "message.new", "message.raw" -> refresh()
+                "message.new", "message.raw", "chats.updated", "history.progress" -> refresh()
             }
         }
     }
@@ -457,7 +471,7 @@ private fun FloatingTabBar(
     Box(
         modifier
     ) {
-        val shape = RoundedCornerShape(24.dp)
+        val shape = RoundedCornerShape(32.dp)
         val base = if (glass) {
             // liquid material: one element, real blur + refraction from the
             // glass engine, tinted to follow the theme — never a black slab
@@ -477,33 +491,27 @@ private fun FloatingTabBar(
                 shape
             )
         }
-        BoxWithConstraints(base.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+        BoxWithConstraints(base.fillMaxWidth()
+            .background(if (darkTheme) Color(0xCF151719) else Color(0xCFF7F8FC), shape)
+            .padding(4.dp)) {
             // ---- the liquid blob — the selected tab's pill glides with
             // spring physics under the icons; one element, no static fills
             val itemW = maxWidth / tabs.size
             val blobX by animateDpAsState(
-                targetValue = itemW * selected + (itemW - 34.dp) / 2,
+                targetValue = itemW * selected,
                 animationSpec = spring(dampingRatio = 0.62f, stiffness = 380f),
                 label = "tab-blob"
             )
-            val selectionShape = RoundedCornerShape(16.dp)
+            val selectionShape = RoundedCornerShape(28.dp)
             Box(
                 Modifier
-                    .offset(x = blobX, y = 3.dp)
-                    .size(34.dp)
+                    .offset(x = blobX)
+                    .width(itemW).height(52.dp)
                     .clip(selectionShape)
-                    .background(accent.copy(alpha = if (darkTheme) 0.12f else 0.09f), selectionShape)
-                    .glassPanel(
-                        selectionShape,
-                        dark = darkTheme,
-                        intensity = 0.9f,
-                        blur = 10.dp,
-                        edgeWidth = 8.dp,
-                        distort = 6.dp
-                    )
+                    .background(if (darkTheme) Color.Black.copy(alpha = 0.62f) else Color.White.copy(alpha = 0.85f))
             )
             Row(
-                Modifier.fillMaxWidth().height(40.dp),
+                Modifier.fillMaxWidth().height(52.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { i, tab ->
@@ -511,38 +519,22 @@ private fun FloatingTabBar(
                     Box(
                         Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(52.dp)
                             .clip(RoundedCornerShape(18.dp))
-                            .clickable { onSelect(i) },
+                            .selectable(selected = isSel, role = Role.Tab, onClick = { onSelect(i) }),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             if (isSel) tab.filled else tab.outlined,
                             contentDescription = tab.label,
-                            tint = if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
+                            tint = if (isSel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(25.dp)
                         )
                         // badges — only when there is something real to show
                         when (tab.label) {
                             "Chats" -> if (unreadTotal > 0) Badge(
                                 unreadTotal.toString(), accent,
                                 Modifier.align(Alignment.TopEnd)
-                            )
-                            "Updates" -> Box(
-                                Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 2.dp, y = (-1).dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(accent)
-                            )
-                            "You" -> Box(
-                                Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 2.dp, y = (-1).dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(accent)
                             )
                         }
                     }

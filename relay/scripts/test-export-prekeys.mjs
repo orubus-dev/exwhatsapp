@@ -1,86 +1,187 @@
-// Sanity test for PairDO.exportPreKeys value-shape handling.
-// The DO store holds `key:pre-key:{id}` entries written by baileys' signal
-// key store — the value shape varies across libsignal builds:
-//   { publicKey: Uint8Array, privateKey: Uint8Array }  (rust libsignal 7.x)
-//   { publicKey: Buffer, privateKey: Buffer }          (older)
-//   base64 strings                                      (jsonified storage)
-// The export MUST normalize every shape to {id, private: hex32}, skipping
-// junk — a missed shape means inbound pkmsg stays undecryptable.
+// Run production code against an ordered Map like Durable Object storage.
+// Stub only the external socket and protobuf boundary. No account or network.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { registerHooks } from 'node:module'
+import { SessionRegistry } from '../src/registry-do.js'
 
-class FakeStorage {
-  constructor() { this.map = new Map(); }
-  async get(k) { return this.map.get(k); }
-  async put(k, v) { this.map.set(k, v); }
-  async list({ prefix }) {
-    const keys = [...this.map.keys()].filter((k) => k.startsWith(prefix));
-    return { keys };
-  }
+const mock = `
+export default function socket() { throw Error('Unexpected network') }
+export const initAuthCreds = null, makeCacheableSignalKeyStore = null, Browsers = {}
+export const DisconnectReason = { loggedOut: 401 }
+export const proto = { WebMessageInfo: { encode: m => ({ finish: () => Buffer.from(m) }) } }
+`
+registerHooks({ resolve(spec, context, next) {
+  if (spec === 'baileys') return { url: 'data:text/javascript,' + encodeURIComponent(mock), shortCircuit: true }
+  return next(spec, context)
+} })
+const { PairDO } = await import('../src/pair-do.js')
+class Store extends Map {
+  async put(k,v) { this.set(k,v) }
+  async list({prefix}) { return new Map([...this].filter(([k]) => k.startsWith(prefix)).sort(([a],[b]) => a.localeCompare(b))) }
+  async deleteAll() { this.clear() }
+  async setAlarm(t) { this.deadline = t }
 }
-
-function hexOf(v) {
-  if (v == null) return '';
-  if (typeof v === 'string') {
-    if (/^[0-9a-fA-F]{64}$/.test(v)) return v.toLowerCase();
-    try { return Buffer.from(v, 'base64').toString('hex'); } catch (e) { return ''; }
-  }
-  if (v instanceof Uint8Array) return Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString('hex');
-  if (v && v.type === 'Buffer' && Array.isArray(v.data)) return Buffer.from(v.data).toString('hex');
-  if (typeof v === 'object' && typeof v.length === 'number') {
-    try { return Buffer.from(Object.values(v)).toString('hex'); } catch (e) { return ''; }
-  }
-  return '';
+function fresh() {
+  return new PairDO({storage: new Store(), blockConcurrencyWhile: fn => fn()}, {})
 }
-
-async function exportPreKeys(storage) {
-  const out = [];
-  const list = await storage.list({ prefix: 'key:pre-key:' });
-  for (const name of list.keys) {
-    const id = parseInt(name.slice('key:pre-key:'.length), 10);
-    if (!Number.isFinite(id) || id <= 0) continue;
-    const v = await storage.get(name);
-    if (v == null) continue;
-    let raw;
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      if ('privateKey' in v) raw = v.privateKey;
-      else if ('private' in v) raw = v.private;
-      else raw = v;
-    } else {
-      raw = v;
-    }
-    const priv = hexOf(raw);
-    if (priv && priv.length === 64) out.push({ id, private: priv });
+const claim = (pair, pin='123456') => pair.fetch(new Request('https://do/claim', {
+  method: 'POST', body: JSON.stringify({ pin })
+}))
+test('actual storage iterator supports multiple shapes and ignores removed entries',async () => {
+  const pair = fresh()
+  const bytes = new Uint8Array(32).fill(7)
+  const values = [{privateKey: bytes}, {private: bytes}, Buffer.from(bytes).toString('base64'),
+    {type:'Buffer',data:[...bytes]}, null, 'bad']
+  values.forEach((v,i) => pair.storage.set('key:pre-key:'+(i+1), v))
+  assert.deepEqual((await pair.exportPreKeys()).map(p=>p.id),[1,2,3,4])
+  assert.equal(await pair.nextPreKeyId(),7)
+})
+test('history round trip preserves ordering and contacts across storage batches',async () => {
+  const p=fresh()
+  const messages = Array.from({length:31},(_,i)=>String(i).padEnd(12000,'z'))
+  await p.storeHistoryBatch({ chats:[{id:'chat',conversationTimestamp:{low:50}}],messages })
+  await p.storeHistoryBatch({ contacts:[{id:'a',name:'A'}],messages:['last'] })
+  const history = await p.exportHistory()
+  assert.ok(history.batches >= 3)
+  assert.equal(history.chats[0].ts,50000)
+  assert.equal(history.contacts[0].name,'A')
+  assert.deepEqual(history.messages.map(m=>Buffer.from(m,'base64').toString()),[...messages,'last'])
+  assert.equal(history.partial,false)
+})
+test('overlarge record is reported and following records still import',async () => {
+  const p=fresh()
+  await p.storeHistoryBatch({messages:['z'.repeat(300000),'ok']})
+  const h=await p.exportHistory()
+  assert.equal(h.partial,true)
+  assert.equal(h.messages.length,1)
+})
+test('failed read preserves history, concurrent claim has only one winner',async () => {
+  const p=fresh()
+  p.phase='linked'
+  p.pin='123456'
+  p.exportCreds=async()=>({fixture:true})
+  await p.storeHistoryBatch({messages:['one']})
+  assert.equal((await claim(p,'999999')).status,403)
+  const key='history:batch:00000000'
+  const saved = p.storage.get(key)
+  p.storage.delete(key)
+  assert.equal((await claim(p)).status,503)
+  assert.equal(p.phase,'linked')
+  p.storage.set(key,saved)
+  const responses=await Promise.all([claim(p),claim(p)])
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409])
+  assert.equal((await responses.find(r=>r.ok).json()).history.messages.length,1)
+  assert.equal(p.storage.size,0)
+  assert.equal((await claim(p)).status,410)
+})
+test('alarm leaves a healthy pairing socket intact and expiry clears storage',async () => {
+  const p=fresh()
+  p.phase='waiting'
+  p.startedAt=Date.now()
+  p.sock={end(){}}
+  p.ensureSocket=()=>assert.fail('alarm replaced the pairing socket')
+  await p.alarm()
+  p.startedAt-=610000
+  await p.alarm()
+  assert.equal(p.phase,'expired')
+  assert.equal(p.sock,null)
+})
+test('cancel during a pending write cannot reopen a channel',async () => {
+  const p=fresh()
+  p.phase='syncing'
+  let done
+  p.historyWrite=new Promise(resolve=>{done=resolve})
+  const finish=p.finishHistorySync('test')
+  const cancel=p.fetch(new Request('https://do/cancel',{method:'POST'}))
+  done()
+  await Promise.all([finish,cancel])
+  assert.equal(p.phase,'canceled')
+  assert.equal(p.storage.size,0)
+})
+test('a second caller cannot obtain another device’s pending or linked handoff',async () => {
+  const storage=new Store()
+  const registry=new SessionRegistry({storage},{})
+  registry.pairDO=()=>({fetch:async()=>Response.json({phase:'linked',code:'dummy'})})
+  for (const started of [false,true]) {
+    storage.set('phone:fixture',{sid:'secret',pin:'123456',createdAt:Date.now(),started})
+    const result=await registry.begin('fixture')
+    assert.equal(result.ok,false)
+    for (const name of ['sid','pin','code']) assert.ok(!(name in result))
   }
-  out.sort((a, b) => a.id - b.id);
-  return out;
-}
-
-(async () => {
-  const storage = new FakeStorage();
-  const raw32 = (n) => Uint8Array.from({ length: 32 }, (_, i) => (i + n) % 256);
-
-  // shape A: rust libsignal {publicKey, privateKey} Uint8Arrays
-  await storage.put('key:pre-key:1', { publicKey: raw32(1), privateKey: raw32(2) });
-  // shape B: JSON-revived {type:'Buffer',data:[...]} private only
-  await storage.put('key:pre-key:2', { type: 'Buffer', data: Array.from(raw32(3)) });
-  // shape C: base64 string value
-  await storage.put('key:pre-key:3', Buffer.from(raw32(4)).toString('base64'));
-  // shape D: hex string passthrough
-  await storage.put('key:pre-key:4', Buffer.from(raw32(5)).toString('hex'));
-  // junk that must be skipped
-  await storage.put('key:pre-key:5', { privateKey: 'zz' });
-  await storage.put('key:pre-key:0', { privateKey: raw32(9) }); // id 0 filtered
-  await storage.put('key:pre-key:signed', { privateKey: raw32(9) }); // non-numeric id filtered
-  await storage.put('key:pre-key:6', null);
-
-  const exported = await exportPreKeys(storage);
-  console.log(JSON.stringify(exported.map((e) => e.id)));
-
-  const expect = (cond, msg) => { if (!cond) { console.error('FAIL:', msg); process.exit(1); } };
-  expect(exported.length === 4, `expected 4 prekeys, got ${exported.length}`);
-  expect(exported[0].id === 1 && exported[0].private === Buffer.from(raw32(2)).toString('hex'), 'shape A privateKey');
-  expect(exported[1].id === 2 && exported[1].private === Buffer.from(raw32(3)).toString('hex'), 'shape B Buffer-json');
-  expect(exported[2].id === 3 && exported[2].private === Buffer.from(raw32(4)).toString('hex'), 'shape C base64');
-  expect(exported[3].id === 4 && exported[3].private === Buffer.from(raw32(5)).toString('hex'), 'shape D hex');
-  expect(!exported.some((e) => e.id === 5), 'junk skipped');
-  console.log('exportPreKeys shapes: ALL PASS');
-})();
+})
+test('a linked channel stays open and drains pending writes before transfer',async () => {
+  const p=fresh()
+  p.phase='syncing'
+  p.pin='123456'
+  let ended=false
+  p.sock={end:async()=>{ended=true}}
+  p.exportCreds=async()=>({fixture:true})
+  await p.storeHistoryBatch({messages:['first']})
+  await p.finishHistorySync('quiet')
+  assert.equal(p.phase,'linked')
+  assert.equal(ended,false)
+  p.historyWrite=Promise.resolve().then(()=>p.storeHistoryBatch({messages:['second']}))
+  const response=await claim(p)
+  assert.equal(ended,true)
+  assert.equal((await response.json()).history.messages.length,2)
+})
+test('an expired claim fails even if the alarm is late',async () => {
+  const p=fresh()
+  p.phase='linked'
+  p.pin='123456'
+  p.linkedAt=Date.now()-31*60_000
+  await p.storeHistoryBatch({messages:['one']})
+  assert.equal((await claim(p)).status,410)
+  assert.equal(p.storage.size,0)
+})
+test('a failed write cannot produce a successful empty transfer',async () => {
+  const p=fresh()
+  p.phase='syncing'
+  p.historyError=true
+  await p.finishHistorySync('quiet')
+  assert.equal(p.phase,'failed')
+  assert.equal(p.storage.size,0)
+})
+test('v2 polling uses POST, rejects malformed ids, and does not cache responses',async () => {
+  const worker=(await import('../src/index.js')).default
+  const env={PAIR_DO:{idFromName:key=>key,get:key=>({fetch:async()=>Response.json({ok:true,phase:'syncing'})})}}
+  const url='https://worker/pair/v2/state'
+  assert.equal((await worker.fetch(new Request(url),env,{})).status,405)
+  const req=sid=>new Request(url,{method:'POST',body:JSON.stringify({sid})})
+  assert.equal((await worker.fetch(req('0'.repeat(16)),env,{})).status,400)
+  const r=await worker.fetch(req('1'.repeat(32)),env,{})
+  assert.equal(r.headers.get('cache-control'),'no-store')
+  assert.equal((await r.json()).phase,'syncing')
+})
+test('a reconnect gap is distinct from an expired code', () => {
+  const p=fresh()
+  p.phase='waiting'
+  p.codeAt=Date.now()-120000
+  assert.equal(p.snapshot().codeExpired,false)
+  p.code='TESTONLY'
+  assert.equal(p.snapshot().codeExpired,true)
+  assert.equal(p.snapshot().code,'')
+})
+test('repeated bad handoff pins close the socket and remove stored records', async () => {
+  const p=fresh()
+  p.phase='linked'
+  p.pin='123456'
+  p.phone='test'
+  let closed=false
+  p.sock={end:async()=>{closed=true}}
+  await p.storeHistoryBatch({messages:['example']})
+  for(let i=0;i<5;i++) assert.equal((await claim(p,'000000')).status,403)
+  assert.equal(p.phase,'failed')
+  assert.equal(closed,true)
+  assert.equal(p.storage.size,0)
+  assert.equal(p.pin,null)
+  assert.equal(p.snapshot().phone,'')
+})
+test('an interrupted batch cannot become a silent empty import', async () => {
+  const p=fresh()
+  await p.storeHistoryBatch({messages:['first']})
+  await p.storeHistoryBatch({messages:['second']})
+  p.storage.delete('history:batch:00000000')
+  await assert.rejects(p.exportHistory(), /Incomplete history/)
+})

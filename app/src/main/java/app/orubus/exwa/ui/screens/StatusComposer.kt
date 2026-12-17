@@ -37,15 +37,9 @@ import app.orubus.exwa.ui.glass.glassPanel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-/**
- * Status composer with the exwa quality + length bypass:
- * text longer than the WhatsApp limit is chunked through the core's
- * long-status pipeline, media is pre-encoded at max quality so the
- * server never re-compresses it.
- */
 @Composable
 fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs? = null) {
-    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     var text by remember { mutableStateOf("") }
     // snapshot: restore + save the draft while the composer is alive
     val savedDraft = prefs?.draftStatus?.collectAsStateWithLifecycle(initialValue = "")?.value ?: ""
@@ -56,9 +50,7 @@ fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs? = null) {
             prefs.setStatusDraft(text)
         }
     }
-    var posting by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
-    var bypass by remember { mutableStateOf(true) }
 
     Column(
         Modifier
@@ -79,7 +71,7 @@ fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs? = null) {
         OutlinedTextField(
             value = text,
             onValueChange = { text = it },
-            placeholder = { Text("What's on your mind? No length limit.") },
+            placeholder = { Text("What's on your mind?") },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(140.dp),
@@ -87,15 +79,8 @@ fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs? = null) {
         )
 
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(checked = bypass, onCheckedChange = { bypass = it })
-            Spacer(Modifier.size(10.dp))
-            Text(
-                "quality + length bypass",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        Text("Choose My status in WhatsApp, check your audience and confirm there.",
+            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         result?.let {
             Spacer(Modifier.height(8.dp))
@@ -112,30 +97,23 @@ fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs? = null) {
             Spacer(Modifier.size(10.dp))
             Button(
                 onClick = {
-                    posting = true
-                    scope.launch {
-                        try {
-                            val res = CoreBus.request(
-                                "status.post",
-                                JSONObject()
-                                    .put("text", text)
-                                    .put("bypass", bypass)
-                            )
-                            result = if (res.optBoolean("ok")) "posted to status ✓"
-                            else res.optString("error", "failed")
-                        } catch (t: Throwable) {
-                            result = t.message ?: "engine not ready"
-                        }
-                        posting = false
+                    val share = android.content.Intent(android.content.Intent.ACTION_SEND)
+                        .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, text)
+                        .setPackage("com.whatsapp")
+                    result = try {
+                        context.startActivity(share)
+                        "Finish in WhatsApp. Your draft stays here."
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        "Install WhatsApp to share this status."
                     }
                 },
-                enabled = text.isNotBlank() && !posting,
+                enabled = text.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 modifier = Modifier.weight(1f)
-            ) { Text(if (posting) "Posting…" else "Post") }
+            ) { Text("Continue") }
         }
     }
 }

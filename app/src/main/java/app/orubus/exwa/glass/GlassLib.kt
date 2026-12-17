@@ -86,12 +86,12 @@ fun Modifier.glassPanel(
     dark: Boolean = true,
     intensity: Float = 1.0f,
     blur: Dp = 18.dp,
-    edgeWidth: Dp = 26.dp,
-    distort: Dp = 26.dp
+    edgeWidth: Dp = 12.dp,
+    distort: Dp = 8.dp
 ): Modifier {
     val style = GlassStyle(
         blur = blur,
-        // the v0.2.3 lens: a 26dp band at the rim where the backdrop is
+        // the refraction band at the rim where the backdrop is
         // bent by the circle-map refraction curve, channels split by
         // dispersion, specular rim wrapped on the true SDF — this is the
         // "liquid" in liquid glass
@@ -186,6 +186,8 @@ fun GlassButton(
                 dark = dark,
                 intensity = if (enabled) 1.1f else 0.7f
             )
+            .background(if (enabled) accent.copy(alpha = 0.78f) else Color.Transparent,
+                RoundedCornerShape(ExwaGlass.radiusPill))
             .edgeGlow(if (enabled) accent else Color.Transparent, RoundedCornerShape(ExwaGlass.radiusPill))
             .clip(RoundedCornerShape(ExwaGlass.radiusPill))
             .clickable(
@@ -208,7 +210,7 @@ fun GlassButton(
                 label,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (enabled) MaterialTheme.colorScheme.onBackground
+                color = if (enabled) MaterialTheme.colorScheme.onPrimary
                         else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

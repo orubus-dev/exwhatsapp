@@ -5,9 +5,9 @@
 <h1 align="center">exwa</h1>
 
 <p align="center">
-  <b>WhatsApp on your terms — one Android app, one Rust engine, everything on your phone.</b><br>
+  <b>WhatsApp on your terms — one Android app, one Rust engine, server-assisted linking.</b><br>
   Link with a pairing code instead of a QR scanner — the channel is held open
-  by the relay, so leaving the app while you paste the code can't kill the link.
+  by the relay, so you can switch to WhatsApp to enter the code.
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.2.4_Confluence-5865F2?style=flat-square"></a>
+  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/preview-v0.2.6_Moonrise-5865F2?style=flat-square"></a>
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-14181F?style=flat-square">
   <img alt="core" src="https://img.shields.io/badge/core-Rust%20%2B%20JNI-DEA584?style=flat-square">
   <img alt="ui" src="https://img.shields.io/badge/UI-Jetpack%20Compose-5865F2?style=flat-square">
@@ -32,20 +32,11 @@
 
 ## What is exwa?
 
-exwa is a native Android companion client for WhatsApp built on the official
-multidevice protocol. Your WhatsApp account links to exwa the same way it
-links to WhatsApp Web — except exwa runs the whole session inside the app: a
-Rust engine compiled into the APK speaks the Noise handshake, the binary-node
-protocol and the Signal-style key exchange directly with WhatsApp's edge
-servers. No QR scanner on another screen. No desktop browser. No middleman
-server.
-
-Type your phone number, the relay on exwa.pages.dev opens a real WhatsApp
-companion connection and shows the linking code, you paste it into WhatsApp →
-Linked devices — and the channel stays alive on the server the whole time, so
-"something went wrong" can't happen. When WhatsApp accepts, the finished
-session is handed to the app exactly once and lives in your pocket from then
-on.
+exwa is an independent Android companion client. The Baileys relay opens
+a linked-device session, receives readable history, and transfers it to
+the phone. The Rust engine then connects directly to WhatsApp. The phone
+and relay need compatible versions. See [Moonrise testing notes](MOONRISE.md)
+before using this development build.
 
 ## Use cases
 
@@ -61,9 +52,8 @@ on.
   many times as you like.
 - **Quiet receipts.** Hide blue ticks and ghost your last-seen while still
   chatting from the session.
-- **Say more.** The status pipeline pre-encodes text/media at maximum quality
-  and chunks long posts past WhatsApp's length cap — exwa plans the strategy
-  locally before anything is sent.
+- **Post a text update.** Draft it in Updates, choose My status in WhatsApp,
+  verify the audience and confirm there.
 - **Own your updates.** In-app OTA against a manifest you can read
   (`ota/latest.json`, sha256-pinned) — no store gatekeeper, no surprise
   binaries.
@@ -83,7 +73,7 @@ one accent color, and a flowing wave that never stops moving.
 - **Accent system** — Blurple (Discord-referenced `#5865F2`) by default, plus
   Emerald, Aqua, Gold, Crimson, Fuchsia, Lavender, Mint, Moon Chrome — and
   **Monochrome**, which alternates pure black & white across surfaces.
-  Accents live in *You → Accent* and recolor the wave, CTA, cursors and
+  Accents live in *Settings → Appearance* and recolor the wave, CTA, cursors and
   highlights app-wide.
 - **Surface languages** — Liquid Glass (the Orubus glass engine: real blur +
   refraction) or flat Material, switchable in settings. The login screen
@@ -99,7 +89,7 @@ one accent color, and a flowing wave that never stops moving.
 | Pairing-code login | no QR scanner needed; code in seconds, paste in WhatsApp |
 | Background session | foreground engine service, boot receiver, sticky restart |
 | Privacy pipeline | anti-delete, view-once unlock, no blue ticks, ghost last seen |
-| Status bypass | quality + length caps handled locally before upload |
+| Updates | Recent text statuses and a draft composer with WhatsApp confirmation |
 | Sticker maker | image (+ optional audio) to WhatsApp sticker |
 | Notifications | native system notifications from the live event feed |
 | Snapshot restore | inputs, drafts and settings survive process death |
@@ -121,11 +111,11 @@ and installs through the system PackageInstaller.
 ```bash
 # Rust core for the ABIs you ship
 cd core
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 \
+RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 \
   -o ../app/src/main/jniLibs build --release
 
 # Kotlin app (JDK 17, Android SDK 35)
-cd .. && ./gradlew :app:assembleRelease
+cd .. && gradle :app:assembleExwaDebug
 ```
 
 Debug builds get a `.debug` application id and install alongside release.
@@ -173,16 +163,14 @@ the reference encoder.
 
 ## Security
 
-- **No servers.** There is no exwa backend. The engine connects from your
-  phone straight to `web.whatsapp.com` with the web origin; the local API
-  binds `127.0.0.1` inside the app process only.
-- **Pinned certificates.** The Noise handshake verifies WhatsApp's server
-  certificate chain against the pinned root public key (libsignal DJB
-  scheme) before any transport frame is trusted.
-- **Session stays local.** Identity keys, prekeys and registration data live
-  in an app-private SQLite store. Preferences and drafts live in
-  app-private DataStore. Nothing is backed up to any exwa infrastructure —
-  there is none.
+- **Linking** temporarily grants the relay access to the linked session and
+  its readable messages. Use only your own account and a trusted relay.
+  The relay clears temporary data at claim, cancellation or expiry. The
+  registry may retain a number and channel identifier until cleanup.
+- **On the phone**, SQLite holds the imported data. The local engine listens
+  on loopback. Further hardening of local access is needed before shipping.
+- **Orubus AI** receives only text submitted with Send in the AI screen.
+  Its guest service can store conversations. Review the AI settings before use.
 - **Honest updates.** OTA releases pin sha256 in a public manifest; the
   installer verifies before handing the package to the OS.
 - See [SECURITY.md](SECURITY.md) for reporting policy and
@@ -198,9 +186,9 @@ non-official use sits outside their Terms of Service and carries real risk of
 account suspension. Use it on your own number, at your own risk, for
 personal and educational purposes.
 
-**Does exwa read my chats?** exwa processes your messages on your phone
-because it *is* your linked device. No copy, log or relay exists beyond the
-app-private store on the device.
+**Where are messages processed?** The relay can read messages during
+linking. After handoff the Rust client processes messages on your phone.
+Sending an excerpt to Orubus AI is optional.
 
 **Why does WhatsApp show a "linked device" named Chrome (Linux)?** The
 engine presents itself with the same platform identity every WhatsApp Web

@@ -43,7 +43,8 @@ function registryDO(env) {
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url)
-    const path = url.pathname
+    const v2 = url.pathname.startsWith('/pair/v2/')
+    const path = v2 ? url.pathname.replace('/pair/v2/', '/pair/') : url.pathname
 
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
 
@@ -78,7 +79,7 @@ export default {
           code: String(data.code || ''),
           error: String(data.error || ''),
           reused: data.reused === true,
-        }, r.status)
+        }, data.phase === 'busy' ? 409 : r.status)
       } catch (e) {
         return json({ ok: false, error: e && e.message }, 500)
       }
@@ -86,9 +87,10 @@ export default {
 
     const m = path.match(/^\/pair\/(state|claim|cancel)\/?$/)
     if (m) {
+      if (req.method !== (!v2 && m[1] === 'state' ? 'GET' : 'POST')) return json({ ok: false }, 405)
       const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {}
-      const sid = String(body.sid || url.searchParams.get('sid') || '').replace(/[^0-9a-f]/g, '')
-      if (!SID_RE.test(sid)) return json({ ok: false, error: 'bad sid' }, 400)
+      const sid = String(body.sid || (!v2 && url.searchParams.get('sid')) || '')
+      if (!SID_RE.test(sid) || (v2 && sid.length !== 32)) return json({ ok: false, error: 'bad sid' }, 400)
       try {
         const action = m[1]
         const init = { method: action === 'state' ? 'GET' : 'POST' }
@@ -103,7 +105,7 @@ export default {
             body: JSON.stringify({ sid }),
           }).catch(() => {}))
         }
-        if (action === 'cancel') {
+        if (action === 'cancel' && data.ok) {
           ctx.waitUntil(registryDO(env).fetch('https://do/release', {
             method: 'POST',
             body: JSON.stringify({ sid }),

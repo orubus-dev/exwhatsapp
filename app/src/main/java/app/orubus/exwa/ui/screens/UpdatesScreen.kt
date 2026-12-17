@@ -2,6 +2,7 @@ package app.orubus.exwa.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,8 +45,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
+fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit) {
     var composerOpen by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
     var statuses by remember { mutableStateOf(listOf<Message>()) }
 
     // real statuses: everything the account's contacts post, synced by the
@@ -59,6 +61,7 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
                 val arr = res.optJSONObject("result")?.optJSONArray("statuses")
                 if (arr != null) statuses = Json.messages(arr)
             }
+            loading = false
         }
         reload()
         CoreBus.events.collect { ev ->
@@ -72,13 +75,42 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
         }
     }
 
-    val bySender = statuses.groupBy { it.sender.ifBlank { it.chatId } }
+    var viewing by remember { mutableStateOf<String?>(null) }
+    var position by remember { mutableStateOf(0) }
+    val bySender = statuses.filter { !it.deleted && !it.viewOnce &&
+        System.currentTimeMillis() - it.ts in 0L until 86_400_000L }
+        .groupBy { if (it.fromMe) "My status" else it.sender.ifBlank { "Status" } }
+    val stories = bySender[viewing].orEmpty().sortedBy { it.ts }
+    stories.getOrNull(position)?.let { item ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewing = null },
+            title = { Text("${viewing?.substringBefore('@')}  ·  ${position + 1}/${stories.size}") },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn {
+                    item { Text(item.body.ifBlank { "Media preview is unavailable." }, fontSize = 21.sp) }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    if (position < stories.lastIndex) position++ else viewing = null
+                }) { Text(if (position < stories.lastIndex) "Next" else "Done") }
+            },
+            dismissButton = {
+                if (position > 0) androidx.compose.material3.TextButton(onClick = { position-- }) { Text("Previous") }
+            }
+        )
+    }
+    if (composerOpen) {
+        androidx.activity.compose.BackHandler { composerOpen = false }
+        StatusComposer(onDismiss = { composerOpen = false }, prefs = prefs)
+        return
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             ExwaTopBar(
                 title = "Updates",
-                menuItems = listOf("Status privacy" to {}, "Channels" to {}, "Settings" to {})
+                onSettings = onSettings
             )
 
             LazyColumn(Modifier.fillMaxSize()) {
@@ -95,7 +127,7 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .clickable { composerOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box {
@@ -121,7 +153,7 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
                             Text("Add status", fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
                                 color = MaterialTheme.colorScheme.onBackground)
                             Text(
-                                "bypass: full quality + no length limit",
+                                "Write a text update",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -130,7 +162,7 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
                 }
                 if (bySender.isEmpty()) {
                     item {
-                        EmptyState("No status updates yet — contacts' statuses appear here as they post.")
+                        EmptyState(if (loading) "Loading updates…" else "No recent status updates")
                     }
                 } else {
                     item {
@@ -147,13 +179,13 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .clickable { position = 0; viewing = sender }.padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Avatar(sender, accentIndex = sender.hashCode())
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(sender, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                                Text(sender.substringBefore('@'), fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
                                     color = MaterialTheme.colorScheme.onBackground)
                                 Text(
                                     "${msgs.size} update${if (msgs.size > 1) "s" else ""} · ${TimeFmt.short(latest?.ts ?: 0)}",
@@ -179,7 +211,5 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs? = null) {
         }
     }
 
-    if (composerOpen) {
-        StatusComposer(onDismiss = { composerOpen = false }, prefs = prefs)
-    }
+
 }

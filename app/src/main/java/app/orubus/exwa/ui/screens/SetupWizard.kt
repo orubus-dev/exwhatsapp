@@ -1,6 +1,9 @@
 package app.orubus.exwa.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,14 +59,18 @@ fun SetupWizardScreen(prefs: ExwaPrefs, onDone: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .navigationBarsPadding(),
+            .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.background,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), MaterialTheme.colorScheme.background)))
+            .statusBarsPadding().navigationBarsPadding(),
         contentAlignment = Alignment.Center
     ) {
         Column(
             Modifier
                 .padding(22.dp)
                 .fillMaxWidth()
-                .glassPanel(RoundedCornerShape(ExwaGlass.radiusSheet), dark = true, intensity = 1.1f)
+                .glassPanel(RoundedCornerShape(ExwaGlass.radiusSheet), dark = true, intensity = 0.8f)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.48f), RoundedCornerShape(ExwaGlass.radiusSheet))
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

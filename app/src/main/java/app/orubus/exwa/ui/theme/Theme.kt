@@ -124,6 +124,11 @@ fun ExwaTheme(
     androidx.compose.runtime.CompositionLocalProvider(
         app.orubus.exwa.ui.theme.LocalPal provides app.orubus.exwa.ui.theme.palFor(dark)
     ) {
-        MaterialTheme(colorScheme = tinted, content = content)
+        MaterialTheme(colorScheme = tinted) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides tinted.onBackground,
+                content = content
+            )
+        }
     }
 }

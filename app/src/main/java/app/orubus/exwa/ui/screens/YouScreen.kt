@@ -17,6 +17,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.foundation.layout.systemBarsPadding
+import app.orubus.exwa.ui.components.ExwaTopBar
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
@@ -60,7 +63,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.orubus.exwa.BuildConfig
 import app.orubus.exwa.data.CoreBus
-import app.orubus.exwa.data.ExwaCore
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.ota.OtaManager
 import app.orubus.exwa.ui.components.Avatar
@@ -80,7 +82,7 @@ import org.json.JSONObject
  * exwa control surface (privacy, accent, theme, engine, OTA).
  */
 @Composable
-fun YouScreen(prefs: ExwaPrefs) {
+fun YouScreen(prefs: ExwaPrefs, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -107,8 +109,12 @@ fun YouScreen(prefs: ExwaPrefs) {
     var profPic by remember { mutableStateOf("") }
     val featureStore = remember { app.orubus.exwa.features.FeatureStore(ctx) }
 
+    val wallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
+    val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
     if (featureOpen != null) {
+        androidx.activity.compose.BackHandler { featureOpen = null }
         when (featureOpen) {
+            "ai" -> AiSettings(prefs) { featureOpen = null }
             "privacy" -> app.orubus.exwa.features.PrivacyHubScreen(
                 prefs, featureStore,
                 onOpen = { featureOpen = it },
@@ -133,8 +139,10 @@ fun YouScreen(prefs: ExwaPrefs) {
     }
 
     LaunchedEffect(Unit) {
-        engineInfo = if (CoreBus.connected) "running · core ${ExwaCore.version}"
-        else "connecting… (engine keeps retrying)"
+        engineInfo = runCatching {
+            val version = CoreBus.request("ping").getJSONObject("result").getString("version")
+            "Running · core $version"
+        }.getOrDefault("Connecting…")
         // push current privacy flags to the core on open
         runCatching {
             CoreBus.request(
@@ -175,23 +183,24 @@ fun YouScreen(prefs: ExwaPrefs) {
     }
 
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().systemBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // ---- top circles: search left, QR + edit right ---------------------
+        item { ExwaTopBar("Settings", onBack = onBack) }
         item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val iconTint = LocalPal.current.text
-                RoundCircle { Icon(Icons.Filled.Search, "search", tint = iconTint, modifier = Modifier.size(20.dp)) }
-                Spacer(Modifier.weight(1f))
-                RoundCircle { Icon(Icons.Filled.QrCode2, "QR", tint = iconTint, modifier = Modifier.size(20.dp)) }
-                Spacer(Modifier.width(10.dp))
-                RoundCircle { Icon(Icons.Filled.Edit, "edit", tint = iconTint, modifier = Modifier.size(18.dp)) }
+            InfoCard {
+                CardRow(Icons.Filled.AutoAwesome, "Orubus AI", "Guest chat, privacy and guidelines") { featureOpen = "ai" }
+                Divider()
+                CardRow(Icons.Filled.Palette, "Chat wallpaper", wallpaper, expanded == "wallpaper") {
+                    expanded = if (expanded == "wallpaper") null else "wallpaper"
+                }
+                if (expanded == "wallpaper") {
+                    for (name in listOf("Default", "Lagoon", "Dusk", "Graphite")) {
+                        CardRow(Icons.Filled.Palette, name, if (name == wallpaper) "Selected" else null) {
+                            scope.launch { prefs.setWallpaper(name) }
+                        }
+                    }
+                }
             }
         }
 
@@ -221,6 +230,7 @@ fun YouScreen(prefs: ExwaPrefs) {
                         edgeWidth = 9.dp,
                         distort = 7.dp
                     )
+                    .background(p.surfaceHi.copy(alpha = 0.85f))
                     .padding(vertical = 6.dp)
             ) {
                 hub.forEach { (id, title, subtitle) ->
@@ -240,32 +250,6 @@ fun YouScreen(prefs: ExwaPrefs) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-        }
-
-        // ---- status bubble ---------------------------------------------------
-        item {
-            val p = LocalPal.current
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(p.pill)
-                    .glassPanel(
-                        RoundedCornerShape(18.dp),
-                        dark = p.dark,
-                        intensity = 0.62f,
-                        blur = 10.dp,
-                        edgeWidth = 7.dp,
-                        distort = 5.dp
-                    )
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    if (phone.isBlank()) "Set your status" else "Away — leave a message",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = p.text
-                )
-            }
         }
 
         // ---- avatar + name + linked device ---------------------------------
@@ -341,44 +325,33 @@ fun YouScreen(prefs: ExwaPrefs) {
             Spacer(Modifier.height(20.dp))
         }
 
-        // ---- card: starred / archived --------------------------------------
         item {
-            InfoCard {
-                CardRow(Icons.Filled.Star, "Starred") { }
-                Divider()
-                CardRow(Icons.Filled.Archive, "Archived") { }
-            }
-            Spacer(Modifier.height(22.dp))
+            if (summary.isNotBlank()) Text(summary, modifier = Modifier.padding(18.dp),
+                color = LocalPal.current.textDim, fontSize = 13.sp)
         }
-
-        // ---- card: chat history --------------------------------------------
-        item {
-            InfoCard {
-                CardRow(Icons.Filled.History, "Chat history") { }
-            }
-            Spacer(Modifier.height(22.dp))
-        }
-
         // ---- card: settings -------------------------------------------------
         item {
             InfoCard {
-                CardRow(Icons.Filled.Key, "Account") { }
+                CardRow(Icons.Filled.Key, "Linked devices") { featureOpen = "sessions" }
                 Divider()
                 CardRow(Icons.Filled.Lock, "Privacy", "every privacy control in one page") {
                     featureOpen = "privacy"
                 }
                 Divider()
-                CardRow(Icons.Filled.ChatBubble, "Chats") { }
+                CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "export" }
                 Divider()
                 CardRow(Icons.Filled.Palette, "Appearance", expandable = expanded == "appearance") {
                     expanded = if (expanded == "appearance") null else "appearance"
                 }
                 Divider()
-                CardRow(Icons.Filled.Notifications, "Notifications") { }
+                CardRow(Icons.Filled.Notifications, "Notifications") {
+                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+                }
                 Divider()
-                CardRow(Icons.Filled.Storage, "Storage and data") { }
+                CardRow(Icons.Filled.Storage, "Storage and data") { featureOpen = "storage" }
                 Divider()
-                CardRow(Icons.Filled.Memory, "ex engine", subtitle = engineInfo) { }
+                CardRow(Icons.Filled.Memory, "ex engine", subtitle = engineInfo) { featureOpen = "dashboard" }
                 Divider()
                 CardRow(Icons.Filled.Archive, "Updates", subtitle = if (otaStatus.isBlank()) "v" + BuildConfig.VERSION_NAME else otaStatus) {
                     otaStatus = "checking…"

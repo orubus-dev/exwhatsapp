@@ -9,9 +9,7 @@
 // WhatsApp rate-limits accounts for.
 //
 // Now the registry is the single arbiter: one live channel per phone, period.
-//   · a /begin for a phone with a live session returns THAT session — same
-//     sid, same pin, same code — no matter how many times it is called, from
-//     the app or the website, in parallel or in sequence;
+//   · a second caller never receives the active channel or its secrets.
 //   · the session creation happens INSIDE the serialized begin(), so two
 //     racing starts cannot both allocate;
 //   · a rate-limited number is held in a cooldown instead of being re-opened
@@ -22,13 +20,13 @@
 // sequence atomic (no other request is delivered while storage ops are in
 // flight and no non-storage await happens in between). The only non-storage
 // await — the PairDO /start subrequest — runs AFTER the entry is saved, and
-// by then every other /begin for this phone sees the entry and reuses it.
+// by then every other /begin for this phone sees the entry and waits for it to finish.
 
 const LINK_TTL_MS = 10 * 60 * 1000        // matches PairDO's pairing window
 const RATE_COOLDOWN_MS = 90 * 1000        // hold after a WhatsApp rate limit
 const REFUSED_COOLDOWN_MS = 45 * 1000     // v0.2.5.4 — hold after a bad-request / not-registered
 const START_INFLIGHT_MS = 45 * 1000       // a /start still in flight is trusted this long
-const LIVE_PHASES = ['issuing', 'waiting', 'syncing', 'linked']
+const LIVE_PHASES = ['issuing', 'waiting', 'syncing', 'linked', 'claiming']
 
 export class SessionRegistry {
   constructor(state, env) {
@@ -81,6 +79,10 @@ export class SessionRegistry {
     await this.state.storage.delete(`sid:${sid}`)
   }
 
+  busy() {
+    return { ok: false, phase: 'busy', error: 'A link is already in progress. Return to the original device or wait for it to expire.' }
+  }
+
   async begin(phone) {
     const entry = await this.state.storage.get(`phone:${phone}`)
 
@@ -91,7 +93,6 @@ export class SessionRegistry {
         ok: false,
         reused: true,
         phase: 'failed',
-        sid: entry.sid,
         code: '',
         error: `WhatsApp is rate-limiting pairing requests for this number — wait ${waitS}s, then get a new code`,
         rateLimited: true,
@@ -99,51 +100,30 @@ export class SessionRegistry {
       }
     }
 
-    if (entry && Date.now() - entry.createdAt < LINK_TTL_MS) {
+    if (entry && !entry.rateLimitedUntil && Date.now() - entry.createdAt < LINK_TTL_MS + 35 * 60_000) {
       // ---- start still in flight: trust the entry, never probe the pair DO.
       // A /state probe can OUTRUN the in-flight /start (delivery order between
       // two DOs is not guaranteed), read phase 'new' on a channel that is
       // about to exist, and wrongly allocate a second one — the exact race
       // this flag closes.
       if (entry.started === false && Date.now() - entry.createdAt < START_INFLIGHT_MS) {
-        return {
-          ok: true,
-          reused: true,
-          pending: true,
-          sid: entry.sid,
-          pin: entry.pin,
-          phase: 'issuing',
-          code: '',
-          error: '',
-          phone,
-        }
+        return this.busy()
       }
-      // ---- live session → reuse it, whatever called us and however often --
+      // Probe liveness without disclosing any existing session to the caller.
       let st = null
       try {
         const r = await this.pairDO(entry.sid).fetch('https://do/state', { method: 'GET' })
         st = await r.json().catch(() => null)
       } catch (e) { st = null }
       const phase = st ? String(st.phase || 'new') : 'new'
-      if (LIVE_PHASES.includes(phase)) {
-        return {
-          ok: true,
-          reused: true,
-          sid: entry.sid,
-          pin: entry.pin,
-          phase,
-          code: this.nz(st && st.code),
-          error: '',
-          phone,
-        }
-      }
+      if (!st || LIVE_PHASES.includes(phase)) return this.busy()
+      // A probe yields to other requests. Don't replace a newer reservation.
+      if ((await this.state.storage.get(`phone:${phone}`))?.sid !== entry.sid) return this.busy()
       // ---- dead session: remember WHY it died before releasing the slot ---
       const errText = `${this.nz(st && st.error)} ${this.nz(st && st.pairError)}`.trim()
       await this.release(entry.sid)
       if (/rate|overlimit|too many/i.test(errText)) {
         await this.state.storage.put(`phone:${phone}`, {
-          sid: entry.sid,
-          pin: entry.pin,
           createdAt: entry.createdAt,
           rateLimitedUntil: Date.now() + RATE_COOLDOWN_MS,
         })
@@ -165,8 +145,6 @@ export class SessionRegistry {
       // new WhatsApp traffic.
       if (/bad-request|not-registered|not registered/i.test(errText)) {
         await this.state.storage.put(`phone:${phone}`, {
-          sid: entry.sid,
-          pin: entry.pin,
           createdAt: entry.createdAt,
           rateLimitedUntil: Date.now() + REFUSED_COOLDOWN_MS,
         })
@@ -174,7 +152,6 @@ export class SessionRegistry {
           ok: false,
           reused: true,
           phase: 'failed',
-          sid: entry.sid,
           code: '',
           error: 'That number is not registered on WhatsApp',
           refused: true,
@@ -187,11 +164,11 @@ export class SessionRegistry {
     }
 
     // ---- fresh session: allocate + create it while still serialized ------
-    const sid = crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-    const pin = String(Math.floor(100000 + Math.random() * 900000))
+    const sid = crypto.randomUUID().replace(/-/g, '')
+    const pin = String(Math.floor(100000 + crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32 * 900000))
     // started:false marks the window where this /start is still in flight —
-    // concurrent begins for the same phone return THIS entry untouched
-    await this.state.storage.put(`phone:${phone}`, { sid, pin, createdAt: Date.now(), started: false })
+    // concurrent begins cannot disclose the pending handoff
+    await this.state.storage.put(`phone:${phone}`, { sid, createdAt: Date.now(), started: false })
     await this.state.storage.put(`sid:${sid}`, phone)
     try {
       const r = await this.pairDO(sid).fetch('https://do/start', {
@@ -201,7 +178,8 @@ export class SessionRegistry {
       const st = await r.json().catch(() => null)
       if (!st) throw new Error('pair channel did not answer')
       // the channel exists now — later begins probe its real state
-      await this.state.storage.put(`phone:${phone}`, { sid, pin, createdAt: Date.now(), started: true })
+      if ((await this.state.storage.get(`phone:${phone}`))?.sid !== sid) return this.busy()
+      await this.state.storage.put(`phone:${phone}`, { sid, createdAt: Date.now(), started: true })
       return {
         ok: st.ok !== false,
         reused: false,

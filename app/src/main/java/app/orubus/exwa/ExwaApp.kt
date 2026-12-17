@@ -19,6 +19,7 @@ class ExwaApp : Application(), ImageLoaderFactory {
         // socket bus: every process registers so the UI can find the engine
         // through the port file (the engine runs in its own :engine process)
         app.orubus.exwa.data.CoreBus.init(this)
+        if (BuildConfig.DEBUG) app.orubus.exwa.engine.PairRelay.configureDebugRelay(this)
         OtaManager.init(this)
         createChannels()
         // exwa images / exwa documents / exwa videos — created on first start,

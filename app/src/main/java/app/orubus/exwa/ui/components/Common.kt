@@ -2,6 +2,8 @@ package app.orubus.exwa.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.Composable
@@ -46,8 +50,8 @@ fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0, imageUrl: Strin
         listOf(0xFFC96A45, 0xFFFF8A5B),
         listOf(0xFFC96B7D, 0xFFFF8FA3)
     )
-    val p = palettes[accentIndex % palettes.size]
-    val initials = name.trim().take(2).ifEmpty { "#" }
+    val p = palettes[Math.floorMod(accentIndex, palettes.size)]
+    val initials = name.trim().split(Regex("\\s+")).take(2).joinToString("") { it.take(1) }.ifEmpty { "#" }
     Box(
         modifier = Modifier
             .size(size)
@@ -87,6 +91,7 @@ fun ExwaTopBar(
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
+    onSettings: (() -> Unit)? = null,
     menuItems: List<Pair<String, () -> Unit>> = emptyList()
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -97,15 +102,10 @@ fun ExwaTopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
-            Icon(
-                Icons.Filled.ArrowBackIosNew,
-                contentDescription = "back",
-                modifier = Modifier
-                    .size(20.dp)
-                    .padding(end = 4.dp)
-                    .combinedClickableCompat(onClick = onBack),
-                tint = MaterialTheme.colorScheme.onBackground
-            )
+            IconButton(onClick = onBack) {
+                Icon(Icons.Filled.ArrowBackIosNew, "Back", Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onBackground)
+            }
         }
         Column(Modifier.weight(1f)) {
             Text(
@@ -121,6 +121,9 @@ fun ExwaTopBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+        if (onSettings != null) {
+            IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground) }
         }
         if (menuItems.isNotEmpty()) {
             Box {
@@ -161,8 +164,8 @@ fun FilterChips(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         options.forEachIndexed { i, label ->
             val sel = i == selected
@@ -184,7 +187,7 @@ fun FilterChips(
                         distort = 5.dp
                     )
                     .combinedClickableCompat(onClick = { onSelect(i) })
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .padding(horizontal = 9.dp, vertical = 7.dp)
             ) {
                 Text(
                     label,
@@ -203,15 +206,14 @@ fun EmptyState(text: String) {
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 48.dp),
+            .padding(horizontal = 18.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             text,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 14.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
     }
 }

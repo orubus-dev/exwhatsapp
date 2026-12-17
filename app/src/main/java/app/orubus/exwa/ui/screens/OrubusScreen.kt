@@ -1,0 +1,209 @@
+package app.orubus.exwa.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.orubus.exwa.data.ExwaPrefs
+import app.orubus.exwa.ui.components.ExwaTopBar
+import app.orubus.exwa.ui.theme.LocalPal
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+private const val warning = "AI can make mistakes. Check names, dates and commitments before acting."
+
+// One guest conversation per screen. No API keys, account or chat database access.
+private class GuestChat : CookieJar {
+    private val cookies = mutableMapOf<String, Cookie>()
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        cookies.forEach { this.cookies[it.name] = it }
+    }
+
+    override fun loadForRequest(url: HttpUrl) = cookies.values.filter {
+        it.matches(url) && it.expiresAt > System.currentTimeMillis()
+    }
+
+    private val client = OkHttpClient.Builder().cookieJar(this)
+        .followRedirects(false).retryOnConnectionFailure(false)
+        .callTimeout(90, TimeUnit.SECONDS).readTimeout(80, TimeUnit.SECONDS).build()
+
+    fun close() = client.dispatcher.cancelAll()
+
+    suspend fun send(text: String): String = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("action", "msg").put("guest", true).put("text", text)
+        val request = Request.Builder().url("https://orubus-ai.pages.dev/api/chat")
+            .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException()
+            val body = JSONObject(response.body?.string().orEmpty())
+            val answer = body.optString("answer")
+            if (!body.optBoolean("ok") || answer.isBlank()) {
+                if (body.optInt("left", -1) == 0) throw GuestLimit()
+                throw IOException()
+            }
+            answer
+        }
+    }
+}
+
+private class GuestLimit : IOException()
+private data class Turn(val mine: Boolean, val text: String)
+
+@Composable
+fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
+    val enabled by prefs.aiEnabled.collectAsStateWithLifecycle(initialValue = false)
+    var settings by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(initial) }
+    val history = remember { mutableStateListOf<Turn>() }
+    val scope = rememberCoroutineScope()
+    val client = remember(enabled) { GuestChat() }
+    DisposableEffect(client) { onDispose { client.close() } }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val list = rememberLazyListState()
+    val palette = LocalPal.current
+    if (settings) {
+        AiSettings(prefs) { settings = false }
+        return
+    }
+    LaunchedEffect(history.size) {
+        if (history.isNotEmpty()) list.animateScrollToItem(history.size)
+    }
+    Column(Modifier.fillMaxSize().background(palette.bg).systemBarsPadding().imePadding()) {
+        ExwaTopBar("Orubus AI", subtitle = "Guest chat", onBack = back, onSettings = { settings = true })
+        Text(warning, fontSize = 13.sp, color = palette.textDim, modifier = Modifier.padding(horizontal = 18.dp))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
+            contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                if (history.isEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.size(56.dp).clip(CircleShape).background(Brush.linearGradient(
+                            listOf(Color(0xFF5368DC), Color(0xFF864FC8), Color(0xFF218E92)))),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.AutoAwesome, null, tint = Color.White)
+                        }
+                        Text(if (initial.isBlank()) "How can I help?" else "Review before sharing",
+                            fontSize = 25.sp, fontWeight = FontWeight.Bold, color = palette.text)
+                        Text("Long-press a text message to draft a reply or review up to ten recent messages. Edit the excerpt below before sending.",
+                            color = palette.textDim)
+                        if (draft.isBlank()) {
+                            SuggestionChip(onClick = { draft = "Turn these notes into an action list with owners and deadlines.\n\n" },
+                                label = { Text("Plan my follow-ups") })
+                        }
+                    }
+                }
+            }
+            items(history) { turn ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = if (turn.mine) Arrangement.End else Arrangement.Start) {
+                    SelectionContainer {
+                        Text(turn.text, color = palette.text, modifier = Modifier.fillMaxWidth(0.9f)
+                            .background(if (turn.mine) palette.bubbleOut else palette.surfaceHi, RoundedCornerShape(20.dp))
+                            .padding(14.dp))
+                    }
+                }
+            }
+            if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
+        }
+        if (!enabled) {
+            Text("Orubus receives and may save what you send. Remove private details first.",
+                modifier = Modifier.padding(horizontal = 18.dp), color = palette.textDim, fontSize = 13.sp)
+            Button(onClick = { settings = true }, modifier = Modifier.padding(horizontal = 18.dp)) {
+                Text("Review AI settings")
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = draft, onValueChange = { draft = it.take(4000) },
+                enabled = !busy, placeholder = { Text("Ask Orubus AI") }, maxLines = 5,
+                modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp))
+            FilledIconButton(enabled = enabled && draft.isNotBlank() && !busy, onClick = {
+                val pending = draft.trim()
+                busy = true
+                error = null
+                scope.launch {
+                    try {
+                        val answer = client.send(pending)
+                        history.add(Turn(true, pending))
+                        history.add(Turn(false, answer))
+                        draft = ""
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: GuestLimit) {
+                        error = "Daily guest limit reached. Your draft is still here."
+                    } catch (_: Exception) {
+                        error = "No reply received. Check your connection and try again."
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) {
+                Icon(Icons.AutoMirrored.Filled.Send, "Send text to Orubus AI")
+            }
+        }
+        TextButton(onClick = { settings = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text("Privacy policy · Terms · Community guidelines", color = palette.textDim, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
+    BackHandler(onBack = back)
+    val enabled by prefs.aiEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val scope = rememberCoroutineScope()
+    val uri = LocalUriHandler.current
+    val palette = LocalPal.current
+    Column(Modifier.fillMaxSize().background(palette.bg).systemBarsPadding().verticalScroll(rememberScrollState())) {
+        ExwaTopBar("AI settings", onBack = back)
+        Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(warning, fontWeight = FontWeight.SemiBold, color = palette.text)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Allow sending text to Orubus AI", Modifier.weight(1f), color = palette.text)
+                Switch(checked = enabled, onCheckedChange = { scope.launch { prefs.setAiEnabled(it) } })
+            }
+            Text("Privacy policy", style = MaterialTheme.typography.titleMedium, color = palette.text)
+            Text("Only the text you approve with Send goes to the Orubus guest service. It may save prompts and answers, use a guest cookie and network identifiers, and use other providers for research. Leaving AI chat clears the local conversation. Remote copies may remain. Turning access off prevents new sends.", color = palette.text)
+            Text("Terms of service", style = MaterialTheme.typography.titleMedium, color = palette.text)
+            Text("Use guest chat only for material you have permission to share. Usage limits apply. You decide whether to act on a suggestion. Orubus cannot send replies, post updates or change your chats for you.", color = palette.text)
+            Text("Community guidelines", style = MaterialTheme.typography.titleMedium, color = palette.text)
+            Text("Respect consent. Keep one-time codes, passwords and sensitive information private. Avoid harassment, spam, impersonation and sharing other people’s messages without permission.", color = palette.text)
+            TextButton(onClick = { uri.openUri("https://orubus-ai.pages.dev/legal") }) { Text("Read Orubus service policies") }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}

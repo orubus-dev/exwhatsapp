@@ -74,7 +74,6 @@ import app.orubus.exwa.data.CountryData
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.engine.ExEngineService
 import app.orubus.exwa.engine.PairRelay
-import app.orubus.exwa.engine.RelaySync
 import app.orubus.exwa.ui.components.flowingWave
 import app.orubus.exwa.ui.components.rememberWavePhase
 import app.orubus.exwa.ui.theme.Accent
@@ -83,6 +82,7 @@ import app.orubus.exwa.ui.theme.onPaper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -120,6 +120,9 @@ private fun shortError(raw: String): String = when {
         "WhatsApp is rate-limiting pairing — wait a few minutes, then get a new code"
     raw.contains("not registered on WhatsApp", true) || raw.contains("not-registered", true) || raw.contains("bad-request", true) -> "That number is not on WhatsApp"
     raw.contains("core socket", true) -> "Engine starting"
+    raw.contains("Relay update required", true) -> "The server needs the Moonrise update before linking."
+    raw.contains("already in progress", true) -> "A link is active. Return to the original device or wait for it to expire."
+    raw.contains("History storage failed", true) -> "Could not save history. Please try linking again."
     raw.contains("not running", true) -> "Engine starting"
     raw.contains("not permitted", true) -> "Engine starting"
     raw.contains("offline", true) -> "Reaching the relay"
@@ -147,6 +150,7 @@ private fun shortError(raw: String): String = when {
 private fun pairingErrorIsTerminal(raw: String): Boolean = when {
     raw.contains("rate", true) || raw.contains("overlimit", true) -> true
     raw.contains("not registered", true) || raw.contains("not-registered", true) || raw.contains("bad-request", true) -> true
+    raw.contains("History storage failed", true) -> true
     raw.contains("logged out", true) -> true
     else -> false
 }
@@ -198,6 +202,15 @@ fun PairScreen(prefs: ExwaPrefs) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
 
+    var localReady by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(Unit) {
+        if (PairRelay.localTest) {
+            while (isActive) {
+                localReady = PairRelay.localAvailable()
+                delay(15_000)
+            }
+        }
+    }
     var showPicker by remember { mutableStateOf(false) }
     var country by remember { mutableStateOf(CountryData.byIso("NG") ?: CountryData.all.first()) }
     var national by remember { mutableStateOf("") }
@@ -250,7 +263,7 @@ fun PairScreen(prefs: ExwaPrefs) {
         error = null
         secondsLeft = if (expiresAt > 0L) {
             ((expiresAt - System.currentTimeMillis()) / 1000L).toInt().coerceIn(10, 600)
-        } else 600
+        } else 90
         val full = "+${normalizedDigits()}"
         scope.launch { prefs.setPairing(full, c) }
     }
@@ -264,15 +277,21 @@ fun PairScreen(prefs: ExwaPrefs) {
         busy = true
         syncProgress = -1
         status = "WhatsApp accepted the link — importing chat history…"
-        val res = runCatching { PairRelay.claim(sid, pin) }.getOrElse { e ->
-            busy = false
-            error = "Claim failed — ${e.message ?: "offline"}"
+        if (pingSnapshot()?.optBoolean("ok") != true) {
+            ExEngineService.start(ctx)
+            status = "Waiting for the on-device engine…"
+            return false
+        }
+        code = null
+        val res = runCatching { PairRelay.claim(sid, pin) }.getOrElse {
+            error = "Connection interrupted. Waiting to retry…"
             status = "Connection interrupted — retrying session claim…"
             return false
         }
+        error = null
         val http = res.optInt("httpCode", 0)
-        if (http == 409) {
-            status = "WhatsApp is still preparing the session…"
+        if (http == 409 || http in 500..599) {
+            status = if (http == 409) "WhatsApp is still preparing the session…" else "Transfer interrupted. Retrying…"
             return false
         }
         if (!res.optBoolean("ok")) {
@@ -282,42 +301,58 @@ fun PairScreen(prefs: ExwaPrefs) {
                 410 -> "Session already claimed — reopen exwa"
                 else -> shortError(res.optString("error", "claim failed"))
             }
+            relaySid = null
+            relayPin = null
+            prefs.clearPairing()
             status = "Session not claimed"
             return true
         }
         val creds = res.optJSONObject("creds")
         if (creds == null) {
             busy = false
+            relaySid = null
+            relayPin = null
+            prefs.clearPairing()
             error = "Session came back malformed"
             return true
         }
         // The relay hands off credentials AND the message history it captured
         // while the channel was open. The core imports the batches straight
-        // into its SQLite store, so the app opens already fully synced.
+        // into its SQLite store. The response reports partial transfers.
         res.optJSONObject("history")?.let { creds.put("history", it) }
         // the engine is the only writer of the core store — hand the session over
         val imp = runCatching {
-            CoreBus.request("pair.import_creds", JSONObject().put("creds", creds))
+            withContext(Dispatchers.IO) {
+                CoreBus.request("pair.import_creds", JSONObject().put("creds", creds))
+            }
         }.getOrNull()
         if (imp == null || !imp.optBoolean("ok")) {
             busy = false
             error = "The engine could not adopt the session" +
                 (imp?.optString("error")?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
-            status = "Import failed"
+            relaySid = null
+            relayPin = null
+            prefs.clearPairing()
+            status = "Import failed. Remove this linked device in WhatsApp before trying again."
             return true
         }
         busy = false
         code = null
         relaySid = null
         relayPin = null
-        val jid = imp.optString("jid").ifBlank { full ?: "" }
-        prefs.setLinked(true, jid)
-        scope.launch { prefs.clearPairing() }
-        RelaySync.checkpoint(ctx, "linked", jid)
-        val hc = imp.optInt("historyChats", 0)
-        val hm = imp.optInt("historyMessages", 0)
-        status = if (hm > 0) "Linked — $hc chats / $hm messages imported"
-                 else "Linked — opening your chats"
+        val result = imp.getJSONObject("result")
+        val digits = result.optString("jid").substringBefore('@').substringBefore(':')
+        val hc = result.optInt("historyChats")
+        val hm = result.optInt("historyMessages")
+        val history = res.optJSONObject("history")
+        val partial = history?.optBoolean("partial") == true ||
+            hm < (history?.optJSONArray("messages")?.length() ?: 0)
+        val summary = when {
+            partial -> "Partial sync • $hm messages imported. Some history could not be transferred."
+            hm == 0 -> "No messages were imported. Check your linked devices and keep your main phone online."
+            else -> "Imported $hm messages and $hc chat records."
+        }
+        prefs.completeLink(if (digits.isBlank()) full.orEmpty() else "+$digits", summary)
         return true
     }
 
@@ -334,8 +369,17 @@ fun PairScreen(prefs: ExwaPrefs) {
     suspend fun relayPoll(sid: String, pin: String, full: String, depth: Int = 0) {
         while (kotlin.coroutines.coroutineContext.isActive) {
             delay(3_000)
-            val st = runCatching { PairRelay.state(sid) }.getOrNull() ?: continue
-            if (!st.optBoolean("ok")) continue
+            if (relaySid != sid) return
+            val st = runCatching { PairRelay.state(sid) }.getOrNull()
+            if (st == null) {
+                status = "Waiting for a connection to the relay…"
+                continue
+            }
+            if (relaySid != sid) return
+            if (!st.optBoolean("ok")) {
+                status = "Waiting for the relay to reconnect…"
+                continue
+            }
             when (st.optString("phase")) {
                 "issuing", "waiting", "syncing" -> {
                     // spinner rule: busy is NOT cleared here — showCode (a real
@@ -343,7 +387,26 @@ fun PairScreen(prefs: ExwaPrefs) {
                     // old loop spun the spinner down the moment the channel
                     // said "issuing", leaving nothing on screen to wait for.
                     val c = relStr(st.optString("code"))
-                    if (c != null && c != code) showCode(c)
+                    // A missing code can mean WhatsApp is restarting the accepted
+                    // socket. Keep polling until the server confirms the outcome.
+                    if (st.optString("phase") == "waiting" && c == null) {
+                        secondsLeft = 0
+                        if (code == null && st.optBoolean("codeExpired")) {
+                            busy = false
+                            error = "Code expired. If you already entered it, wait here for confirmation."
+                        }
+                        status = "Checking whether WhatsApp accepted the link…"
+                        continue
+                    }
+                    if (st.optString("phase") == "issuing" && c == null) {
+                        code = null
+                        busy = true
+                    }
+                    if (c != null && c != code) showCode(c, st.optLong("expiresAt"))
+                    if (st.optString("phase") == "syncing") {
+                        busy = true
+                        code = null
+                    }
                     val prog = st.optInt("historyProgress", 0).coerceIn(0, 100)
                     // the top progress bar lives while the history download is
                     // real: determinate once WhatsApp reports a percentage,
@@ -375,7 +438,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                 "linked" -> {
                     if (claimAndImport(sid, pin, full)) return
                 }
-                "failed", "expired", "canceled", "new", "claimed" -> {
+                "failed", "expired", "canceled", "new", "claimed", "unavailable" -> {
                     val phaseNow = st.optString("phase")
                     val rawErr = (st.optString("error") + " " + st.optString("pairError")).trim()
                     // "new" = the DO was evicted before the channel opened;
@@ -394,18 +457,17 @@ fun PairScreen(prefs: ExwaPrefs) {
                             val npin = again.optString("pin")
                             relaySid = nsid
                             relayPin = npin
-                            scope.launch { prefs.setPairRelay(nsid, npin) }
+                            prefs.setPairRelay(nsid, npin)
                             relStr(again.optString("code"))?.let { showCode(it) }
                             relayPoll(nsid, npin, full, depth + 1)
                             return
                         }
-                        // the reopen itself hiccupped — keep watching the old
-                        // sid; the DO's alarm revives closed channels on its own
-                        continue
+                        // Stop here instead of re-opening a failed channel on every poll.
                     }
                     busy = false
                     syncProgress = -1
                     error = when (phaseNow) {
+                        "unavailable" -> "The server needs the Moonrise update before linking."
                         "expired" -> "Pairing window expired — get a new code"
                         "canceled" -> "Channel canceled"
                         "claimed" -> "Session already claimed"
@@ -414,7 +476,8 @@ fun PairScreen(prefs: ExwaPrefs) {
                     status = "Channel closed"
                     relaySid = null
                     relayPin = null
-                    scope.launch { prefs.clearPairing() }
+                    code = null
+                    prefs.clearPairing()
                     return
                 }
             }
@@ -429,6 +492,7 @@ fun PairScreen(prefs: ExwaPrefs) {
      */
     fun beginPairing() {
         if (busy) return
+        val previous = relaySid
         error = null
         val digits = normalizedDigits()
         // v0.2.5.4 — refuse impossible numbers locally instead of burning a
@@ -443,6 +507,12 @@ fun PairScreen(prefs: ExwaPrefs) {
         openingSince = System.currentTimeMillis()
         val full = "+$digits"
         scope.launch {
+            if (previous != null) {
+                relaySid = null
+                relayPin = null
+                prefs.clearPairing()
+                PairRelay.cancel(previous)
+            }
             // v0.2.5.2 — transport retry: one flaky moment on the relay or a
             // half-second data drop must not land as an error. The spinner
             // keeps running until the channel is real or the retries are
@@ -462,7 +532,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                 val errTxt = jr.optString("error", "")
                 // definite refusals (bad number, rate limit) are terminal —
                 // surface them now; 5xx-style bodies get one more try
-                val refused = errTxt.contains("bad phone", true) ||
+                val refused = jr.optInt("httpCode") == 404 || jr.optString("phase") == "busy" || errTxt.contains("bad phone", true) ||
                     errTxt.contains("rate", true) ||
                     errTxt.contains("not registered", true)
                 if (refused) break
@@ -487,8 +557,7 @@ fun PairScreen(prefs: ExwaPrefs) {
             }
             relaySid = sid
             relayPin = pin
-            scope.launch { prefs.setPairRelay(sid, pin) }
-            RelaySync.checkpoint(ctx, "start", full)
+            prefs.setPairRelay(sid, pin)
             relStr(start.optString("code"))?.let { showCode(it) }
             relayPoll(sid, pin, full)
         }
@@ -499,7 +568,7 @@ fun PairScreen(prefs: ExwaPrefs) {
         val parts = raw.trim().replace("\n", "").split(".", ":")
         val sid = parts.getOrNull(0)?.replace(Regex("[^0-9a-f]"), "") ?: ""
         val pin = parts.getOrNull(1)?.replace(Regex("[^0-9]"), "") ?: ""
-        if (sid.length < 8 || pin.length != 6) {
+        if (sid.length != 32 || pin.length != 6) {
             error = "That handoff doesn't look right — it is sid.pin"
             return
         }
@@ -512,6 +581,9 @@ fun PairScreen(prefs: ExwaPrefs) {
             while (!engineAlive() && waited < 20_000) {
                 delay(300); waited += 300
             }
+            relaySid = sid
+            relayPin = pin
+            prefs.setPairRelay(sid, pin)
             if (!claimAndImport(sid, pin, null)) relayPoll(sid, pin, "")
         }
     }
@@ -548,21 +620,21 @@ fun PairScreen(prefs: ExwaPrefs) {
     // ---- restore a server-held pairing after the app was killed -------
     // the channel lives on the relay: the sid+pin survive in prefs, so the
     // poll simply resumes — the code was never tied to this process
-    val savedPhone by prefs.pairPhone.collectAsStateWithLifecycle(initialValue = "")
-    val savedCode by prefs.pairCode.collectAsStateWithLifecycle(initialValue = "")
-    val savedAt by prefs.pairCodeAt.collectAsStateWithLifecycle(initialValue = 0L)
-    val savedRelaySid by prefs.pairRelaySid.collectAsStateWithLifecycle(initialValue = "")
-    val savedRelayPin by prefs.pairRelayPin.collectAsStateWithLifecycle(initialValue = "")
-    LaunchedEffect(savedRelaySid, savedRelayPin, savedAt) {
+    LaunchedEffect(Unit) {
+        val savedPhone = prefs.pairPhone.first()
+        val savedCode = prefs.pairCode.first()
+        val savedRelaySid = prefs.pairRelaySid.first()
+        val savedRelayPin = prefs.pairRelayPin.first()
         if (code == null && relaySid == null && savedRelaySid.isNotBlank() && savedRelayPin.isNotBlank()) {
-            val ageMs = System.currentTimeMillis() - savedAt
-            if (ageMs < 10 * 60_000L) {
+            val ageMs = System.currentTimeMillis() - prefs.pairCodeAt.first()
+            if (ageMs < 45 * 60_000L) {
                 relaySid = savedRelaySid
                 relayPin = savedRelayPin
                 if (national.isEmpty() && savedPhone.isNotBlank()) {
                     national = savedPhone.removePrefix("+${country.dial}")
                 }
-                if (relStr(savedCode) != null) {
+                if (ageMs < 90_000 && relStr(savedCode) != null) {
+                    secondsLeft = ((90_000L - ageMs) / 1000).toInt().coerceIn(0, 90)
                     code = savedCode
                 } else if (savedCode == "null") {
                     // a stale null-string artifact from the 0.2.5 bug — drop it
@@ -590,7 +662,6 @@ fun PairScreen(prefs: ExwaPrefs) {
             CoreBus.ensureEngineSocket()
             val snap = pingSnapshot()
             val alive = snap?.optBoolean("ok", true) == true
-            val transport = snap?.optBoolean("connected", false) == true
             val registered = snap?.optJSONObject("result")?.optBoolean("registered", false) == true ||
                 snap?.optBoolean("registered", false) == true
             // v0.2.5.2 — the ping loop used to stomp the pairing status every
@@ -611,7 +682,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                     else -> "Starting engine"
                 }
             }
-            if (registered) prefs.setLinked(true, "+${normalizedDigits()}")
+            if (registered && !busy) prefs.setLinked(true)
             // self-heal: two unanswered cycles in a row -> nudge the service
             // (the engine runs in its own process and restarts cleanly)
             if (snap == null) pingFailures++ else pingFailures = 0
@@ -641,9 +712,10 @@ fun PairScreen(prefs: ExwaPrefs) {
     // ---- the engine announces codes on the bus too (async emit) ----------
     LaunchedEffect(Unit) {
         CoreBus.events.collect { ev ->
+            if (relaySid != null) return@collect
             when (ev.optString("event")) {
                 "pair.code" -> {
-                    val c = ev.optString("code")
+                    val c = ev.optJSONObject("data")?.optString("code").orEmpty()
                     if (c.isNotBlank()) {
                         code = c
                         busy = false
@@ -652,15 +724,11 @@ fun PairScreen(prefs: ExwaPrefs) {
                         scope.launch {
                             prefs.setPairing("+${normalizedDigits()}", c)
                         }
-                        // relay checkpoint: the channel is live and a code is
-                        // on screen — the site's /link page mirrors it
-                        RelaySync.checkpoint(ctx, "code", "+${normalizedDigits()}")
                     }
                 }
                 "pair.linked" -> {
                     busy = false
                     prefs.setLinked(true, "+${normalizedDigits()}")
-                    RelaySync.checkpoint(ctx, "linked", "+${normalizedDigits()}")
                     scope.launch { prefs.clearPairing() }
                 }
                 "pair.failed" -> {
@@ -673,7 +741,6 @@ fun PairScreen(prefs: ExwaPrefs) {
                         reason == "unlinked" -> "Unlinked — pair again"
                         else -> reason
                     }
-                    RelaySync.checkpoint(ctx, "failed", "+${normalizedDigits()}")
                     scope.launch { prefs.clearPairing() }
                 }
             }
@@ -705,14 +772,14 @@ fun PairScreen(prefs: ExwaPrefs) {
             text = {
                 Column {
                     Text(
-                        "After WhatsApp accepts the link, exwa.pages.dev/link shows a handoff code like 1a2b3c4d.123456 — paste it below and the session moves into exwa.",
+                        "After WhatsApp accepts the link, exwa.pages.dev/link shows a private handoff code. Paste the entire code here. Never share it with anyone.",
                         fontSize = 14.sp,
                         color = Ink.copy(alpha = 0.75f)
                     )
                     Spacer(Modifier.height(12.dp))
                     BasicTextField(
                         value = handoffInput,
-                        onValueChange = { handoffInput = it.take(40) },
+                        onValueChange = { handoffInput = it.trim().take(64) },
                         singleLine = true,
                         textStyle = TextStyle(
                             fontSize = 16.sp,
@@ -769,14 +836,14 @@ fun PairScreen(prefs: ExwaPrefs) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .flowingWave(ink = Ink, edge = accentOnInk, phase = phase)
+                    .flowingWave(ink = Ink, edge = accentOnInk, phase = phase, amplitude = 14.dp, base = 36.dp)
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(horizontal = 24.dp)
-                        .padding(bottom = 118.dp) // clears the highest wave crest
+                        .padding(bottom = 80.dp) // clears the highest wave crest
                 ) {
                     Spacer(Modifier.height(22.dp))
 
@@ -827,7 +894,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         )
                     }
 
-                    Spacer(Modifier.height(40.dp))
+                    Spacer(Modifier.height(24.dp))
 
                     // ---- title — nothing else, plain and simple ----
                     Text(
@@ -839,7 +906,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Spacer(Modifier.height(30.dp))
+                    Spacer(Modifier.height(20.dp))
 
                     // ---- country bar (lives in the ink half) ----
                     Row(
@@ -882,9 +949,15 @@ fun PairScreen(prefs: ExwaPrefs) {
                     .padding(horizontal = 24.dp)
                     .navigationBarsPadding()
             ) {
-                Spacer(Modifier.height(36.dp)) // clears the deepest wave dip
+                Spacer(Modifier.height(12.dp))
 
-                if (code == null) {
+                if (syncProgress >= 0) {
+                    Text("Importing your chats", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Leave your main phone online. You can return to exwa while your history transfers.",
+                        color = Muted, fontSize = 14.sp)
+                    Spacer(Modifier.height(16.dp))
+                } else if (code == null) {
                     // ---- phone number field — ink border, impossible to miss
                     Row(
                         Modifier
@@ -939,6 +1012,13 @@ fun PairScreen(prefs: ExwaPrefs) {
 
                     Spacer(Modifier.height(20.dp))
 
+                    Text(if (PairRelay.localTest) when (localReady) {
+                        true -> "Mac relay connected. Keep wireless debugging and the Mac on. This test temporarily processes your session and readable chat history in Mac memory. Use your own test account."
+                        false -> "Mac relay offline. Reconnect wireless debugging and keep the Mac awake."
+                        null -> "Checking the local test relay…"
+                    } else "Only link your own account. The exwa relay temporarily receives your linked session and readable chat history. Return here to import them. Unclaimed sessions expire 30 minutes after sync.",
+                        fontSize = 13.sp, color = Ink)
+                    Spacer(Modifier.height(12.dp))
                     // ---- CTA — accent, ink border, hard shadow ----
                     val ctaShape = RoundedCornerShape(16.dp)
                     Box(
@@ -952,10 +1032,10 @@ fun PairScreen(prefs: ExwaPrefs) {
                                     cornerRadius = CornerRadius(16.dp.toPx())
                                 )
                             }
-                            .background(if (national.length >= 7 && !busy) accentOnPaper else accentOnPaper.copy(alpha = 0.45f), ctaShape)
+                            .background(if (national.length >= 7 && !busy && (!PairRelay.localTest || localReady == true)) accentOnPaper else accentOnPaper.copy(alpha = 0.45f), ctaShape)
                             .border(2.dp, Ink, ctaShape)
                             .clip(ctaShape)
-                            .clickable(enabled = national.length >= 7 && !busy) {
+                            .clickable(enabled = national.length >= 7 && !busy && (!PairRelay.localTest || localReady == true)) {
                                 // no battery gate, no background permission dance —
                                 // the pairing channel is on the server now; the
                                 // app can be closed the moment the code appears
@@ -972,7 +1052,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                             )
                         } else {
                             Text(
-                                "Get linking code",
+                                "Generate pairing code",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Paper
@@ -981,7 +1061,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Text(
+                    if (!PairRelay.localTest) Text(
                         "Paired on exwa.pages.dev? Enter the handoff code",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -989,7 +1069,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { showHandoff = true }
+                            .clickable(enabled = !busy) { showHandoff = true }
                             .padding(horizontal = 6.dp, vertical = 6.dp),
                         textAlign = TextAlign.Center
                     )
@@ -1027,9 +1107,11 @@ fun PairScreen(prefs: ExwaPrefs) {
                                 .background(accentOnPaper, CircleShape)
                                 .border(2.dp, Ink, CircleShape)
                                 .clip(CircleShape)
-                                .clickable {
-                                    clipboard.setText(AnnotatedString(code!!))
-                                    copied = true
+                                .clickable(enabled = secondsLeft > 0) {
+                                    code?.let {
+                                        clipboard.setText(AnnotatedString(it))
+                                        copied = true
+                                    }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1043,7 +1125,8 @@ fun PairScreen(prefs: ExwaPrefs) {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (copied) "Copied — paste it in WhatsApp"
+                        if (secondsLeft == 0) "Code expired. If you already entered it, wait for confirmation."
+                        else if (copied) "Copied — paste it in WhatsApp"
                         else "expires in ${secondsLeft / 60}m ${secondsLeft % 60}s",
                         fontSize = 12.sp,
                         color = Muted,
@@ -1069,7 +1152,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         Instruction("Open WhatsApp on your phone", accentOnPaper)
                         Instruction("Settings → Linked devices", accentOnPaper)
                         Instruction("Link a device → Link with phone number instead", accentOnPaper)
-                        Instruction("Paste the code — done, you're in", accentOnPaper)
+                        Instruction("Paste the code, then return here to finish syncing.", accentOnPaper)
                     }
 
                     Spacer(Modifier.height(16.dp))
@@ -1083,13 +1166,15 @@ fun PairScreen(prefs: ExwaPrefs) {
                             .clickable {
                                 // kill the server-held channel too, not just the UI
                                 val sid = relaySid
+                                busy = true
                                 code = null
                                 error = null
                                 relaySid = null
                                 relayPin = null
                                 scope.launch {
-                                    if (sid != null) PairRelay.cancel(sid)
                                     prefs.clearPairing()
+                                    if (sid != null) PairRelay.cancel(sid)
+                                    busy = false
                                 }
                             }
                             .padding(horizontal = 6.dp, vertical = 8.dp)
@@ -1124,7 +1209,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                     Text(it, fontSize = 13.sp, color = Color(0xFFD83C3E), fontWeight = FontWeight.SemiBold)
                 }
 
-                Spacer(Modifier.height(30.dp))
+                Spacer(Modifier.height(20.dp))
                 Text(
                     "made by orubus",
                     fontSize = 12.sp,

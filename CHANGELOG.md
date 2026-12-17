@@ -5,6 +5,13 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.6 — Moonrise (unreleased)
+
+- Keep the pairing socket through history import preparation. Correct storage iteration, protect active links and show import counts.
+- Fix a crash when a chat ID produces a negative avatar palette index.
+- Group Chats, Updates, Communities and Calls in a glass dock. Open settings from the top right and Orubus AI from its own button.
+- Review selected text before sending it to Orubus. Choose a wallpaper, browse recent text statuses and confirm status publication in WhatsApp.
+
 ## 0.2.5.4 — The relay stops shooting itself (bad-request at the root)
 
 **The server maintains the connection; Baileys on the server generates the

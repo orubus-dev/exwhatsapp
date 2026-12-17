@@ -88,10 +88,9 @@
   <p><a class="link-back" href="/">&larr; exwa</a></p>
   <h1 class="link-h">Link your WhatsApp</h1>
   <p class="link-lede">
-    The pairing channel lives <strong>here, on the server</strong> — not inside the app.
-    Enter your number, get a code, type it into WhatsApp. You can leave the app or close
-    this page; the connection to WhatsApp stays open until the link is accepted. Then open
-    exwa and the session is handed over. Done.
+    Only link your own account. The exwa relay temporarily handles your session
+    keys and readable messages while WhatsApp syncs. Keep this tab open and
+    enter the pairing code in WhatsApp. Never share either code.
   </p>
 
   <!-- step 1 — number -->
@@ -129,20 +128,16 @@
       <p class="handoff-note">
         Open <strong>exwa</strong> on your phone → <strong>Link your WhatsApp</strong> →
         <em>“Paired on the website?”</em> → paste this handoff code. The session is claimed
-        once and wiped from the relay.
+        once and wiped from the relay. Keep this code private. It expires in 30 minutes.
       </p>
     </div>
     <button id="again" class="btn ghost">Link another number</button>
   </section>
 
   <p class="link-privacy">
-    How it works: the relay opens a WhatsApp companion connection for your number and
-    keeps it alive while you paste the code — that is why it can't fail the way an app
-    frozen in the background does. When the link is accepted, the session keys are handed
-    to <strong>your</strong> app over HTTPS once, with a handoff code only you can read.
-    Keys are never stored beyond the handoff window and the relay keeps no message data.
-    Telemetry mirrors of the channel phase live at <code>/api/link/state</code> — phase
-    only, never codes, never keys.
+    Return to exwa to claim your session. The relay clears its temporary storage
+    on claim or cancellation. Unclaimed links expire 30 minutes after sync.
+    To remove a device, use Linked devices in WhatsApp.
   </p>
 </main>
 
@@ -150,7 +145,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const API = '/api/pair/';
+  const API = '/api/pair/v2/';
   let sid = null;
   let pin = null;
   let timer = null;
@@ -179,9 +174,16 @@
 
   const stop = () => { clearInterval(timer); clearInterval(ttlTimer); timer = null; };
 
-  const reset = () => {
+  const reset = async () => {
     stop();
+    const previous = $('card-linked').classList.contains('hidden') ? sid : null;
     sid = null; pin = null;
+    if (previous) {
+      await fetch(API + 'cancel', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sid: previous }) }).catch(() => {});
+    }
+    $('code').textContent = '…';
+    $('handoff').textContent = '';
     hide($('card-code')); hide($('card-linked')); show($('card-start'));
     $('phone').disabled = false;
     $('go').disabled = false;
@@ -199,10 +201,18 @@
     clearInterval(timer);
     timer = setInterval(async () => {
       if (!sid) return;
+      const active = sid;
       try {
-        const r = await fetch(API + 'state?sid=' + encodeURIComponent(sid), { cache: 'no-store' });
+        const r = await fetch(API + 'state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sid }), cache: 'no-store' });
         const d = await r.json();
-        if (!d.ok) return;
+        if (active !== sid || !d.ok) return;
+        if (d.codeExpired) {
+          $('code').textContent = 'Expired';
+          setStatus('', 'If you entered the code, wait here for confirmation.');
+          show($('restart'));
+        } else {
+          hide($('restart'));
+        }
         if (d.code) {
           $('code').innerHTML = fmtCode(d.code);
           if (d.phase === 'waiting') setStatus('', 'Channel open — waiting for you to enter the code in WhatsApp');
@@ -216,12 +226,13 @@
           return;
         }
         if (d.phase === 'syncing') {
+          $('code').textContent = 'Syncing…';
           const p = Math.max(0, Math.min(100, d.historyProgress | 0));
           setStatus('ok', p > 0 && p < 100
             ? 'WhatsApp linked — capturing your message history… ' + p + '%'
             : 'WhatsApp linked — capturing your message history (you can close WhatsApp now)');
         }
-        if (d.phase === 'failed' || d.phase === 'expired') {
+        if (['failed','expired','canceled','claimed','new'].includes(d.phase)) {
           stop();
           setStatus('err', d.error || d.pairError || 'The channel dropped — start a new link');
           // the failure affordance lives where the user is looking — the code
@@ -235,6 +246,7 @@
   };
 
   const begin = async () => {
+    if ($('go').disabled) return;
     // v0.2.5.4 — the same hygiene the app ships: a 00-international prefix
     // and the local trunk zero (0809… → 809…) must go before the number
     // travels, or WhatsApp answers the pairing IQ with bad-request and the

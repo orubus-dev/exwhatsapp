@@ -2,6 +2,8 @@ package app.orubus.exwa.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,12 +20,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Block
@@ -78,13 +81,15 @@ import app.orubus.exwa.ui.theme.LocalPal
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatsScreen(openChat: (String) -> Unit) {
+fun ChatsScreen(openChat: (String) -> Unit, onSettings: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { ExwaPrefs(ctx) }
     val accent = MaterialTheme.colorScheme.primary
     val p = LocalPal.current
 
+    var loading by remember { mutableStateOf(true) }
+    var unavailable by remember { mutableStateOf(false) }
     var chats by remember { mutableStateOf(listOf<Chat>()) }
     var locals by remember { mutableStateOf(mapOf<String, ChatLocal.Flags>()) }
     var filter by remember { mutableStateOf(0) }
@@ -104,8 +109,10 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                 CoreBus.request("chats.list", JSONObject().put("limit", 200))
             }
             val arr = res.optJSONObject("result")?.optJSONArray("chats")
-            if (arr != null) chats = Json.chats(arr)
-        }
+            unavailable = arr == null
+            if (arr != null) chats = Json.chats(arr).filterNot { it.id == "status@broadcast" }
+        }.onFailure { unavailable = true }
+        loading = false
     }
 
     LaunchedEffect(Unit) {
@@ -150,41 +157,15 @@ fun ChatsScreen(openChat: (String) -> Unit) {
 
     Box(Modifier.fillMaxSize().background(p.bg)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            // ---- top row: ··· | camera | + --------------------------------
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RoundIcon {
-                    Icon(Icons.Filled.MoreHoriz, "menu", tint = p.text, modifier = Modifier.size(22.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                RoundIcon {
-                    Icon(Icons.Filled.CameraAlt, "camera", tint = p.text, modifier = Modifier.size(21.dp))
-                }
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(accent)
-                        .clickable { scope.launch { } },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.Add, "new chat", tint = Color.White, modifier = Modifier.size(22.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(if (filter == 4) "Archived" else "Chats", fontSize = 33.sp,
+                    fontWeight = FontWeight.Bold, color = p.text, modifier = Modifier.weight(1f))
+                IconButton(onClick = onSettings,
+                    modifier = Modifier.background(p.pill, CircleShape)) {
+                    Icon(Icons.Filled.Settings, "Settings", tint = p.text)
                 }
             }
-
-            // ---- big title --------------------------------------------------
-            Text(
-                if (filter == 4) "Archived" else "Chats",
-                fontSize = 33.sp,
-                fontWeight = FontWeight.Black,
-                color = p.text,
-                modifier = Modifier.padding(horizontal = 18.dp)
-            )
             Spacer(Modifier.height(10.dp))
 
             // ---- search pill --------------------------------------------------
@@ -202,6 +183,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                         edgeWidth = 8.dp,
                         distort = 6.dp
                     )
+                    .background(p.pill.copy(alpha = 0.84f), RoundedCornerShape(30.dp))
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -213,7 +195,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
-                            if (filter == 4) "Search archived" else "Ask Meta AI or Search",
+                            if (filter == 4) "Search archived" else "Search chats",
                             fontSize = 15.sp,
                             color = p.textDim
                         )
@@ -234,7 +216,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
+                    .horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -242,7 +224,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                 Chip(if (unreadCount > 0) "Unread $unreadCount" else "Unread", filter == 1, accent) { filter = 1 }
                 Chip(if (favCount > 0) "Favorites $favCount" else "Favorites", filter == 2, accent) { filter = 2 }
                 Chip(if (groupCount > 0) "Groups $groupCount" else "Groups", filter == 3, accent) { filter = 3 }
-                Chip("+", false, accent) { filter = if (filter == 4) 0 else 4 }
+                if (filter == 4) Chip("Archived", true, accent) { filter = 0 }
             }
             Spacer(Modifier.height(10.dp))
 
@@ -288,7 +270,12 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "No chats yet — everything lands here once the session syncs",
+                        when {
+                            loading -> "Opening your chats…"
+                            unavailable -> "Waiting for the message store…"
+                            query.isNotBlank() || filter != 0 -> "No matching chats"
+                            else -> "No chats yet. Check your sync summary in Settings."
+                        },
                         fontSize = 13.sp,
                         color = p.textDim,
                         modifier = Modifier.padding(horizontal = 40.dp),
@@ -296,7 +283,7 @@ fun ChatsScreen(openChat: (String) -> Unit) {
                     )
                 }
             } else {
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 92.dp)) {
                     items(shown, key = { it.id }) { chat ->
                         val fl = locals[chat.id] ?: ChatLocal.Flags()
                         ChatRow(
@@ -319,11 +306,13 @@ fun ChatsScreen(openChat: (String) -> Unit) {
         }
 
         // ---- liquid glass long-press menu — iOS WhatsApp's overlay ------------
+        androidx.activity.compose.BackHandler(enabled = menuFor != null) { menuFor = null }
         menuFor?.let { target ->
             val fl = locals[target.id] ?: ChatLocal.Flags()
             ChatActionMenu(
                 chatName = target.name,
-                flags = fl,
+                flags = fl.copy(muted = target.muted || fl.muted, pinned = target.pinned || fl.pinned,
+                    archived = target.archived || fl.archived, favorite = target.favorite || fl.favorite),
                 accent = accent,
                 onDismiss = { menuFor = null },
                 onAction = { action ->
@@ -434,14 +423,15 @@ private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () ->
                 edgeWidth = 7.dp,
                 distort = 5.dp
             )
+            .background(if (selected) accent.copy(alpha = 0.72f) else p.pill.copy(alpha = 0.88f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 7.dp)
+            .padding(horizontal = 9.dp, vertical = 7.dp)
     ) {
         Text(
             label,
-            fontSize = 13.5.sp,
+            fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = p.text
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else p.text
         )
     }
 }

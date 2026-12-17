@@ -31,6 +31,9 @@ private val Context.dataStore by preferencesDataStore(
 class ExwaPrefs(private val context: Context) {
 
     private object K {
+        val aiEnabled = booleanPreferencesKey("ai_enabled")
+        val wallpaper = stringPreferencesKey("wallpaper")
+        val syncSummary = stringPreferencesKey("sync_summary")
         val linked = booleanPreferencesKey("linked")
         val phone = stringPreferencesKey("phone")
         val accent = stringPreferencesKey("accent")
@@ -127,9 +130,33 @@ class ExwaPrefs(private val context: Context) {
     val celebrated: Flow<Boolean> = safeData.map { it[K.celebrated] ?: false }
     val chatLocalJson: Flow<String> = safeData.map { it[K.chatLocal] ?: "{}" }
 
+    val aiEnabled = safeData.map { it[K.aiEnabled] ?: false }
+    val wallpaper = safeData.map { it[K.wallpaper] ?: "Default" }
+    val syncSummary = safeData.map { it[K.syncSummary] ?: "" }
+    suspend fun setAiEnabled(enabled: Boolean) { edit { it[K.aiEnabled] = enabled } }
+    suspend fun setWallpaper(name: String) { edit { it[K.wallpaper] = name } }
+
+    suspend fun completeLink(phone: String, summary: String) {
+        edit {
+            it[K.linked] = true
+            it[K.phone] = phone
+            it[K.celebrated] = false
+            it[K.syncSummary] = summary
+            it.remove(K.pairRelaySid)
+            it.remove(K.pairRelayPin)
+            it.remove(K.pairCode)
+            it.remove(K.pairPhone)
+            it.remove(K.pairCodeAt)
+        }
+    }
+
     suspend fun setLinked(v: Boolean, phone: String = "") {
         edit {
             it[K.linked] = v
+            if (!v) {
+                it.remove(K.aiEnabled)
+                it.remove(K.syncSummary)
+            }
             if (phone.isNotEmpty()) it[K.phone] = phone
         }
     }
@@ -173,6 +200,7 @@ class ExwaPrefs(private val context: Context) {
     /** Remember the relay channel so a relaunch resumes the server-held linking. */
     suspend fun setPairRelay(sid: String, pin: String) {
         edit {
+            it[K.pairCodeAt] = System.currentTimeMillis()
             it[K.pairRelaySid] = sid
             it[K.pairRelayPin] = pin
         }

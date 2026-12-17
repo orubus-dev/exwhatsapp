@@ -1,0 +1,46 @@
+# Moonrise · v0.2.6 review
+
+This is a review build. The public relay must support v2 before a standard installation can link. The debug app can also use a temporary local test relay. Neither path requires a GitHub token in the app.
+
+## What changed
+
+The old handoff read Durable Object storage as if its list result had an array of keys. It actually returns a Map. History and one-time prekeys could disappear during export. The relay now iterates the Map, validates batch continuity, waits for queued writes, and reserves the handoff before closing the socket. A second caller entering the same number receives no code, session ID or PIN. An alarm leaves a healthy waiting socket alone.
+
+Baileys holds the connection while the user switches apps. After linking it collects history and new messages while the phone is away. It waits about 22 seconds after a batch or 45 seconds without any history, with a five-minute ceiling. The unclaimed link expires after 30 minutes. Android claims once and passes the payload to the Rust engine for local SQLite import and direct reconnection. The server does not remain a second permanent client.
+
+The dock groups Chats, Updates, Communities and Calls. The separate sparkle opens Orubus AI. The settings icon opens preferences, including wallpaper and AI options. Long-press a message to review an excerpt before sending anything to the guest AI service. AI access defaults off. The service may retain submitted text. The in-app guidance needs product and privacy review before release.
+
+## Test locally without publishing
+
+Use an isolated test account and a trusted workstation. The debug installation has the package name `app.orubus.exwa.debug`. Select the intended phone with `ANDROID_SERIAL` and check `adb devices -l`. The launcher restarts only this debug package. Keep the phone and Mac connected throughout pairing and import.
+
+1. Build the Rust libraries and APK using the README. Install the exwa debug APK.
+2. In a separate, clean copy of the relay directory, use Node 24, npm, OpenSSL and Android platform tools. Skip the Worker-only dependency patches for this local run.
+
+```sh
+npm ci --ignore-scripts --omit=dev
+npm test
+node scripts/local-relay.mjs
+```
+
+3. Wait for **Mac relay connected** on the phone. Enter your own number and generate one code. Switch to WhatsApp, open Linked devices, choose Link a device and select the phone number option. Enter the code privately. Return to exwa.
+4. Check the import count. Compare several known conversations and recent timestamps with the primary phone. Verify messages arrive after the relay closes and the app restarts. Test sending only with a consenting recipient. Check the linked devices list and remove the test device when done.
+5. A local relay listens only on loopback through adb reverse. It uses a per-run TLS certificate and random client ticket. Session data lives in memory on the workstation. The process stops after the first successful transfer or two hours. To repeat the test, run the script again. To restore the public endpoint, remove only the local debug configuration and restart the app.
+
+```sh
+adb shell run-as app.orubus.exwa.debug rm -f no_backup/moonrise.json
+adb shell am force-stop app.orubus.exwa.debug
+```
+
+## Verification and limits
+
+- The Node tests exercise production handoff code with simulated storage, socket and protobuf boundaries. The Android unit-test task currently has no sources. Run the Rust suite separately with `cargo test --locked` in core.
+- Both debug flavors compiled with Gradle 8.11.1, JDK 17 and SDK 35. The review APK reused the unchanged native libraries from verified v0.2.5.4. No Rust rebuild or native unit-test run was performed for that APK.
+- An offline emulator imported eight synthetic chats and nine messages including a text status through the native engine. A separate offline UI build exercised navigation, filtering, status viewing, AI review and settings on Android 16. These checks do not establish live history completeness.
+- The single transfer is bounded to 10 MiB of history with a 256 KiB per-record limit. Oversized or unencodable records trigger a partial warning. WhatsApp may provide fewer records. Socket loss, object eviction or a lost one-time response may require relinking.
+- The relay temporarily sees the account session and readable messages. The registry may retain a phone mapping after timeout until the next attempt. The existing Rust loopback service lacks client authentication. Local history is not isolated by account. Before broader testing, secure local IPC, separate account stores, and review cleanup and retention. Avoid switching accounts within one installation.
+- Text status drafts use WhatsApp for final publication. Calls shows records, Communities lists groups, and AI suggestions require review. Direct media status publishing, a full calling stack and unattended AI management are outside this preview.
+
+## Deployment order after review
+
+Validate the Worker in staging with its real Durable Objects, then release the Worker, Pages proxy and pairing page before the Android build. Check POST requests under `/api/pair/v2/` and the one-time claim on a test device. The legacy API remains available for older clients. A named vX.X or vX.X.X release is a major milestone. Reserve a fourth component for fixes. No tag or OTA manifest change is included.

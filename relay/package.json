@@ -5,6 +5,7 @@
   "description": "exwa linking relay — the server holds the WhatsApp pairing channel open while the user is away, then hands the finished session to the app",
   "type": "module",
   "scripts": {
+    "test": "node scripts/test-export-prekeys.mjs",
     "postinstall": "node scripts/patch-baileys.js",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev"
