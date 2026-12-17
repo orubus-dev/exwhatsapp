@@ -110,12 +110,19 @@ fun ChatsScreen(openChat: (String) -> Unit) {
 
     LaunchedEffect(Unit) {
         reloadLocal()
-        reload()
-        CoreBus.events.collect { ev ->
-            when (ev.optString("event")) {
-                "message.new", "chats.updated", "history.progress", "message.status" -> reload()
+        // Subscribe before the first request so the socket's first open and
+        // history events cannot land in the gap between loading and listening.
+        val eventFlow = CoreBus.events
+        val eventCollector = launch {
+            eventFlow.collect { ev ->
+                when (ev.optString("event")) {
+                    "socket.opened", "message.new", "chats.updated",
+                    "history.progress", "message.status" -> reload()
+                }
             }
         }
+        reload()
+        eventCollector.join()
     }
 
     val archivedCount = chats.count { it.archived || (locals[it.id]?.archived == true) }
