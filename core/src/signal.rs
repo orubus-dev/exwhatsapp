@@ -534,19 +534,25 @@ pub fn decrypt_group_message(
     state: &mut SenderKeyState,
     payload: &[u8],
 ) -> Result<Vec<u8>, SignalError> {
-    if payload.len() < 1 + MAC_LEN {
-        return Err(SignalError::BadMessage);
+    if payload.len() < 66 || payload[0] != CIPHERTEXT_VERSION { return Err(SignalError::BadMessage); }
+    let (head, signature) = payload.split_at(payload.len() - 64);
+    let public = hex::decode(&state.signing_key).map_err(|_| SignalError::BadMessage)?;
+    if !(public.len()==32 || (public.len()==33 && public[0]==5)) ||
+        !crypto::djb_verify(&strip(&public),head,signature) {
+        return Err(SignalError::BadMac);
     }
-    let (head, trailer) = payload.split_at(payload.len() - MAC_LEN);
     let sm =
         proto::SigSenderKeyMessage::decode(&head[1..]).map_err(|_| SignalError::BadMessage)?;
     let iteration = sm.iteration.ok_or(SignalError::BadMessage)?;
+    if sm.id != Some(state.id) || iteration == u32::MAX || iteration.saturating_sub(state.iteration) > MAX_SKIP {
+        return Err(SignalError::BadMessage);
+    }
     let ciphertext = sm.ciphertext.as_deref().ok_or(SignalError::BadMessage)?;
 
     if let Some(pos) = state.skipped.iter().position(|(it, _)| *it == iteration) {
         let seed = hex::decode(&state.skipped[pos].1).expect("sk hex");
         state.skipped.remove(pos);
-        return decrypt_group_with_seed(&seed, head, trailer, ciphertext);
+        return decrypt_group_with_seed(&seed, ciphertext);
     }
 
     if iteration < state.iteration {
@@ -562,14 +568,11 @@ pub fn decrypt_group_message(
         }
         chain = crypto::hmac_sha256(&chain, &[0x02]);
         it += 1;
-        if it - iteration > MAX_SKIP {
-            return Err(SignalError::BadMessage);
-        }
     }
     // `chain` is now the chain key at `iteration`; the message key seed is
     // HMAC(chainKey_at_iteration, 0x01)
     let mk_seed = crypto::hmac_sha256(&chain, &[0x01]);
-    let pt = decrypt_group_with_seed(&mk_seed, head, trailer, ciphertext)?;
+    let pt = decrypt_group_with_seed(&mk_seed, ciphertext)?;
     // consume: state advances past `iteration`
     let next = crypto::hmac_sha256(&chain, &[0x02]);
     state.chain_key = hex::encode(&next);
@@ -579,14 +582,9 @@ pub fn decrypt_group_message(
 
 fn decrypt_group_with_seed(
     message_seed: &[u8],
-    head: &[u8],
-    trailer: &[u8],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, SignalError> {
-    let (ck, mac, iv) = sender_message_keys(message_seed);
-    if !verify_mac(&mac, head, trailer) {
-        return Err(SignalError::BadMac);
-    }
+    let (ck, _, iv) = sender_message_keys(message_seed);
     if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
         return Err(SignalError::BadMessage);
     }
@@ -607,7 +605,8 @@ pub fn sender_key_from_distribution(skd: &proto::SigSenderKeyDistribution) -> Se
 }
 
 /// Create our own sender key for a group (used when we first send there).
-pub fn new_sender_key_state() -> SenderKeyState {
+#[cfg(test)]
+fn new_sender_key_state() -> SenderKeyState {
     SenderKeyState {
         id: (crypto::random_bytes(1)[0] as u32) << 8 | crypto::random_bytes(1)[0] as u32,
         iteration: 0,
@@ -618,14 +617,15 @@ pub fn new_sender_key_state() -> SenderKeyState {
 }
 
 /// Encrypt a group message with our own sender key state (advances it).
-pub fn encrypt_group_message(state: &mut SenderKeyState, plaintext: &[u8]) -> Vec<u8> {
+#[cfg(test)]
+fn encrypt_group_message(state: &mut SenderKeyState, plaintext: &[u8]) -> Vec<u8> {
     let seed = crypto::hmac_sha256(&hex::decode(&state.chain_key).expect("ck"), &[0x01]);
     let next = crypto::hmac_sha256(&hex::decode(&state.chain_key).expect("ck"), &[0x02]);
     let iteration = state.iteration;
     state.chain_key = hex::encode(&next);
     state.iteration += 1;
 
-    let (ck, mac, iv) = sender_message_keys(&seed);
+    let (ck, _, iv) = sender_message_keys(&seed);
     let padded = pad_random_max16(plaintext);
     let ct = crypto::aes_cbc_encrypt(&ck, &iv, &padded);
     let sm = proto::SigSenderKeyMessage {
@@ -637,8 +637,8 @@ pub fn encrypt_group_message(state: &mut SenderKeyState, plaintext: &[u8]) -> Ve
     sm.encode(&mut buf).expect("encode SenderKeyMessage");
     let mut payload = vec![CIPHERTEXT_VERSION];
     payload.extend_from_slice(&buf);
-    let mac = crypto::hmac_sha256(&mac, &payload);
-    payload.extend_from_slice(&mac[..MAC_LEN]);
+    let (signature,_) = crypto::djb_sign(&priv_bytes(&state.signing_key), &payload);
+    payload.extend_from_slice(&signature);
     payload
 }
 
@@ -842,13 +842,16 @@ mod tests {
             id: sender_state.id,
             iteration: sender_state.iteration,
             chain_key: sender_state.chain_key.clone(),
-            signing_key: sender_state.signing_key.clone(),
+            signing_key: hex::encode(crypto::djb_sign(&priv_bytes(&sender_state.signing_key),b"").1),
             skipped: Vec::new(),
         };
 
         // sender encrypts 3 group messages; receiver follows
         for i in 0..3u32 {
             let payload = encrypt_group_message(&mut sender_state, format!("g{i}").as_bytes());
+            let mut invalid = payload.clone();
+            invalid[3] ^= 1;
+            assert!(decrypt_group_message(&mut receiver_state,&invalid).is_err());
             let got = decrypt_group_message(&mut receiver_state, &payload).expect("group decrypt");
             assert_eq!(got, format!("g{i}").into_bytes());
         }

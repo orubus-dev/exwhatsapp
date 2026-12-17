@@ -467,6 +467,12 @@ impl Store {
         Ok(changed > 0)
     }
 
+    pub fn next_unused_prekey(&self) -> Result<u32,String> {
+        self.conn.query_row("SELECT coalesce(max(cast(substr(k,8) AS integer)),0)+1
+            FROM prefs WHERE k GLOB 'prekey:[0-9]*'",[],|row| row.get(0))
+            .map_err(|_| "Prekey cursor".to_string())
+    }
+
     pub fn existing_thread(&self, jid: &str) -> String {
         if self.list_chat_row(jid).is_some() { return jid.to_owned(); }
         let alternate = if jid.ends_with("@lid") {
@@ -664,6 +670,9 @@ mod history_regressions {
     #[test]
     fn device_qualified_aliases_are_normalized() {
         let db = Store::open(":memory:").unwrap();
+        db.save_pref("prekey:812","test").unwrap();
+        db.save_pref("prekey:signed","test").unwrap();
+        assert_eq!(db.next_unused_prekey().unwrap(),813);
         assert!(!db.remember_number("12@lid", "13000000000@lid"));
         assert!(!db.remember_number("12@g.us", "13000000000@s.whatsapp.net"));
         assert!(db.remember_number("12:1@lid", "12025550122:2@s.whatsapp.net"));

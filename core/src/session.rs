@@ -1236,7 +1236,10 @@ async fn upload_prekeys(
     tag_prefix: &str,
 ) -> Result<(), String> {
     const BATCH: u32 = 100;
-    let start_id = creds.next_prekey_id.max(1);
+    // Older builds advanced this counter only in memory. Never overwrite a
+    // stored one-time key that a delayed sender can still reference.
+    let start_id = creds.next_prekey_id.max(db_of(shared).next_unused_prekey()?).max(1);
+    if start_id > 0x00ff_ffff - BATCH { return Err("Prekey ID limit".into()); }
     let identity_pub = creds.identity_public();
     let mut list = Vec::with_capacity(BATCH as usize);
     {
@@ -1250,10 +1253,11 @@ async fn upload_prekeys(
                 child_bytes("value", &pair.public),
             ]);
             list.push(key);
-            db.save_pref(&format!("prekey:{id}"), &hex::encode(pair.private)).ok();
+            db.save_pref(&format!("prekey:{id}"), &hex::encode(pair.private)).map_err(|_| "Prekey storage")?;
         }
     }
     creds.next_prekey_id = start_id + BATCH;
+    save_creds(shared, creds);
 
     let mut sk = proto::Node::new("skey", vec![]);
     sk.content = proto::NodeContent::Children(vec![
@@ -2848,9 +2852,17 @@ async fn process_decrypted(
 
     // sender key distribution rides pairwise inside a group chat message
     if let Some(skd) = &ext.skd {
-        let state = signal::sender_key_from_distribution(skd);
-        signal::save_sender_key(&db_of(shared), &chat_id, &author, &state);
-        info!("sender key stored for {}/{}", chat_id, author);
+        let group = inner.sender_key_distribution_message.as_ref()
+            .and_then(|d| d.group_id.as_deref()).unwrap_or(&chat_id);
+        if (group.ends_with("@g.us") || group == "status@broadcast") &&
+            (!(mref.is_group || mref.is_status) || group == chat_id) {
+            let state = signal::sender_key_from_distribution(skd);
+            let db = db_of(shared);
+            let old = signal::load_sender_key(&db,group,&author);
+            if !old.is_some_and(|key| key.id == state.id && key.iteration >= state.iteration) {
+                signal::save_sender_key(&db,group,&author,&state);
+            }
+        }
         // distribution messages carry no user-visible content
         if ext.body.is_empty() && ext.kind == "text" && ext.proto_revoke.is_none() && ext.proto_history.is_none() {
             return Ok(());

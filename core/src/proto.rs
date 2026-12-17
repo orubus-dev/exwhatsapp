@@ -311,6 +311,14 @@ pub struct SigSenderKeyMessage {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct SenderKeyEnvelope {
+    #[prost(string, optional, tag = "1")]
+    pub group_id: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "2")]
+    pub distribution: Option<Vec<u8>>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct SigSenderKeyDistribution {
     #[prost(uint32, optional, tag = "1")]
     pub id: Option<u32>,
@@ -599,7 +607,7 @@ pub struct Message {
     #[prost(string, optional, tag = "1")]
     pub conversation: Option<String>,
     #[prost(message, optional, tag = "2")]
-    pub sender_key_distribution_message: Option<SigSenderKeyDistribution>,
+    pub sender_key_distribution_message: Option<SenderKeyEnvelope>,
     #[prost(message, optional, tag = "3")]
     pub image_message: Option<ImageMessage>,
     #[prost(message, optional, tag = "4")]

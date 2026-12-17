@@ -209,7 +209,7 @@ pub fn encode_node(node: &Node) -> Vec<u8> {
 /// JID split: (user, server, device, domainType) — covers the common forms.
 fn parse_jid(s: &str) -> Option<(String, String, Option<u8>, u8)> {
     let (user_device, server) = s.split_once('@')?;
-    if server != "s.whatsapp.net" && server != "lid" && server != "hosted" && server != "hosted.lid" {
+    if server != "g.us" && server != "broadcast" && server != "s.whatsapp.net" && server != "lid" && server != "hosted" && server != "hosted.lid" {
         return None;
     }
     if !server.chars().all(|c| c.is_ascii_lowercase() || c == '.') {
@@ -224,6 +224,12 @@ fn parse_jid(s: &str) -> Option<(String, String, Option<u8>, u8)> {
     };
     // empty user is valid — Baileys 7.2.1's S_WHATSAPP_NET is '@s.whatsapp.net'
     // and the edge requires the JID_PAIR form for the md handler
+    if server == "g.us" && device.is_none() && user.chars().all(|c| c.is_ascii_digit() || c=='-') {
+        return Some((user,server.to_string(),None,0));
+    }
+    if server == "broadcast" && device.is_none() && user == "status" {
+        return Some((user,server.to_string(),None,0));
+    }
     if !user.is_empty() && !user.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
@@ -514,6 +520,8 @@ mod tests {
 
     #[test]
     fn tokens_and_nibbles_roundtrip() {
+        assert!(parse_jid("@g.us").is_some());
+        roundtrip(Node::new("iq",vec![("to","@g.us")]));
         // tokenized strings survive roundtrips
         let mut n = Node::new("message", vec![
             ("jid", "2348092773002@s.whatsapp.net"),

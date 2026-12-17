@@ -178,7 +178,11 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
         return e;
     }
     if let Some(skd) = &m.sender_key_distribution_message {
-        e.skd = Some(skd.clone());
+        e.skd = skd.distribution.as_deref()
+            .and_then(|d| d.strip_prefix(&[signal::CIPHERTEXT_VERSION]))
+            .and_then(|bytes| proto::SigSenderKeyDistribution::decode(bytes).ok())
+            .filter(|key| key.id.is_some() && key.chain_key.as_ref().is_some_and(|b| b.len()==32)
+                && key.signing_key.as_ref().is_some_and(|b| b.len()==32 || (b.len()==33 && b[0]==5)));
     }
 
     if let Some(pm) = &m.protocol_message {
