@@ -62,8 +62,8 @@ h3{font-weight:700}
 .foot-bottom{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;color:var(--txt-3);font-size:13px;margin-top:26px}
 .skip{position:absolute;left:-9999px}
 </style>
-<link rel="stylesheet" href="styles.css?v=025">
-<script src="app.js?v=025" defer></script>
+<link rel="stylesheet" href="styles.css?v=0312">
+<script src="app.js?v=0312" defer></script>
 </head>
 <body>
 
@@ -122,7 +122,7 @@ h3{font-weight:700}
           <a class="btn btn-primary" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener"><svg class="bic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-dl"/></svg>Download APK</a>
           <a class="btn btn-ghost" href="/link">Link your number</a>
         </div>
-        <p class="ota-note">Already linked? exwa updates itself over <span class="mono ota-chip">OTA</span> — a signed manifest, pinned by sha256. No store, no reinstall.</p>
+        <p class="ota-note">Already using exwa? Open Settings → Updates for an <span class="mono ota-chip">OTA</span> download. exwa verifies the APK checksum before Android asks you to install it.</p>
         <ul class="chips" aria-label="Key facts">
           <li>Rust core</li>
           <li>Signal-protocol E2E</li>
@@ -156,7 +156,7 @@ h3{font-weight:700}
           <div class="live-row"><span class="k mono">size</span><span class="v mono" id="ota-size">—</span></div>
           <div class="live-actions">
             <a id="ota-apk" class="btn btn-primary btn-sm" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">Get the APK</a>
-            <a id="ota-release" class="text-link" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">All releases <svg class="bic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-arr"/></svg></a>
+            <a id="ota-release" class="text-link" href="https://github.com/orubus-dev/exwhatsapp/releases/latest" target="_blank" rel="noopener">Release notes <svg class="bic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-arr"/></svg></a>
           </div>
         </div>
         <p class="live-fallback" id="ota-fallback" hidden></p>
@@ -175,7 +175,7 @@ h3{font-weight:700}
   <!-- ============================== features ============================== -->
   <section class="sec" id="features">
     <div class="wrap">
-      <p class="kicker mono">0.2.6 — Moonrise preview</p>
+      <p class="kicker mono">0.3.1.2 — Eclipse</p>
       <h2 class="">From pairing to chats.</h2>
       <p class="lede">The relay holds the connection while you enter the pairing code in WhatsApp. Return to exwa to import available messages and check your sync summary.</p>
       <div class="grid" id="feature-grid">
@@ -195,37 +195,37 @@ h3{font-weight:700}
           <span class="card-num mono">03</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sync"/></svg></div>
           <h3>History import</h3>
-          <p>Moonrise reports the number of imported messages. A partial sync warning appears when the relay reaches the transfer limit or the app imports fewer records than it received.</p>
+          <p>Eclipse reports the number of imported messages. A partial sync warning appears when the relay reaches the transfer limit or the app imports fewer records than it received.</p>
         </article>
         <article class="card">
           <span class="card-num mono">04</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-hash"/></svg></div>
           <h3>Pairing-code linking</h3>
-          <p>The 8-digit code flow that actually completes. No QR scanner, no photographing a QR code off another screen.</p>
+          <p>Enter the eight-character code under Linked devices in WhatsApp. Each account needs its own approval.</p>
         </article>
         <article class="card">
           <span class="card-num mono">05</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pulse"/></svg></div>
           <h3>Offline persistence</h3>
-          <p>Turn your data off and open exwa — nothing happens. The app stays exactly where you left it: linked, chats loaded, fully usable. The session never needs a network check to exist.</p>
+          <p>Read imported chats offline. The engine reconnects when your network returns.</p>
         </article>
         <article class="card">
           <span class="card-num mono">06</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-archive"/></svg></div>
           <h3>Anti-delete archive</h3>
-          <p>Messages deleted for everyone stay in your archive. Nothing vanishes out from under you.</p>
+          <p>Keep eligible messages already received on this device. A label shows when the sender deleted one.</p>
         </article>
         <article class="card">
           <span class="card-num mono">07</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-eye"/></svg></div>
-          <h3>View-once bypass</h3>
-          <p>View-once photos, videos and statuses open as many times as you actually need them to.</p>
+          <h3>Media downloads</h3>
+          <p>Save ordinary photos, videos and voice notes to Files. View-once items are excluded.</p>
         </article>
         <article class="card">
           <span class="card-num mono">08</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-ghost"/></svg></div>
           <h3>Ghost receipts</h3>
-          <p>Read receipts and last seen stay to yourself. You read when you read.</p>
+          <p>Hide reads, typing and presence from this companion. Other linked devices can still report activity.</p>
         </article>
         <article class="card">
           <span class="card-num mono">09</span>
@@ -248,8 +248,8 @@ h3{font-weight:700}
         <article class="card">
           <span class="card-num mono">12</span>
           <div class="card-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copies"/></svg></div>
-          <h3>Two identities</h3>
-          <p><span class="mono pkg">app.orubus.exwa</span> for the daily driver, <span class="mono pkg">app.orubus.whatsapp</span> for a completely fresh start on sick devices.</p>
+          <h3>Three account slots</h3>
+          <p>Add a number in Settings → Switch account. Each account keeps its own history, settings and live connection.</p>
         </article>
       </div>
     </div>
@@ -260,37 +260,45 @@ h3{font-weight:700}
     <div class="wrap">
       <div class="rel-plate">
         <p class="kicker mono">Releases</p>
-        <h2>Major releases carry a name.</h2>
-        <p class="lede">A name marks a release worth remembering. Patch releases stay plain numbers — fixes only, no fanfare. Everything is logged in the changelog.</p>
+        <h2>What’s new in Eclipse</h2>
+        <p class="lede">Switch between three accounts, call another exwa user and pick up an interrupted transfer.</p>
         <div class="rel-ver">
-          <span class="rel-num mono">0.2.5</span>
-          <span class="rel-name">Undertow</span>
-          <span class="rel-tag mono">current major release</span>
+          <span class="rel-num mono">0.3.1.2</span>
+          <span class="rel-name">Eclipse</span>
+          <span class="rel-tag mono">latest release</span>
         </div>
 
         <div class="rel-notes">
           <div class="rel-col">
             <h3>New</h3>
             <ul>
-              <li><strong>The server carries the history.</strong> While the channel is open, the relay stays WhatsApp's companion and captures every history batch — chats, contacts, messages. Only when the stream settles does it hand over: credentials and captured history travel in one claim, the app imports them into its own store and opens already fully synced. Statuses, communities and calls ride the same handoff and keep flowing live afterwards.</li>
-              <li><strong>The sync you can see.</strong> The pairing screen and the site show live capture progress — the percentage as WhatsApp streams, and the imported chat and message counts on landing. No more staring at an empty chat list wondering.</li>
-              <li><strong>Liquid glass lens — ported from BitChord.</strong> The optics of Kyant0/backdrop (the engine BitChord vendors): seven-tap spectral dispersion, depth-tipped gradient, directional highlight — the iOS-26 prism edge on the dock, chips, filter pills and cards.</li>
+              <li><strong>Account switching.</strong> Add a second or third number in Settings. Each account stays linked when you switch.</li>
+              <li><strong>Direct calls.</strong> Start voice or video calls between compatible exwa builds. Keep the app open. Setup messages may appear in WhatsApp, and the other caller can see your network address.</li>
+              <li><strong>Media tools.</strong> Save files from the viewer, transcribe supported English voice notes offline and compress videos.</li>
+              <li><strong>Privacy controls.</strong> Choose individual settings for reads, typing, plays and presence, or apply them together with Ghost mode.</li>
             </ul>
           </div>
           <div class="rel-col">
             <h3>Fixed</h3>
             <ul>
-              <li><strong>Linking stopped stalling and failing.</strong> The history-sync branch shipped a dead gate: the relay claimed mid-history, wiped the batches it had captured and answered claims with partial sessions — linking took 1-3 minutes and worked only after retries. The gate is real now: 22s stream settle, 45s floor for quiet accounts, 5-minute ceiling, and a mid-sync drop resumes without losing a single captured batch.</li>
-              <li><strong>Stale engine sockets.</strong> A credential handoff now interrupts an already-open core socket instead of waiting for it to die, and UI requests wait for the engine handshake instead of failing on first tap after linking.</li>
-              <li><strong>Dock geometry.</strong> The floating dock keeps its distance from both screen edges, the selected lens sits centered under the icon, the navigation divider line is gone on older Androids.</li>
+              <li><strong>Interrupted linking.</strong> Reopen the same account on the same installation within five minutes to resume an eligible transfer.</li>
+              <li><strong>Message delivery.</strong> Direct sends include encrypted copies for your linked devices. Group sends distribute keys to participants.</li>
+              <li><strong>Repeat deliveries.</strong> The engine checks the sender and conversation before treating a delivery as a duplicate. Status delivery is separate from viewing.</li>
+              <li><strong>Voice notes.</strong> Recordings are checked and repackaged for more reliable playback on the receiving phone.</li>
             </ul>
           </div>
         </div>
+        <a class="text-link strong" href="https://github.com/orubus-dev/exwhatsapp/releases/tag/v0.3.1.2">Release notes and signed APKs</a>
 
+        <div class="rel-ver rel-past">
+          <span class="rel-num mono">0.2.5</span>
+          <span class="rel-name">Undertow</span>
+          <span class="rel-tag mono">previous major release</span>
+        </div>
         <div class="rel-ver rel-past">
           <span class="rel-num mono">0.2.4</span>
           <span class="rel-name">Confluence</span>
-          <span class="rel-tag mono">previous major release</span>
+          <span class="rel-tag mono">major release</span>
         </div>
         <div class="rel-ver rel-past">
           <span class="rel-num mono">0.2.3</span>
@@ -308,6 +316,9 @@ h3{font-weight:700}
           <span class="rel-tag mono">major release</span>
         </div>
         <div class="rel-patches" aria-label="Patch releases">
+          <span class="mono chip-x">0.2.5.4</span>
+          <span class="mono chip-x">0.2.5.3</span>
+          <span class="mono chip-x">0.2.5.2</span>
           <span class="mono chip-x">0.1.6.2</span>
           <span class="mono chip-x">0.1.6.1</span>
           <span class="mono chip-x">0.1.6</span>
@@ -342,11 +353,11 @@ h3{font-weight:700}
         </div>
         <div class="priv">
           <h3>After handoff</h3>
-          <p>The relay clears its temporary session data on claim, cancellation or expiry. The phone keeps a local copy of imported chats.</p>
+          <p>The phone keeps your imported chats. The relay can keep an encrypted retry copy for the same installation for up to five minutes. It erases the copy when the app confirms import.</p>
         </div>
         <div class="priv">
           <h3>Optional AI chat</h3>
-          <p>Review the text before pressing Send. Orubus can save your prompts and answers. Check important details yourself.</p>
+          <p>Orubus can receive prompts, selected text and templates for AI rewriting. It may store prompts and responses. Check important details yourself.</p>
         </div>
       </div>
     </div>
@@ -380,7 +391,7 @@ h3{font-weight:700}
         </details>
         <details>
           <summary>exwa or exwa2 — which package?</summary>
-          <p>Same app, two identities: <span class="mono pkg">app.orubus.exwa</span> is the daily driver and updates in place; <span class="mono pkg">app.orubus.whatsapp</span> gives devices with a sick per-package state a completely fresh start. Pick one — or run both.</p>
+          <p>Choose exwa for a new installation. To update exwa2, download the exwa2 APK from the release page. Each package has separate data. If you use Lab, keep Lab installed to retain its links.</p>
         </details>
       </div>
     </div>

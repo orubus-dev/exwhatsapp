@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/preview-v0.2.6_Moonrise-5865F2?style=flat-square"></a>
+  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.3.1.2_Eclipse-5865F2?style=flat-square"></a>
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-14181F?style=flat-square">
   <img alt="core" src="https://img.shields.io/badge/core-Rust%20%2B%20JNI-DEA584?style=flat-square">
   <img alt="ui" src="https://img.shields.io/badge/UI-Jetpack%20Compose-5865F2?style=flat-square">
@@ -35,8 +35,7 @@
 exwa is an independent Android companion client. The Baileys relay opens
 a linked-device session, receives readable history, and transfers it to
 the phone. The Rust engine then connects directly to WhatsApp. The phone
-and relay need compatible versions. See [Moonrise testing notes](MOONRISE.md)
-before using this development build.
+and relay need compatible versions. See the [Eclipse release notes](RELEASE.md) for changes and upgrade instructions.
 
 ## Use cases
 
@@ -47,9 +46,9 @@ before using this development build.
   foreground service that survives app switches, screen locks and reboots
   (boot receiver + sticky service). You can paste the code into WhatsApp while
   exwa sits in the background; come back and the link is already complete.
-- **Read what others can't.** Anti-delete keeps messages that were "deleted
-  for everyone" visible, marked as revoked. View-once media can be opened as
-  many times as you like.
+- **Switch accounts.** Add up to three numbers under Settings → Switch account.
+- **Keep a local copy.** Anti-delete labels eligible messages removed by the sender.
+  Use Download to save ordinary attachments. View-once items are excluded.
 - **Quiet receipts.** Hide blue ticks and ghost your last-seen while still
   chatting from the session.
 - **Post a text update.** Draft it in Updates, choose My status in WhatsApp,
@@ -88,9 +87,10 @@ one accent color, and a flowing wave that never stops moving.
 |---|---|
 | Pairing-code login | no QR scanner needed; code in seconds, paste in WhatsApp |
 | Background session | foreground engine service, boot receiver, sticky restart |
-| Privacy pipeline | anti-delete, view-once unlock, no blue ticks, ghost last seen |
+| Privacy pipeline | anti-delete, hidden reads, presence controls and Ghost mode |
 | Updates | Recent text statuses and a draft composer with WhatsApp confirmation |
-| Sticker maker | image (+ optional audio) to WhatsApp sticker |
+| Media | photo collages, video compression, offline English transcription and short MP4 sound clips |
+| Calls | direct foreground voice and video between compatible exwa clients |
 | Notifications | native system notifications from the live event feed |
 | Snapshot restore | inputs, drafts and settings survive process death |
 | OTA updates | sha256-pinned manifest, in-app PackageInstaller flow |
@@ -103,8 +103,7 @@ one accent color, and a flowing wave that never stops moving.
 [exwa.pages.dev](https://exwa.pages.dev). The release page and the OTA
 manifest both pin the sha256; verify what lands on your phone.
 
-**In-app updates** — *You → Updates (OTA) → Check* pulls the pinned manifest
-and installs through the system PackageInstaller.
+**In-app updates** — In exwa, open *Settings → Updates*. For exwa2, download the matching signed APK from Releases. Lab has a separate app identity.
 
 **Build from source**
 
@@ -157,19 +156,17 @@ site-bot/                     bot console page
 
 The Kotlin UI never touches the WhatsApp protocol — it speaks a small JSON
 API to the engine over loopback. The engine never touches Android UI — it
-speaks WhatsApp multidevice over WSS. Each layer is independently testable;
-the Rust core carries 22 unit tests including a byte-parity fixture against
-the reference encoder.
+speaks WhatsApp multidevice over WSS. The Rust test suite includes a
+byte-parity fixture against the reference encoder.
 
 ## Security
 
 - **Linking** temporarily grants the relay access to the linked session and
   its readable messages. Use only your own account and a trusted relay.
-  The relay clears temporary data at claim, cancellation or expiry. The
-  registry may retain a number and channel identifier until cleanup.
+  Unclaimed links expire 30 minutes after sync. After claim, an encrypted retry copy can remain for up to five minutes or until import confirmation. The registry may retain a number and channel identifier until cleanup.
 - **On the phone**, SQLite holds the imported data. The local engine listens
   on loopback. Further hardening of local access is needed before shipping.
-- **Orubus AI** receives only text submitted with Send in the AI screen.
+- **Orubus AI** receives submitted prompts, selected text for AI tools and templates when AI rewriting is enabled.
   Its guest service can store conversations. Review the AI settings before use.
 - **Honest updates.** OTA releases pin sha256 in a public manifest; the
   installer verifies before handing the package to the OS.

@@ -724,7 +724,7 @@ button.hash[disabled] { cursor: default; }
 /* release notes columns (v1.2.1 Phaseless) */
 .rel-notes {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 18px;
   margin: 26px 0 8px;
   text-align: left;

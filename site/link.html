@@ -127,16 +127,15 @@
       <div class="handoff-code" id="handoff"></div>
       <p class="handoff-note">
         Open <strong>exwa</strong> on your phone → <strong>Link your WhatsApp</strong> →
-        <em>“Paired on the website?”</em> → paste this handoff code. The session is claimed
-        once and wiped from the relay. Keep this code private. It expires in 30 minutes.
+        <em>“Paired on the website?”</em> → paste this handoff code. Keep the code private. Only the installation that claims it can resume a supported transfer.
       </p>
     </div>
     <button id="again" class="btn ghost">Link another number</button>
   </section>
 
   <p class="link-privacy">
-    Return to exwa to claim your session. The relay clears its temporary storage
-    on claim or cancellation. Unclaimed links expire 30 minutes after sync.
+    Return to exwa to import your session. Unclaimed links expire 30 minutes after sync.
+    An encrypted retry copy can remain for up to five minutes or until exwa confirms import.
     To remove a device, use Linked devices in WhatsApp.
   </p>
 </main>
@@ -232,7 +231,12 @@
             ? 'WhatsApp linked — capturing your message history… ' + p + '%'
             : 'WhatsApp linked — capturing your message history (you can close WhatsApp now)');
         }
-        if (['failed','expired','canceled','claimed','new'].includes(d.phase)) {
+        if (['claimed','complete'].includes(d.phase)) {
+          stop();
+          setStatus('ok', 'Return to the original exwa installation to check the import.');
+          return;
+        }
+        if (['failed','expired','canceled','new'].includes(d.phase)) {
           stop();
           setStatus('err', d.error || d.pairError || 'The channel dropped — start a new link');
           // the failure affordance lives where the user is looking — the code

@@ -1,9 +1,9 @@
 {
-  "version": "0.2.5.4",
-  "code": 19,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.2.5.4/exwa-0.2.5.4.apk",
-  "sha256": "dd70682ee7ecddeceef546eaf6fb0b7680529646907bb5887adfb60fd8ac598a",
-  "sizeBytes": 13812248,
-  "notes": "The relay stops shooting itself. Your question, answered from the relay's own event logs: the server maintains the connection and Baileys — on the server — generates the code; the app never does. The bug was HOW the server asked. The pairing request fired ~300ms after WhatsApp engaged the device — mid-provisioning — and WhatsApp answered 'bad-request', which the UI printed as 'That number is not on WhatsApp' for perfectly real numbers; then a re-armed timer fired MORE requests after the failure until the account hit rate-overlimit. Now the relay waits for the registration stage, settles 2 seconds (the exact recipe botexcalibur.pages.dev uses), and only then asks — once — with a hard budget of 4 requests per channel and no re-arms after a failure. Refused numbers cool down 45s at the registry returning the same session instead of minting fresh credentials per tap; rate-limited numbers keep the 90s cooldown. The number itself is now assembled in one safe place: the local trunk zero (0809… → 809…) is dropped, pasted full numbers never get the dial code glued on twice, and impossible numbers are refused locally without burning a WhatsApp request. The status pill lost its false alarm: 'Reaching WhatsApp' — which lit up for every unpaired engine by design — is gone; a live relay effort owns the pill end to end, and a slow opening says 'Still opening the channel — WhatsApp is slow right now (Ns)…' instead of freezing. Verified live on the relay: the exact number that failed all day (234 809 277 3002) issued a clean pairing code on the first settled request.",
+  "version": "0.3.1.2",
+  "code": 34,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.1.2/exwa-0.3.1.2.apk",
+  "sha256": "ee3774bbcf42e27cecb9a319a4536247412d2c8c66f952289cae5bdeb3f26103",
+  "sizeBytes": 121902408,
+  "notes": "Eclipse adds three account slots, direct voice and video calls between compatible exwa clients, customizable navigation and privacy controls, media downloads and offline English voice transcription. This update improves message delivery, contact matching and voice playback. If linking is interrupted, reopen the same account on the same installation within five minutes to resume an eligible transfer. Install over your existing exwa app to keep its local data.",
   "minCode": 1
 }
