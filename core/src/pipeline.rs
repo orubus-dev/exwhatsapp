@@ -438,14 +438,11 @@ pub fn build_receipt(chat: &str, msg_id: &str, author: &str, rtype: &str) -> Nod
     if !rtype.is_empty() {
         attrs.push(("type", rtype));
     }
-    let mut receipt = Node::new("receipt", attrs);
-    if chat.ends_with("@g.us") || chat == "status@broadcast" {
-        let user = Node::new("user", vec![("jid", author)]);
-        receipt.content = NodeContent::Children(vec![Node {
-            tag: "list".into(),
-            attrs: vec![],
-            content: NodeContent::Children(vec![user]),
-        }]);
+    let stamp = (now_millis() / 1000).to_string();
+    if rtype == "read" { attrs.push(("t",&stamp)); }
+    if (chat.ends_with("@g.us") || chat.ends_with("@broadcast")) && author != chat && !author.is_empty() {
+        attrs.push(("participant",author));
     }
+    let receipt = Node::new("receipt", attrs);
     receipt
 }

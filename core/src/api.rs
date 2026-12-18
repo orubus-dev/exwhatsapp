@@ -49,17 +49,25 @@ pub async fn run(shared: Arc<Shared>, listener: TcpListener) {
 
 async fn serve_client(shared: Arc<Shared>, mut ws: WebSocketStream<TcpStream>) {
     let mut rx = shared.events.subscribe();
+    // Keep delivering live events while network-backed RPCs wait for the edge.
+    let mut requests = futures_util::stream::FuturesUnordered::new();
     loop {
         tokio::select! {
-            incoming = ws.next() => {
+            response = requests.next(), if !requests.is_empty() => {
+                if let Some(text) = response {
+                    if ws.send(text).await.is_err() { break; }
+                }
+            }
+            incoming = ws.next(), if requests.len() < 12 => {
                 match incoming {
                     Some(Ok(msg)) => {
                         if msg.is_close() { break; }
-                        let text = msg.to_text().unwrap_or_default().to_string();
-                        let response = route(Arc::clone(&shared), &text).await;
-                        if ws.send(tokio_tungstenite::tungstenite::Message::text(response.to_string())).await.is_err() {
-                            break;
-                        }
+                        if !msg.is_text() { continue; }
+                        let service = Arc::clone(&shared);
+                        requests.push(async move {
+                            let response = route(service, msg.to_text().unwrap_or_default()).await;
+                            tokio_tungstenite::tungstenite::Message::text(response.to_string())
+                        });
                     }
                     _ => break,
                 }
@@ -241,7 +249,9 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
                 let db = shared.db.lock().unwrap();
                 db.mark_chat_read(chat).map_err(|_| "Store".to_string())?;
                 for id in &ids {
-                    db.set_message_status(id, "read").ok();
+                    if let Ok(Some(m)) = db.message_by_id(id) {
+                        if !m.from_me && m.chat_id == chat { db.set_message_status(id, "read").ok(); }
+                    }
                 }
             }
             crate::session::send_read_receipts(shared, chat, author, ids.clone()).await?;

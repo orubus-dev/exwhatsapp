@@ -33,6 +33,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod group;
 mod retry;
+mod delivery;
 
 pub const EDGE_URL: &str = "wss://web.whatsapp.com/ws/chat";
 pub const ORIGIN: &str = "https://web.whatsapp.com";
@@ -244,7 +245,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
 
     let (write_key, read_key) = hs.finish();
     let mut transport = Transport::new(write_key, read_key);
-    shared.connected.store(true, Ordering::SeqCst);
+    shared.connected.store(false, Ordering::SeqCst);
     shared.emit(
         "connection.state",
         json!({ "state": if creds.registered { "connecting" } else { "handshake" } }),
@@ -284,7 +285,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                 db.load_pref("pairing_phone").ok()
             };
             if let Some(phone) = phone {
-                info!("pairing in flight — auto re-requesting code for +{phone}");
+                info!("resuming pairing");
                 let _ = cmd_tx.send(Cmd::PairRequest { phone, reply: None });
             }
         }
@@ -317,9 +318,11 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
     // forever while no data ever flowed. Any inbound frame refreshes this;
     // three silent keepalive windows force a clean reconnect.
     let mut last_rx = std::time::Instant::now();
+    let mut backlog = delivery::CatchUp::default();
 
     let mut result: Result<(), String> = Ok(());
     loop {
+        pending.retain(|_,tx| !tx.is_closed());
         tokio::select! {
             // A credential handoff or explicit session.reconnect must also
             // interrupt an already-open socket. Waiting until this cycle
@@ -490,6 +493,15 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                     }
                 }
             }
+            _ = async {
+                if let Some(deadline) = backlog.deadline { tokio::time::sleep_until(deadline).await; }
+            }, if backlog.deadline.is_some() => {
+                if let Err(e) = send_node(&mut io, &mut transport, &backlog.request()).await {
+                    result = Err(e);
+                    break;
+                }
+                info!("sync: batch requested");
+            }
             _ = keepalive.tick() => {
                 if last_rx.elapsed() > std::time::Duration::from_secs(KEEPALIVE_SECS * 3) {
                     result = Err("keepalive: no edge traffic for 3 windows — reconnecting".into());
@@ -536,6 +548,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                                     continue;
                                 }
                             };
+                            backlog.observe(&node);
                             if let Err(e) = handle_node(shared, &mut creds, &mut io, &mut transport, &mut pending, &mut pair_finish_tag, &mut tag_epoch, &tag_prefix, &node).await {
                                 result = Err(e);
                                 break;
@@ -660,10 +673,13 @@ async fn handle_node(
     tag_prefix: &str,
     node: &proto::Node,
 ) -> Result<(), String> {
-    debug!("CB node: {} attrs={} children={}", node.tag, node.attr_str_summary(), node.child_tags_summary());
+    if matches!(node.tag.as_str(), "notification" | "receipt") {
+        if let Some(ack) = delivery::ack(node) { send_node(io, transport, &ack).await?; }
+    }
     match node.tag.as_str() {
         "iq" => handle_iq(shared, creds, io, transport, pending, pair_finish_tag, tag_epoch, tag_prefix, node).await,
         "success" => {
+            shared.connected.store(true, Ordering::SeqCst);
             info!("CB:success — connection fully open");
             shared.emit("connection.state", json!({ "state": "open" }));
             // passive active + prekeys so the account is a valid receiver
@@ -742,6 +758,7 @@ async fn handle_node(
         }
         "xmlstreamend" => Err("xmlstreamend".into()),
         "message" => {
+            info!("sync: inbound");
             handle_message_stanza(shared, creds, io, transport, tag_epoch, tag_prefix, node).await
         }
         "ack" if node.attr("class") == Some("message") => {
@@ -1998,7 +2015,6 @@ pub async fn send_read_receipts(shared: &Arc<Shared>, chat: &str, author: &str, 
 /// Send a raw node through the session (used by API methods).
 pub async fn send_iq(shared: &Arc<Shared>, node: proto::Node) -> Result<proto::Node, String> {
     let tx = wait_session(shared, 8).await.ok_or("Offline")?;
-    let id = node.attr("id").unwrap_or("").to_string();
     let (reply_tx, reply_rx) = oneshot::channel();
     tx.send(Cmd::SendNode {
         node,
@@ -2425,8 +2441,11 @@ async fn handle_message_stanza(
     };
     mref.chat_id = crate::pipeline::strip_device(&mref.chat_id);
     let mut handled = false;
-
-    for child in node.children() {
+    let mut encrypted: Vec<_> = node.children().iter().filter(|c| c.tag == "enc").collect();
+    let has_group_payload = encrypted.iter().any(|c| c.attr("type") == Some("skmsg"));
+    // The pairwise distribution can appear after the encrypted group body on the wire.
+    encrypted.sort_by_key(|c| c.attr("type") == Some("skmsg"));
+    for child in encrypted {
         if child.tag != "enc" {
             continue;
         }
@@ -2441,7 +2460,7 @@ async fn handle_message_stanza(
                 // group / broadcast: sender-key state per (group, author)
                 let mut state = match signal::load_sender_key(&db_of(shared), &mref.chat_id, &mref.author) {
                     Some(s) => s,
-                    None => continue,
+                    None => { info!("sync: missing group key"); continue; },
                 };
                 match signal::decrypt_group_message(&mut state, &payload) {
                     Ok(pt) => {
@@ -2449,7 +2468,7 @@ async fn handle_message_stanza(
                         pt
                     }
                     Err(e) => {
-                        warn!("group decrypt failed ({}): {e}", mref.author);
+                        warn!("group decrypt failed: {e}");
                         continue;
                     }
                 }
@@ -2464,14 +2483,14 @@ async fn handle_message_stanza(
                         let pkm = match crate::pipeline::payload_prekey_message(&payload) {
                             Some(p) => p,
                             None => {
-                                warn!("pkmsg decode failed from {}", mref.author);
+                                warn!("pkmsg decode failed");
                                 continue;
                             }
                         };
                         let lookup = match build_prekey_lookup(&db_of(shared), &pkm) {
                             Some(l) => l,
                             None => {
-                                warn!("unknown prekey from {} — cannot decrypt", mref.author);
+                                warn!("unknown prekey");
                                 continue;
                             }
                         };
@@ -2490,7 +2509,7 @@ async fn handle_message_stanza(
                                 pt
                             }
                             Err(e) => {
-                                warn!("pkmsg x3dh failed from {}: {e}", mref.author);
+                                warn!("pkmsg x3dh failed: {e}");
                                 continue;
                             }
                         }
@@ -2532,15 +2551,23 @@ async fn handle_message_stanza(
         }
         let is_peer = node.attr("category").unwrap_or("") == "peer";
         process_decrypted(shared, creds, io, transport, &mref, &wmi, tag_epoch, tag_prefix, is_peer).await?;
-        handled = true;
+        if !has_group_payload || enc_type == "skmsg" { handled = true; }
     }
 
-    if !handled && !mref.is_status && node.children().iter().any(|c|
+    let duplicate = !handled && delivery::stored(&db_of(shared), node, &mref);
+    if handled || duplicate {
+        if let Some(receipt) = delivery::receipt(node, &mref) {
+            send_node(io, transport, &receipt).await?;
+        }
+        if duplicate { info!("sync: duplicate"); }
+    } else if !mref.is_status && node.children().iter().any(|c|
         c.tag == "enc" && matches!(c.attr("type"), Some("pkmsg" | "msg" | "skmsg"))) {
         let receipt = retry::request(&db_of(shared), creds, node);
         if let Some(receipt) = receipt {
             send_node(io, transport, &receipt).await?;
             info!("retry receipt sent");
+        } else {
+            warn!("sync: retry exhausted");
         }
     }
     Ok(())
@@ -2609,10 +2636,14 @@ async fn process_decrypted(
     // chat + author resolution (device-sent messages retarget the chat)
     let mut chat_id = mref.chat_id.clone();
     let mut from_me = mref.from_me;
-    let mut author = mref.author.clone();
+    let author = mref.author.clone();
     let mut inner = wmi.message.clone().unwrap_or_default();
 
     if let Some(dsm) = inner.device_sent_message.take() {
+        if !mref.from_me || mref.is_group || mref.is_status {
+            warn!("sync: invalid device copy");
+            return Ok(());
+        }
         if let (Some(dest), Some(message)) = (dsm.destination_jid, dsm.message) {
             if !dest.is_empty() {
                 chat_id = crate::pipeline::strip_device(&dest);
@@ -2788,19 +2819,12 @@ async fn process_decrypted(
         (current.is_some_and(|c| c.muted),duplicate)
     };
 
-    if !duplicate { shared.emit("message.new", json!({
+    if !duplicate { info!("sync: stored"); shared.emit("message.new", json!({
         "muted": muted, "pushName": wmi.push_name.as_deref().unwrap_or(""), "meta": row.meta,
         "id": msg_id, "chatId": chat_id, "fromMe": from_me, "ts": ts,
         "body": ext.body, "kind": kind, "sender": row.sender, "viewOnce": row.view_once,
         "isGroup": mref.is_group, "isStatus": mref.is_status,
     })); }
-
-    // receipt: delivery for regular chats; nothing for statuses (incognito
-    // status viewing — a receipt means "seen")
-    if !mref.is_status {
-        let receipt = crate::pipeline::build_receipt(&chat_id, &msg_id, &author, "");
-        let _ = send_node(io, transport, &receipt).await;
-    }
 
     // media download (images/videos/audio/docs/stickers)
     if let Some(path) = ext.meta.get("directPath").and_then(|v| v.as_str()) {
@@ -2990,9 +3014,7 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
 /// Inbound receipts → our outgoing message statuses.
 fn handle_receipt(shared: &Arc<Shared>, node: &proto::Node) {
     let id = node.attr("id").unwrap_or("").to_string();
-    if id.is_empty() {
-        return;
-    }
+    if id.is_empty() { return; }
     let rtype = node.attr("type").unwrap_or("");
     let status = match rtype {
         "read" => "read",
@@ -3001,9 +3023,14 @@ fn handle_receipt(shared: &Arc<Shared>, node: &proto::Node) {
         _ => return,
     };
     let db = db_of(shared);
-    if db.set_message_status(&id, status).unwrap_or(false) {
-        let chat = db.message_by_id(&id).ok().flatten().map(|m| m.chat_id).unwrap_or_default();
-        shared.emit("message.status", json!({ "id": id, "chatId": chat, "status": status }));
+    let extra = node.child("list").into_iter().flat_map(|l| l.children())
+        .filter(|i| i.tag == "item").filter_map(|i| i.attr("id")).take(1024);
+    for mid in std::iter::once(id.as_str()).chain(extra) {
+        let Ok(Some(m)) = db.message_by_id(mid) else { continue };
+        if !m.from_me || m.status == "played" || (m.status == "read" && status == "delivered") { continue; }
+        if db.set_message_status(mid, status).unwrap_or(false) {
+            shared.emit("message.status", json!({ "id": mid, "chatId": m.chat_id, "status": status }));
+        }
     }
 }
 

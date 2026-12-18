@@ -5,6 +5,12 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.6.4 — Moonrise (sync patch)
+
+- Drain WhatsApp’s offline queue after reconnect so live traffic can resume.
+- Acknowledge device copies, group deliveries and receipts at the original address. Avoid retrying saved messages and preserve read status.
+- Keep the UI event stream running while sends await acknowledgment. Report the session online only after authentication.
+
 ## 0.2.6.3 — Moonrise (review patch)
 
 - Verify secure relay availability before starting a link. Validate handoff fields and limit malformed requests.
