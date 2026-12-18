@@ -17,6 +17,8 @@
         <exclude domain="file" path="exwa.db-shm" />
         <exclude domain="file" path="logs" />
         <exclude domain="file" path="media" />
+        <exclude domain="file" path="exports" />
+        <exclude domain="sharedpref" path="exwa_features.xml" />
         <exclude domain="file" path="crashnet.log" />
         <exclude domain="sharedpref" path="exwa_notify.xml" />
         <exclude domain="sharedpref" path="exwa_crashnet.xml" />
@@ -30,6 +32,8 @@
         <exclude domain="file" path="exwa.db-shm" />
         <exclude domain="file" path="logs" />
         <exclude domain="file" path="media" />
+        <exclude domain="file" path="exports" />
+        <exclude domain="sharedpref" path="exwa_features.xml" />
         <exclude domain="file" path="crashnet.log" />
         <exclude domain="sharedpref" path="exwa_notify.xml" />
         <exclude domain="sharedpref" path="exwa_crashnet.xml" />

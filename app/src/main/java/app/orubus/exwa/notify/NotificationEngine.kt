@@ -1,5 +1,8 @@
 package app.orubus.exwa.notify
 
+import app.orubus.exwa.Accounts
+import app.orubus.exwa.call.*
+
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -53,10 +56,14 @@ object NotificationEngine {
         // once the storage layer went sick (the all-versions ANR).
         s.launch {
             if (ledger == null) {
-                ledger = ctx.getSharedPreferences("exwa_notify", Context.MODE_PRIVATE)
+                ledger = ctx.getSharedPreferences(Accounts.scoped("exwa_notify"), Context.MODE_PRIVATE)
                 runCatching { postedIds.addAll(loadLedger()) }
             }
-            CoreBus.events.collect { ev -> handle(ev, ctx, prefs) }
+            CoreBus.events.collect { ev ->
+                try { handle(ev,ctx,prefs) }
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:Exception){android.util.Log.w("exwa","Notification skipped")}
+            }
         }
     }
 
@@ -70,38 +77,20 @@ object NotificationEngine {
         val data = ev.optJSONObject("data") ?: JSONObject()
         when (event) {
             "pair.code" -> {
-                val code = data.optString("code", "")
-                val phone = data.optString("phone", "")
-                if (code.isNotBlank()) {
-                    // the CPU must not sleep while the user is away typing
-                    // the code into WhatsApp — that is the exact failure the
-                    // "something went wrong" bubble came from
+                if (data.optString("code").isNotBlank()) {
                     PairGuard.begin(ctx)
-                    post(
-                        ctx,
-                        id = "pair-code-$code",
-                        title = "Enter this code in WhatsApp",
-                        text = formatCode(code) + (if (phone.isNotBlank()) " · keep exwa in background" else " · keep exwa in background"),
-                        channel = CH_SYSTEM
-                    )
+                    post(ctx,"pairing","Link WhatsApp","Open exwa to view your pairing code.",CH_SYSTEM)
                 }
             }
             "pair.linked" -> {
                 PairGuard.end()
-                val jid = data.optString("jid", "")
-                post(
-                    ctx,
-                    id = "pair-linked",
-                    title = "exwa",
-                    text = "Linked" + (if (jid.isNotBlank()) " · +${jid.substringBefore('@')}" else ""),
-                    channel = CH_SYSTEM
-                )
+                post(ctx,"pairing","exwa","WhatsApp linked",CH_SYSTEM)
             }
             "pair.failed" -> {
                 PairGuard.end()
                 post(
                     ctx,
-                    id = "pair-failed",
+                    id = "pairing",
                     title = "exwa",
                     text = "Linking failed — open exwa to try again",
                     channel = CH_SYSTEM
@@ -109,15 +98,24 @@ object NotificationEngine {
             }
             "message.update" -> {
                 if (data.optBoolean("deleted") && !data.optBoolean("kept"))
-                    ctx.getSystemService(NotificationManager::class.java)?.cancel("msg-" + data.optString("id"),2)
+                    ctx.getSystemService(NotificationManager::class.java)?.cancel(Accounts.scoped("msg-" + data.optString("id")),2)
             }
             "call.alert", "message.new" -> {
-                val call = event == "call.alert"
+                val signal=data.optString("body").startsWith(CallWire.PREFIX)
+                val rtc=if(signal) CallWire.message(data) ?: return else null
+                if(rtc!=null && rtc.kind!="offer"){
+                    if(rtc.kind=="end"){
+                        CallInbox.record(ctx,data,rtc)
+                        ctx.getSystemService(NotificationManager::class.java)?.cancel(Accounts.scoped("rtc-"+rtc.id),2)
+                    }
+                    return
+                }
+                val call = event == "call.alert" || rtc!=null
                 val status = data.optBoolean("isStatus")
                 val rawId = data.optString("id")
                 if (rawId.isBlank() || data.optBoolean("fromMe")) return
-                if (call && !data.optBoolean("ringing")) {
-                    ctx.getSystemService(NotificationManager::class.java)?.cancel("call-$rawId",2)
+                if (call && rtc==null && !data.optBoolean("ringing")) {
+                    ctx.getSystemService(NotificationManager::class.java)?.cancel(Accounts.scoped("call-$rawId"),2)
                     return
                 }
                 if (status && !prefs.statusAlerts.first()) return
@@ -157,9 +155,28 @@ object NotificationEngine {
                         // held: no system notification at all
                         return
                     }
-                    val hidePreview = flags.hiddenPreviews || data.optBoolean("viewOnce")
+                    val options=prefs.options.first()
+                    if(options.concealed(chatId) || options.concealed(author) || options.muted(chatId,author) ||
+                        options.on("silence",chatId) && !call) return
+                    val hidePreview = flags.hiddenPreviews || prefs.appLock.first() || options.on("previews",chatId) ||
+                        (kind!="text" && options.on("hideMedia")) || data.optBoolean("viewOnce")
                     if (call) {
-                        post(ctx,id,if (data.optBoolean("video")) "Incoming video call" else "Incoming voice call",
+                        if(rtc!=null && !options.on("calls",default=true))return
+                        val video=rtc?.video ?: data.optBoolean("video")
+                        if(options.on("silentUnknown")) {
+                            val number=app.orubus.exwa.data.HistoryReader.number(chatId) ?:
+                                prefs.phoneAliases.first()[chatId]?.let {app.orubus.exwa.data.HistoryReader.number(it)}
+                            if(number==null || !isSaved(ctx,number)) return
+                        }
+                        if(options.on("muteCalls",chatId) || options.on("muteCalls",author) ||
+                            options.on(if(video) "silentVideo" else "silentVoice")) return
+                        if(rtc!=null) {
+                            CallInbox.record(ctx,data,rtc)
+                            post(ctx,"rtc-"+rtc.id,if(video)"Incoming exwa video call" else "Incoming exwa voice call",
+                                "Tap to answer in exwa","calls")
+                            return
+                        }
+                        post(ctx,id,if (video) "Incoming video call" else "Incoming voice call",
                             "Open WhatsApp to answer","calls")
                         return
                     }
@@ -180,9 +197,15 @@ object NotificationEngine {
                         id = "msg-$id",
                         title = title,
                         text = bodyText.ifBlank { "New message" },
-                        channel = "messages"
+                        channel = options.get("channel",chatId).ifBlank { "messages" },
+                        icon=if(options.on("chatIcon")) R.drawable.ic_exwa_chat else R.mipmap.ic_launcher
                     )
                     if (hidePreview) return
+                    if(kind=="text" && body.isNotBlank() && options.on("respond",chatId)) scope?.launch {
+                        try { BusinessRules.respond(prefs,chatId,body,data.optLong("ts"),id) }
+                        catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(_:Exception){prefs.option("replyResult","Reply unconfirmed",chatId)}
+                    }
                     // automation evaluation (notify/log actions run here)
                     runCatching {
                         val st = app.orubus.exwa.features.FeatureStore(ctx)
@@ -198,7 +221,7 @@ object NotificationEngine {
                                     )
                                     true
                                 }
-                                else -> true
+                                else -> wf.action=="log"
                             }
                             st.logRun(wf.name, ok, wf.action)
                         }
@@ -227,7 +250,14 @@ object NotificationEngine {
         val vaultChats: String = "[]",
     )
 
-    private fun formatCode(code: String): String = code.chunked(4).joinToString("-")
+    private fun isSaved(ctx:Context,number:String):Boolean = runCatching {
+        val uri=android.net.Uri.withAppendedPath(android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+            android.net.Uri.encode(number))
+        ctx.contentResolver.query(uri,arrayOf(android.provider.ContactsContract.PhoneLookup.NORMALIZED_NUMBER),null,null,null)
+            ?.use { c->while(c.moveToNext()){if(c.getString(0)==number) return@use true};false } ?: false
+    }.getOrDefault(false)
+
+
 
     private fun remember(id: String) {
         postedIds.add(id)
@@ -254,28 +284,30 @@ object NotificationEngine {
         title: String,
         text: String,
         channel: String,
-        ongoing: Boolean = false
+        ongoing: Boolean = false,
+        icon:Int=R.mipmap.ic_launcher
     ) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         val call = channel == "calls"
-        val destination = if (call) ctx.packageManager.getLaunchIntentForPackage("com.whatsapp") else null
+        val destination = if (call && !id.startsWith("rtc-")) ctx.packageManager.getLaunchIntentForPackage("com.whatsapp") else null
         val notification: Notification = NotificationCompat.Builder(ctx, channel)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(icon)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setTimeoutAfter(if (call) 45000L else 0L)
             .setCategory(if (call) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
             .setContentTitle(title)
+            .setSubText("Account "+Accounts.slot)
             .setContentText(text)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
             .setContentIntent(
                 PendingIntent.getActivity(
                     ctx, id.hashCode(),
-                    destination ?: Intent(ctx, MainActivity::class.java),
+                    destination ?: Intent(ctx, Accounts.activity()),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             )
             .build()
-        runCatching { nm.notify(id, 2, notification) }
+        runCatching { nm.notify(Accounts.scoped(id), 2, notification) }
     }
 }

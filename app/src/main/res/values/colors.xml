@@ -3,4 +3,6 @@
     <color name="ic_launcher_background">#0D0D0E</color>
     <color name="exwa_bg">#141414</color>
     <color name="exwa_surface">#10141B</color>
+    <color name="launcher_indigo">#5140CC</color>
+    <color name="launcher_forest">#007E69</color>
 </resources>

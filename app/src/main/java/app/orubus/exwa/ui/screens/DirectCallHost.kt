@@ -1,0 +1,239 @@
+package app.orubus.exwa.ui.screens
+
+import android.Manifest
+import android.content.Context
+import android.media.AudioManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.*
+import androidx.lifecycle.*
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.orubus.exwa.call.*
+import app.orubus.exwa.data.*
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import org.webrtc.PeerConnection.PeerConnectionState
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+import java.util.UUID
+
+internal data class Invitation(val chat:String,val name:String,val id:String,val video:Boolean,
+    val incoming:CallWire?=null,val expires:Long=System.currentTimeMillis()+75000L)
+
+internal object CallLaunch {
+    var next by mutableStateOf<Invitation?>(null)
+    fun start(chat:Chat,video:Boolean) {
+        if(chat.isGroup || chat.localMatch || !CallWire.direct(chat.id))return
+        next=Invitation(chat.id,chat.name,UUID.randomUUID().toString().replace("-",""),video)
+    }
+}
+
+private suspend fun Invitation.signal(kind:String,sdp:String=""){
+    val wire=CallWire(kind,id,video,sdp)
+    val text=wire.encode()
+    check(CallWire.direct(chat) && CallWire.decode(text)==wire)
+    val response=CoreBus.request("messages.send",JSONObject().put("to",chat).put("text",text))
+    check(response.optBoolean("ok"))
+}
+
+@Composable
+internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:HistoryReader) {
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var current by remember {mutableStateOf<Invitation?>(null)}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val latest by rememberUpdatedState(options)
+    val names by rememberUpdatedState(rows)
+    LaunchedEffect(CallLaunch.next) {
+        val next=CallLaunch.next ?: return@LaunchedEffect
+        CallLaunch.next=null
+        if(current==null)current=next
+    }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while(isActive) {
+                val ptr=withContext(Dispatchers.IO){CallInbox.load(ctx)}
+                if(ptr!=null && !ptr.optBoolean("ring") && current?.id==ptr.optString("call") &&
+                    current?.chat==ptr.optString("chat")) {
+                    current=null
+                    CallInbox.dismiss(ctx,ptr.optString("call"))
+                }
+                if(ptr!=null && ptr.optBoolean("ring") && current==null) {
+                    val chat=ptr.optString("chat")
+                    val offer=runCatching{history.incoming(chat,ptr.getString("id"))}.getOrNull()
+                    if(offer!=null && offer.kind=="offer" && offer.id==ptr.optString("call") &&
+                        !latest.concealed(chat) && !latest.on("muteCalls",chat) && current==null) {
+                        current=Invitation(chat,names.firstOrNull{it.id==chat}?.name ?: HistoryReader.title(chat,""),
+                            offer.id,offer.video,offer,ptr.optLong("time")+75000)
+                    }
+                }
+                delay(1000)
+            }
+        }
+    }
+    val item=current ?:return
+    key(item.id) {
+        CallPanel(item) {kind,notice->
+            if(current?.id==item.id){
+                current=null
+                CallInbox.dismiss(ctx,item.id)
+                if(notice!=null)ctx.notice(notice)
+                if(kind!=null)scope.launch {runCatching{item.signal(kind)}}
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
+    val ctx=LocalContext.current
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val audio=remember{ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager}
+    val oldMode=remember{audio.mode}
+    val oldSpeaker=remember{audio.isSpeakerphoneOn}
+    var speaker by remember {mutableStateOf(item.video)}
+    var muted by remember {mutableStateOf(false)}
+    var camera by remember {mutableStateOf(true)}
+    var accepted by remember {mutableStateOf(false)}
+    var asking by remember {mutableStateOf(false)}
+    var sent by remember {mutableStateOf(false)}
+    var answered by remember {mutableStateOf(false)}
+    var phase by remember {mutableStateOf("Getting ready…")}
+    var connected by remember {mutableStateOf(false)}
+    var elapsed by remember {mutableIntStateOf(0)}
+    var remote by remember {mutableStateOf<VideoTrack?>(null)}
+    var local by remember {mutableStateOf<VideoTrack?>(null)}
+    val close by rememberUpdatedState(finish)
+    val peer=remember {
+        DirectPeer(ctx,item.video,state={s->
+            when(s) {
+                PeerConnectionState.CONNECTED->{connected=true;phase="Connected"}
+                PeerConnectionState.CONNECTING->phase="Connecting…"
+                PeerConnectionState.DISCONNECTED->{connected=false;phase="Reconnecting…"}
+                PeerConnectionState.FAILED->close(null,"Direct connection failed. Try another network.")
+                else->Unit
+            }
+        },onRemote={remote=it})
+    }
+    val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){result->
+        asking=false
+        if(result[Manifest.permission.RECORD_AUDIO]==true && (!item.video || result[Manifest.permission.CAMERA]==true))
+            accepted=true
+        else ctx.notice("Allow microphone access"+if(item.video)" and camera access to call." else " to call.")
+    }
+    fun hangup()=close(if(sent)"end" else null,null)
+    DisposableEffect(lifecycle){
+        val watcher=LifecycleEventObserver {_,event->
+            if(event==Lifecycle.Event.ON_STOP && accepted)hangup()
+        }
+        lifecycle.addObserver(watcher)
+        onDispose {
+            lifecycle.removeObserver(watcher)
+            if(accepted)runCatching{audio.isSpeakerphoneOn=oldSpeaker;audio.mode=oldMode}
+            peer.close()
+        }
+    }
+    LaunchedEffect(Unit) {
+        CoreBus.events.collect {ev->
+            if(ev.optString("event")!="message.new")return@collect
+            val d=ev.optJSONObject("data") ?: return@collect
+            if(d.optString("chatId")!=item.chat)return@collect
+            val event=CallWire.message(d) ?:return@collect
+            if(event.id!=item.id || event.video!=item.video)return@collect
+            when(event.kind) {
+                "answer"->if(accepted && item.incoming==null && !answered && sent) {
+                    answered=true
+                    try {peer.remote(true,event.sdp)}
+                    catch(e:Exception){ensureActive();close(null,"Couldn’t connect the answer.")}
+                }
+                "decline","end"->close(null,if(event.kind=="decline")"Call declined" else "Call ended")
+            }
+        }
+    }
+    LaunchedEffect(connected) {
+        if(connected)while(isActive){delay(1000);elapsed++}
+        else {
+            delay(if(elapsed>0)15000 else (item.expires-System.currentTimeMillis()).coerceIn(0L,75000L))
+            if(!connected)close(if(sent)"end" else null,"Call timed out")
+        }
+    }
+    if(!accepted) {
+        AlertDialog(onDismissRequest={close(null,null)},
+            title={Text((if(item.incoming==null)"Call " else "Incoming call from ")+item.name)},
+            text={Text((if(item.video)"Video" else "Voice")+" · Both people need updated exwa. Keep the app open. Setup messages can appear in WhatsApp. The other caller and Google’s connection service can see your IP address.")},
+            confirmButton={TextButton(enabled=!asking,onClick={
+                asking=true
+                permissions.launch(if(item.video)arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA)
+                    else arrayOf(Manifest.permission.RECORD_AUDIO))
+            }){Text(if(item.incoming==null)"Call in exwa" else "Answer")}},
+            dismissButton={TextButton(onClick={close(if(item.incoming==null)null else "decline",null)}){
+                Text(if(item.incoming==null)"Cancel" else "Decline")}})
+        return
+    }
+    LaunchedEffect(Unit) {
+        try {
+            audio.mode=AudioManager.MODE_IN_COMMUNICATION
+            audio.isSpeakerphoneOn=speaker
+            peer.open()
+            local=peer.local
+            if(item.incoming!=null)peer.remote(false,item.incoming.sdp)
+            val sdp=peer.describe(item.incoming!=null)
+            ensureActive()
+            check(System.currentTimeMillis()<item.expires)
+            sent=true
+            phase=if(item.incoming==null)"Calling…" else "Connecting…"
+            item.signal(if(item.incoming==null)"offer" else "answer",sdp)
+        } catch(e:Exception) {ensureActive();if(!connected)close(null,"Couldn’t set up the call. Check your connection and device permissions.")}
+    }
+    Dialog(onDismissRequest={hangup()},properties=DialogProperties(usePlatformDefaultWidth=false,
+        securePolicy=SecureFlagPolicy.SecureOn,dismissOnClickOutside=false)){
+        Surface(Modifier.fillMaxSize()){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                Text(item.name,style=MaterialTheme.typography.headlineSmall,maxLines=2)
+                Text(if(connected)"%02d:%02d".format(elapsed/60,elapsed%60) else phase)
+                Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                    if(remote==null)Icon(if(item.video)Icons.Filled.Videocam else Icons.Filled.Phone,null,Modifier.size(74.dp))
+                    remote?.let{Feed(peer,it,false,Modifier.fillMaxSize())}
+                    if(camera)local?.let{Feed(peer,it,true,Modifier.align(Alignment.BottomEnd).size(104.dp,140.dp))}
+                }
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    TextButton(onClick={muted=!muted;peer.muted(muted)}){Text(if(muted)"Unmute" else "Mute")}
+                    TextButton(onClick={speaker=!speaker;audio.isSpeakerphoneOn=speaker}){Text(if(speaker)"Earpiece" else "Speaker")}
+                }
+                if(item.video)Row {
+                    TextButton(onClick={camera=!camera;peer.camera(camera)}){Text(if(camera)"Video off" else "Video on")}
+                    TextButton(enabled=camera,onClick={peer.flip()}){Text("Flip")}
+                }
+                Button(onClick={hangup()},shape=CircleShape,colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error)){
+                    Text("End call")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Feed(peer:DirectPeer,track:VideoTrack,self:Boolean,modifier:Modifier) {
+    key(track){
+        AndroidView(modifier=modifier,factory={ctx->
+            SurfaceViewRenderer(ctx).apply {
+                init(peer.context,null)
+                setMirror(self)
+                setZOrderMediaOverlay(self)
+                track.addSink(this)
+            }
+        },onRelease={view->runCatching{track.removeSink(view)};view.release()})
+    }
+}

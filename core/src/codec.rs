@@ -300,12 +300,14 @@ impl<'a> Decoder<'a> {
     fn read_packed8(&mut self, tag: u8) -> Result<String, String> {
         let start = self.next()?;
         let mut out = String::new();
-        for _ in 0..(start & 127) {
+        for index in 0..(start & 127) {
             let b = self.next()?;
             let hi = unpack(tag, (b & 0xf0) >> 4)?;
             let lo = unpack(tag, b & 0x0f)?;
             out.push(hi);
-            if lo != '\0' {
+            if index+1 == (start&127) && start&128 != 0 {
+                if b & 15 != 15 {return Err("invalid packed padding".into());}
+            } else if lo != '\0' {
                 out.push(lo);
             }
         }
@@ -518,7 +520,7 @@ mod tests {
 
     #[test]
     fn iq_ids_remain_case_sensitive() {
-        for id in ["cefeb12345678901234ab01e", "0AbCdeF", "ABC01234", "3EB012000000"] {
+        for id in ["cefeb12345678901234ab01e", "0AbCdeF", "ABC01234", "3EB012000000", "A12BC", "ABCDFFF"] {
             let query = Node::new("iq", vec![("xmlns","usync"),("id",id)]);
             let restored = decode_frame_plaintext(&encode_node(&query)).unwrap();
             assert_eq!(restored.attr("id"), Some(id));

@@ -49,7 +49,9 @@ object PairRelay {
     // No arbitrary hosts, global CA installation, or disabled TLS checks.
     fun configureDebugRelay(context: Context) {
         if (!BuildConfig.DEBUG) return
-        val config = context.noBackupFilesDir.resolve("moonrise.json")
+        // Legacy debug provisioning predates signed companion handoff.
+        // Never silently reuse an older Mac relay for a repair or relink.
+        val config = context.noBackupFilesDir.resolve("moonrise-v2.json")
         if (!config.exists()) return
         localTest = true
         base = "https://127.0.0.1:43861/pair/v2"

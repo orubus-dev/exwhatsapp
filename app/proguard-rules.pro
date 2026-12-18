@@ -1,4 +1,7 @@
 # exwa release build rules
+-keep class org.webrtc.** { *; }
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
 -keep class app.orubus.exwa.data.ExwaCore { *; }
 -keepclassmembers class app.orubus.exwa.data.ExwaCore { *; }
 -keep class app.orubus.exwa.ota.** { *; }
@@ -15,3 +18,10 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn com.google.api.client.**
 -dontwarn org.joda.time.**
+
+# The speech JNI bridge includes unused desktop JNA window helpers.
+# Only those optional AWT types are absent from Android.
+-dontwarn java.awt.Component
+-dontwarn java.awt.GraphicsEnvironment
+-dontwarn java.awt.HeadlessException
+-dontwarn java.awt.Window

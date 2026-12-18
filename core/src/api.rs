@@ -215,9 +215,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
         "messages.revoke" => {
             let chat = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
             let id = params.get("id").and_then(|t| t.as_str()).unwrap_or("");
-            let author = params.get("author").and_then(|t| t.as_str()).unwrap_or("");
-            let is_group = params.get("isGroup").and_then(|v| v.as_bool()).unwrap_or(false);
-            crate::session::send_revoke(shared, chat, id, is_group, author).await
+            crate::session::send_revoke(shared, chat, id).await
         }
 
         "messages.edit" => {
@@ -234,27 +232,72 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             crate::session::send_reaction(shared, chat, id, emoji).await
         }
 
-        "messages.read" => {
-            let chat = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
-            let author = params.get("author").and_then(|t| t.as_str()).unwrap_or("");
-            let ids: Vec<String> = params
-                .get("ids")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            if chat.is_empty() || ids.is_empty() {
-                return Err("Bad request".into());
+        "presence.watch" => {
+            let chat = params["chatId"].as_str().ok_or("Missing chat")?;
+            if !crate::session::presence_address(chat) ||
+                shared.db.lock().unwrap().list_chat_row(chat).is_none() {
+                return Err("Unknown chat".into());
             }
+            let id=crate::pipeline::generate_message_id();
+            let node=crate::proto::Node::new("presence",vec![("to",chat),("type","subscribe"),("id",&id)]);
+            crate::session::queue_signal(shared,node)?;
+            Ok(json!({"subscribed":true}))
+        }
+        "chat.activity" => {
+            let chat = params["chatId"].as_str().unwrap_or("");
+            let flags = *shared.privacy.read().unwrap();
+            let state = match params["state"].as_str() {
+                Some("typing") if !flags.hide_typing => crate::proto::Node::new("composing",vec![]),
+                Some("recording") if !flags.hide_recording => crate::proto::Node::new("composing",vec![("media","audio")]),
+                Some("paused") => crate::proto::Node::new("paused",vec![]),
+                _ => return Ok(json!({"shared":false})),
+            };
+            if !["@lid","@s.whatsapp.net","@g.us"].iter().any(|suffix|chat.ends_with(suffix)) ||
+                chat.len()>96 || !chat.split('@').next().is_some_and(|v| !v.is_empty() && v.bytes().all(|b|b.is_ascii_digit() || b==b'-')) {
+                return Err("Invalid chat".into());
+            }
+            let mut node = crate::proto::Node::new("chatstate",vec![("to",chat)]);
+            node.content = crate::proto::NodeContent::Children(vec![state]);
+            crate::session::queue_signal(shared,node)?;
+            Ok(json!({"shared":true}))
+        }
+        "messages.played" | "status.viewed" => {
+            let flags = *shared.privacy.read().unwrap();
+            let story = method == "status.viewed";
+            if if story { flags.anonymous_status } else { flags.hide_played } {
+                return Ok(json!({"shared":false}));
+            }
+            let row = shared.db.lock().unwrap().message_by_id(params["id"].as_str().unwrap_or(""))
+                .ok().flatten().filter(|r| !r.from_me && !r.view_once && !r.deleted && r.chat_id==params["chatId"].as_str().unwrap_or("") &&
+                    if story { r.kind=="status" && r.chat_id=="status@broadcast" && !r.sender.is_empty() }
+                    else { matches!(r.kind.as_str(),"audio"|"ptt") }).ok_or("Invalid message")?;
+            let receipt = crate::pipeline::build_receipt(&row.chat_id,&row.id,&row.sender,if story {"read"} else {"played"});
+            crate::session::queue_signal(shared,receipt)?;
+            Ok(json!({"shared":true}))
+        }
+        "messages.read" => {
+            let chat = params["chatId"].as_str().unwrap_or("");
+            let ids = params["ids"].as_array().filter(|v| !v.is_empty() && v.len()<=512).ok_or("Bad request")?;
+            let mut by_author = std::collections::BTreeMap::<String,Vec<String>>::new();
+            if chat.is_empty() || chat.ends_with("@broadcast") { return Err("Bad request".into()); }
             {
                 let db = shared.db.lock().unwrap();
-                db.mark_chat_read(chat).map_err(|_| "Store".to_string())?;
-                for id in &ids {
+                for id in ids.iter().filter_map(Value::as_str) {
                     if let Ok(Some(m)) = db.message_by_id(id) {
-                        if !m.from_me && m.chat_id == chat { db.set_message_status(id, "read").ok(); }
+                        if m.from_me || m.chat_id != chat || m.status=="read" || m.status=="played" {continue;}
+                        db.set_message_status(id, "read").map_err(|_| "Store")?;
+                        if !m.view_once && !m.deleted && (!chat.ends_with("@g.us") || !m.sender.is_empty()) {
+                            by_author.entry(m.sender).or_default().push(id.to_owned());
+                        }
                     }
                 }
+                db.mark_chat_read(chat).map_err(|_| "Store".to_string())?;
             }
-            crate::session::send_read_receipts(shared, chat, author, ids.clone()).await?;
+            if !shared.privacy.read().unwrap().hide_read_receipts && params["private"].as_bool()==Some(false) {
+                for (author, list) in by_author {
+                    crate::session::send_read_receipts(shared, chat, &author, list).await?;
+                }
+            }
             shared.emit("chats.updated", json!({ "source": "read" }));
             Ok(json!({ "read": ids.len() }))
         }
@@ -287,7 +330,8 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             }
             let db = shared.db.lock().unwrap();
             let msgs = db.recent_messages(chat, 5000).map_err(|_| "Store".to_string())?;
-            let arr: Vec<Value> = msgs.iter().map(Value::from).collect();
+            let arr: Vec<Value> = msgs.iter().filter(|m| !m.view_once && !m.deleted)
+                .map(|m| json!({"id":m.id,"ts":m.ts,"kind":m.kind,"body":m.body,"fromMe":m.from_me,"sender":m.sender})).collect();
             Ok(json!({ "chatId": chat, "count": arr.len(), "messages": arr }))
         }
 
@@ -381,6 +425,21 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
 
         "privacy.set" => {
             let mut flags = *shared.privacy.read().unwrap();
+            if let Some(v) = params.get("hide_recording").and_then(|x| x.as_bool()) {
+                flags.hide_recording = v;
+            }
+            if let Some(v) = params.get("hide_typing").and_then(|x| x.as_bool()) {
+                flags.hide_typing = v;
+            }
+            if let Some(v) = params.get("hide_played").and_then(|x| x.as_bool()) {
+                flags.hide_played = v;
+            }
+            if let Some(v) = params.get("anonymous_status").and_then(|x| x.as_bool()) {
+                flags.anonymous_status = v;
+            }
+            if let Some(v) = params.get("keep_status").and_then(|x| x.as_bool()) {
+                flags.keep_status = v;
+            }
             if let Some(v) = params.get("antiDelete").and_then(|x| x.as_bool()) {
                 flags.anti_delete = v;
             }
@@ -389,6 +448,9 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             }
             if let Some(v) = params.get("hideReadReceipts").and_then(|x| x.as_bool()) {
                 flags.hide_read_receipts = v;
+            }
+            if let Some(v)=params.get("inactiveReceipts").and_then(|x|x.as_bool()) {
+                flags.inactive_receipts=v;
             }
             if let Some(v) = params.get("ghostLastSeen").and_then(|x| x.as_bool()) {
                 flags.ghost_last_seen = v;
@@ -399,6 +461,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if let Some(v) = params.get("stickerSound").and_then(|x| x.as_bool()) {
                 flags.sticker_sound = v;
             }
+            let changed = shared.privacy.read().unwrap().ghost_last_seen != flags.ghost_last_seen;
             *shared.privacy.write().unwrap() = flags;
             shared
                 .db
@@ -406,6 +469,9 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
                 .unwrap()
                 .save_privacy(&flags)
                 .map_err(|_| "Store".to_string())?;
+            if changed {
+                let _ = crate::session::queue_signal(shared, crate::session::presence_node(flags.ghost_last_seen));
+            }
             shared.emit(
                 "privacy.updated",
                 serde_json::to_value(flags).unwrap_or_default(),
@@ -417,23 +483,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             serde_json::to_value(*shared.privacy.read().unwrap()).map_err(|_| "Store".to_string())
         }
 
-        "status.post" => {
-            let text = params.get("text").and_then(|t| t.as_str()).unwrap_or("");
-            let bypass = params
-                .get("bypass")
-                .and_then(|b| b.as_bool())
-                .unwrap_or_else(|| shared.privacy.read().unwrap().status_bypass);
-            let plan = crate::status::plan_status(text, false, None, bypass);
-            shared.emit(
-                "status.posted",
-                json!({
-                    "strategy": plan.strategy,
-                    "chunks": plan.chunks.len(),
-                    "note": plan.note,
-                }),
-            );
-            Ok(json!({ "strategy": plan.strategy, "queued": true }))
-        }
+        "status.post" => Err("Confirm status posting in WhatsApp".into()),
 
         "status.plan" => {
             let text = params.get("text").and_then(|t| t.as_str()).unwrap_or("");

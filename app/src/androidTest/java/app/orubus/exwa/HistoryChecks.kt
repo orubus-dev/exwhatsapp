@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import app.orubus.exwa.data.HistoryReader
 import app.orubus.exwa.ui.screens.StickerMedia
+import app.orubus.exwa.ui.screens.OpusNote
+import app.orubus.exwa.ui.screens.verifiedCallId
 import app.orubus.exwa.data.ExwaPrefs
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -40,6 +42,23 @@ class HistoryChecks : Instrumentation() {
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }
             }
+            val base=targetContext.packageName
+            check(Accounts.slotOf(base,base)==1)
+            for(i in 2..3) {
+                check(Accounts.slotOf(base+":account"+i,base)==i)
+                check(Accounts.slotOf(base+":engine"+i,base)==i)
+            }
+            check(runCatching{Accounts.slotOf(base+":invalid",base)}.isFailure)
+            check(Accounts.range.map{Accounts.root(targetContext.filesDir,it).canonicalPath}.distinct().size==3)
+            check(Accounts.root(targetContext.filesDir,1)==targetContext.filesDir)
+            out.putString("accountPaths","passed")
+            val activity=org.json.JSONObject().put("chatId","12@lid").put("online",true)
+            check(app.orubus.exwa.ui.screens.sharedActivity(activity,"12@lid",50000L)=="Online")
+            check(app.orubus.exwa.ui.screens.sharedActivity(activity,"42@lid",50000L)==null)
+            activity.put("online",false).put("last","deny")
+            check(app.orubus.exwa.ui.screens.sharedActivity(activity,"12@lid",50000L)=="")
+            check(app.orubus.exwa.ui.screens.sharedActivity(activity.put("last",20),"12@lid",50000L)!!.startsWith("Last seen"))
+            out.putString("presence","passed")
             val reader = HistoryReader(targetContext,file)
             val list = reader.chats()
             check(list.size == 2 && list.first().name == "Test name" && list.first().archived)
@@ -68,7 +87,80 @@ class HistoryChecks : Instrumentation() {
             out.putString("groupLabels","passed")
             val nm = targetContext.getSystemService(android.app.NotificationManager::class.java)
             val settings = ExwaPrefs(targetContext)
-            val testId = java.util.UUID.randomUUID().toString()
+            val head="OpusHead".toByteArray()+byteArrayOf(1,1,56,1,-128,-69,0,0,0,0,0)
+            val tags="OpusTags".toByteArray()+ByteArray(8)
+            val ogg=java.io.ByteArrayOutputStream()
+            ogg.write(OpusNote.page(head,7,0,0,2))
+            ogg.write(OpusNote.page(tags,7,1,0,0))
+            repeat(400){i->ogg.write(OpusNote.page(byteArrayOf(-8,-1,-2),7,i+2,(i+1)*960L,if(i==399)4 else 0))}
+            val bytes=ogg.toByteArray()
+            val clip=OpusNote.normalize(bytes)
+            check(clip.seconds==8 && OpusNote.normalize(clip.data).data.contentEquals(clip.data))
+            check(runCatching { OpusNote.normalize(bytes.copyOf(bytes.size-2)) }.isFailure)
+            bytes[bytes.lastIndex]=0
+            check(runCatching { OpusNote.normalize(bytes) }.isFailure)
+            val player=android.media.MediaPlayer()
+            try {
+                player.setDataSource(app.orubus.exwa.ui.screens.VoiceSource(clip.data))
+                player.prepare()
+                check(player.duration in 7800..8200)
+                player.setVolume(0f,0f)
+                player.start()
+                kotlinx.coroutines.delay(800)
+                check(player.currentPosition>0)
+            } finally {player.release()}
+            out.putString("opusPlayback","passed")
+            val wave=java.io.File.createTempFile("wav-test",".wav",targetContext.cacheDir)
+            try {
+                app.orubus.exwa.ui.screens.writeWave(clip.data,wave)
+                check(wave.length() in 740000L..780000L)
+                check(wave.inputStream().use{it.read()==82})
+                out.putString("wav","passed")
+                check(app.orubus.exwa.ui.screens.OfflineSpeech.transcribe(targetContext,wave).isBlank())
+                out.putString("offlineSpeech","passed")
+                val sound=java.io.File.createTempFile("testclip",".mp4",targetContext.cacheDir)
+                val art=android.graphics.Bitmap.createBitmap(64,64,android.graphics.Bitmap.Config.ARGB_8888)
+                val probe=android.media.MediaMetadataRetriever()
+                try {
+                    app.orubus.exwa.features.makeSoundClip(art,wave,sound)
+                    probe.setDataSource(sound.path)
+                    check(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="yes")
+                    check(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong() in 7700..8400)
+                    check(probe.frameAtTime!=null)
+                    out.putString("soundClip","passed")
+                } finally {probe.release();art.recycle();sound.delete()}
+            } finally {wave.delete()}
+            val caption="x".repeat(649)+"🌙".repeat(400)
+            val split=app.orubus.exwa.ui.screens.statusChunks(caption)
+            check(split.joinToString("")==caption && split.none{it.last().isHighSurrogate()})
+            val input=android.graphics.Bitmap.createBitmap(16,12,android.graphics.Bitmap.Config.ARGB_8888)
+            val double=app.orubus.exwa.features.composePicture(listOf(input),true)
+            check(double.width==32 && double.height==24)
+            val collage=app.orubus.exwa.features.composePicture(listOf(input,double,input),false)
+            check(collage.width==1080 && collage.height==1920)
+            collage.recycle();double.recycle();input.recycle()
+            out.putString("studio","passed")
+            val ids=listOf(7L to "12025550122@s.whatsapp.net")
+            check(verifiedCallId(ids,"+12025550122")==7L && verifiedCallId(ids,"+12025550123")==null)
+            check(verifiedCallId(ids+listOf(8L to "12025550122@s.whatsapp.net"),"+12025550122")==null)
+            out.putString("callMatching","passed")
+            val opts=ExwaPrefs.Options(org.json.JSONObject().put("$chat|pin:17","true")
+                .put("$chat|book:14","Work").put("$chat|locked","true").toString())
+            check(opts.concealed(chat) && opts.quiet(chat) && !opts.concealed("other"))
+            check(reader.library(chat,"Pinned",opts).single().id=="17")
+            check(reader.library(chat,"Collections",opts).single().id=="14")
+            check(reader.library(chat,"Media",opts).single().id=="204")
+            out.putString("chatTools","passed")
+            val automatic=ExwaPrefs.Options(org.json.JSONObject().put("$chat|keyword","hours")
+                .put("$chat|response","Open weekdays").put("$chat|respond","true").toString())
+            val rules=app.orubus.exwa.notify.BusinessRules
+            check(rules.match(automatic,chat,"HOURS",345)!=null)
+            check(rules.match(automatic,chat,"hours tomorrow",345)==null)
+            check(rules.match(automatic,chat,"hours",60001)==null)
+            check(rules.match(automatic,"other@lid","hours",345)==null)
+            check(rules.match(opts,chat,"hours",345)==null)
+            out.putString("rules","passed")
+            var testId = java.util.UUID.randomUUID().toString()
             suspend fun emit(kind: String, payload: org.json.JSONObject) {
                 NotificationEngine.handle(org.json.JSONObject().put("event",kind)
                     .put("data",payload.put("id",testId)),targetContext,settings)
@@ -87,6 +179,19 @@ class HistoryChecks : Instrumentation() {
                 emit("call.alert",org.json.JSONObject().put("ringing",false))
                 check(!active("call"))
                 out.putString("alerts","passed")
+                testId=java.util.UUID.randomUUID().toString()
+                settings.option("locked",true,chat)
+                emit("message.new",org.json.JSONObject().put("chatId",chat).put("body","Private test"))
+                check(!active("msg"))
+                settings.option("locked","",chat)
+                settings.option("silentVoice",true)
+                emit("call.alert",org.json.JSONObject().put("chatId",chat).put("ringing",true))
+                check(!active("call"))
+                settings.option("silentVoice","")
+                settings.option("ghost",true)
+                check(settings.deliveryPrivacy.first().let {it.hidePlayed && it.anonymous && it.hideReceipts && it.hideTyping && it.hideRecording && it.presence})
+                settings.option("ghost","")
+                out.putString("privacy","passed")
             } finally {
                 nm.cancel("msg-$testId",2)
                 nm.cancel("call-$testId",2)
@@ -110,15 +215,67 @@ class HistoryChecks : Instrumentation() {
                 check(StickerMedia.load(targetContext,msg).intrinsicWidth > 0)
                 check(runCatching { StickerMedia.load(targetContext,msg.copy(viewOnce=true)) }.isFailure)
                 check(runCatching { StickerMedia.load(targetContext,msg.copy(deleted=true)) }.isFailure)
+                val kept=msg.copy(fromMe=false,deleted=true)
+                check(app.orubus.exwa.ui.screens.permanentBytes(targetContext,kept).contentEquals(webp.readBytes()))
+                check(!app.orubus.exwa.ui.screens.permanentEligible(kept.copy(viewOnce=true)))
+                check(!app.orubus.exwa.ui.screens.permanentEligible(kept.copy(fromMe=true)))
+                check(app.orubus.exwa.ui.screens.permanentBytes(targetContext,kept.copy(kind="text",body="test")).decodeToString()=="test")
+                out.putString("permanentCopy","passed")
                 out.putString("media","passed")
+                val zip=java.io.ByteArrayOutputStream()
+                check(app.orubus.exwa.ui.screens.saveBatch(targetContext,msg.chatId,listOf(msg),zip){_,_->}==1)
+                java.util.zip.ZipInputStream(zip.toByteArray().inputStream()).use {
+                    check(it.nextEntry.name=="exwa-001.webp")
+                    check(it.readBytes().contentEquals(webp.readBytes()))
+                }
+                for(invalid in listOf(msg.copy(chatId="other"),msg.copy(deleted=true),msg.copy(viewOnce=true))) {
+                    check(runCatching {app.orubus.exwa.ui.screens.saveBatch(targetContext,msg.chatId,listOf(invalid),zip){_,_->}}.isFailure)
+                }
+                out.putString("batch","passed")
             } finally { webp.delete() }
+            val poll=app.orubus.exwa.ui.screens.ReplyPoll("Where?",listOf("Here","There"))
+            check(app.orubus.exwa.ui.screens.ReplyPoll.parse(poll.encode())==poll)
+            check(!poll.copy(choices=listOf("Yes","yes")).valid)
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use {db->
+                fun vote(n:Int,who:String,v:Int,group:String="12@g.us",quote:String="Q",deleted:Int=0){
+                    db.execSQL("INSERT INTO messages VALUES(?,?,0,?,?,'text',?,0,'read',?,?,0,'')",arrayOf(
+                        "vote"+n,group,n,v.toString(),deleted,org.json.JSONObject().put("quoted",org.json.JSONObject().put("stanzaId",quote)).toString(),who))
+                }
+                vote(1,"123@lid",1);vote(2,"123:1@lid",2);vote(3,"456@lid",2)
+                vote(4,"789@lid",1,deleted=1);vote(5,"100@lid",1,group="13@g.us");vote(6,"100@lid",1,quote="R")
+            }
+            check(reader.votes("12@g.us","Q",2).contentEquals(intArrayOf(0,2)))
+            out.putString("polls","passed")
+            val source=java.io.File.createTempFile("source",".mp4",targetContext.cacheDir)
+            val resized=java.io.File.createTempFile("output",".mp4",targetContext.cacheDir)
+            try {
+                context.assets.open("gradient.mp4").use {src->source.outputStream().use {src.copyTo(it)}}
+                kotlinx.coroutines.withTimeout(45000) {
+                    app.orubus.exwa.features.convertVideo(targetContext,android.net.Uri.fromFile(source),resized,false){}
+                }
+                val probe=android.media.MediaMetadataRetriever()
+                try {
+                    probe.setDataSource(resized.path)
+                    check(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)=="480")
+                    check(probe.frameAtTime!=null)
+                } finally {probe.release()}
+                out.putString("video","passed")
+            } finally {source.delete();resized.delete()}
         } finally { SQLiteDatabase.deleteDatabase(file) }
     }
 
     override fun onStart() {
         val out = Bundle()
         try {
-            if (!counts) runBlocking { synthetic(out) }
+            if (!counts) runBlocking {
+                synthetic(out)
+                if(android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.HARDWARE.startsWith("ranchu")){
+                    peerCheck(targetContext,false)
+                    out.putString("voiceRTC","passed")
+                    peerCheck(targetContext,true)
+                    out.putString("videoRTC","passed")
+                }
+            }
             else {
                 val file = targetContext.filesDir.resolve("exwa.db")
                 val flags = SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
@@ -218,6 +375,7 @@ class HistoryChecks : Instrumentation() {
             finish(Activity.RESULT_OK,out)
         } catch (e: Throwable) {
             out.putString("error",e.javaClass.simpleName)
+            if(!counts) android.util.Log.e("LabFixture","Synthetic failure",e)
             finish(Activity.RESULT_CANCELED,out)
         }
     }

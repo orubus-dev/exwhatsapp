@@ -1,5 +1,7 @@
 package app.orubus.exwa.engine
 
+import app.orubus.exwa.Accounts
+
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -49,7 +51,7 @@ object RelaySync {
     fun sessionId(ctx: Context): String {
         val existing = sid
         if (existing != null) return existing
-        val prefs = ctx.getSharedPreferences("exwa_relay", Context.MODE_PRIVATE)
+        val prefs = ctx.getSharedPreferences(Accounts.scoped("exwa_relay"), Context.MODE_PRIVATE)
         val value = prefs.getString("sid", null) ?: run {
             val fresh = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
             prefs.edit().putString("sid", fresh).apply()

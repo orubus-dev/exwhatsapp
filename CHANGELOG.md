@@ -5,6 +5,49 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.3.1.1 — Eclipse
+
+- Acknowledge received status traffic separately from views. Verify the participant before treating a status as a replay and distinguish replays from failed chat decryptions.
+
+## 0.3.1 — Eclipse
+
+- Make voice and video calls between exwa devices over WebRTC. Include an in-app prompt and notification controls.
+- Show shared presence in open chats. Add inactive delivery receipts and keep incoming read receipts visible.
+- Keep ordinary received attachment details after remote deletion. Export local copies from messages and media viewers.
+- Bound the startup version probe even when network resolution stalls.
+
+## 0.3.0 — Eclipse preview
+
+- Add three separate account slots, a switcher and last-used account routing without changing the original data path.
+- Label dock destinations and separate Orubus AI from the main tabs.
+
+## 0.2.9 — Prism (local Lab preview)
+
+- Draft group polls, vote by quoted number and count one latest visible reply per known participant.
+- Create an eight-second sound clip from a photo and audio. Export a square MP4 with AAC audio.
+- Pass a selected photo or video and caption to WhatsApp for audience selection and status confirmation.
+
+## 0.2.8 — Afterglow (local Lab preview)
+
+- Play video updates and authenticated chat videos. Save available media from one conversation in a ZIP. Add offline English voice transcription and MP4 compression.
+- Add a call picker and incoming call card with a WhatsApp handoff, theme presets, launcher icons, reaction palettes and photo wallpapers.
+- Protect the linking screen, mark pairing clipboard data sensitive and omit credentials and numbers from linking notifications.
+
+## 0.2.7.1 — Aurora (local link repair)
+
+- Validate both companion signatures, require message keys and check the account before changing a link.
+- Keep history and replace old session keys together in a transaction. Retire legacy workstation relay overrides.
+- Reject sending through a broken identity. Keep message delivery status from regressing after early receipts.
+
+## 0.2.7 — Aurora (local Lab preview)
+
+- Add the privacy hub controls, chat locks, notification preferences, local message tools, group settings and media studio described in PRISM.md.
+- Validate Android Opus recordings, normalize their Ogg container and use verified upload responses.
+
+## 0.2.6.6 — Moonrise (local messaging patch)
+
+- Send edits, reactions and revocations through the multidevice sender and require acknowledgment.
+
 ## 0.2.6.5 — Moonrise (messaging patch)
 
 - Preserve case-sensitive request IDs in the binary codec. This prevents replies to device, key and contact queries from being lost.

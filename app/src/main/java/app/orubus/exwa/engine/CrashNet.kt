@@ -1,5 +1,7 @@
 package app.orubus.exwa.engine
 
+import app.orubus.exwa.Accounts
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -62,7 +64,7 @@ object CrashNet {
     fun install(ctx: Context) {
         if (appCtx != null) return
         appCtx = ctx.applicationContext
-        logFile = File(ctx.filesDir, FILE)
+        logFile = File(Accounts.files(ctx), FILE)
         // The UI and service can start within milliseconds of each other.
         // A recent heartbeat is not evidence that either process crashed.
         val process = if (android.os.Build.VERSION.SDK_INT >= 28) android.app.Application.getProcessName()
@@ -70,7 +72,7 @@ object CrashNet {
                 ctx.getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
                     .first { it.pid == android.os.Process.myPid() }.processName
             }.getOrDefault(ctx.packageName)
-        val prefsName = if (process == ctx.packageName) PREFS else PREFS + "_engine"
+        val prefsName = Accounts.scoped(if (process.contains(":engine")) PREFS + "_engine" else PREFS)
         streakPrefs = ctx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         if (android.os.Build.VERSION.SDK_INT >= 30) runCatching {
             val last = ctx.getSystemService(android.app.ActivityManager::class.java)
@@ -189,7 +191,7 @@ object CrashNet {
                 if (f.exists() && f.delete()) wiped.add(f.name)
             }
         }
-        val files = ctx.filesDir
+        val files = Accounts.files(ctx)
         kill(File(files, "datastore"))                 // DataStore prefs
         kill(File(files, "exwa.db"))                   // Rust core session DB
         kill(File(files, "exwa.db-wal"))
@@ -199,7 +201,7 @@ object CrashNet {
         kill(File(files, HEARTBEAT))                   // the heartbeat marker
         runCatching {
             // SharedPreferences xml lives next to filesDir: <data>/shared_prefs/<name>.xml
-            kill(File(ctx.filesDir.parentFile, "shared_prefs/${PREFS}.xml"))
+            kill(File(ctx.filesDir.parentFile, "shared_prefs/"+Accounts.scoped(PREFS)+".xml"))
         }
         markAlive()
         return wiped

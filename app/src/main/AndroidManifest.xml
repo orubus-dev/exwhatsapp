@@ -35,12 +35,14 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <queries><package android:name="com.whatsapp" /></queries>
+    <queries><package android:name="com.whatsapp" />
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
 
     <application
         android:name=".ExwaApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -52,17 +54,49 @@
         android:theme="@style/Theme.Exwa.Starting"
         tools:targetApi="34">
 
+        <activity android:name=".ui.screens.ClipPlayer" android:exported="false"
+            android:supportsPictureInPicture="true" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Exwa.Starting">
+        </activity>
+        <activity android:name=".AccountLauncher" android:exported="false" android:noHistory="true" android:theme="@style/Theme.Exwa.Starting"/>
+        <activity android:name=".SecondAccount" android:exported="false" android:process=":account2"
+            android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Exwa.Starting"/>
+        <activity android:name=".SecondPlayer" android:exported="false" android:process=":account2"
+            android:supportsPictureInPicture="true" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"/>
+        <service android:name=".SecondEngine" android:exported="false" android:process=":engine2"
+            android:foregroundServiceType="dataSync|remoteMessaging"/>
+        <activity android:name=".ThirdAccount" android:exported="false" android:process=":account3"
+            android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Exwa.Starting"/>
+        <activity android:name=".ThirdPlayer" android:exported="false" android:process=":account3"
+            android:supportsPictureInPicture="true" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"/>
+        <service android:name=".ThirdEngine" android:exported="false" android:process=":engine3"
+            android:foregroundServiceType="dataSync|remoteMessaging"/>
+        <activity-alias android:name=".LauncherClassic" android:targetActivity=".AccountLauncher"
+            android:enabled="true" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIndigo" android:targetActivity=".AccountLauncher"
+            android:enabled="false" android:exported="true" android:icon="@mipmap/ic_indigo" android:roundIcon="@mipmap/ic_indigo">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherForest" android:targetActivity=".AccountLauncher"
+            android:enabled="false" android:exported="true" android:icon="@mipmap/ic_forest" android:roundIcon="@mipmap/ic_forest">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- the engine lives in its own process: a native crash inside the
              WhatsApp core can never again take the UI down with it -->

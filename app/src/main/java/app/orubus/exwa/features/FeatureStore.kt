@@ -1,5 +1,7 @@
 package app.orubus.exwa.features
 
+import app.orubus.exwa.Accounts
+
 import android.content.Context
 import android.util.Base64
 import android.util.Log
@@ -25,7 +27,7 @@ class FeatureStore(context: Context) {
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
         EncryptedSharedPreferences.create(
-            context, "exwa_features",
+            context, Accounts.scoped("exwa_features"),
             master,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
@@ -242,7 +244,7 @@ class FeatureStore(context: Context) {
 
     // ---------------- media scanning helpers ----------------
     fun mediaRoots(ctx: Context): List<java.io.File> {
-        val root = java.io.File(ctx.filesDir, "media")
+        val root = java.io.File(Accounts.files(ctx), "media")
         return listOf("images", "videos", "audios", "documents", "stickers")
             .map { java.io.File(root, it) }.filter { it.exists() && it.isDirectory }
     }

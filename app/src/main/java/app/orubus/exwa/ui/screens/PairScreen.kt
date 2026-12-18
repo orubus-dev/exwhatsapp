@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.Accounts
+
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,10 +57,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -198,10 +198,15 @@ private suspend fun pingSnapshot(): JSONObject? {
  * here — the login must be instant and unshakeable on every device.
  */
 @Composable
-fun PairScreen(prefs: ExwaPrefs) {
+fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) {
+    val repairing=repairNumber.isNotBlank()
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
+    androidx.compose.runtime.DisposableEffect(ctx) {
+        val host=ctx as? app.orubus.exwa.MainActivity
+        host?.securePrivateChat(true)
+        onDispose {host?.securePrivateChat(false)}
+    }
 
     var availability by remember { mutableStateOf<PairRelay.Availability?>(null) }
     var probe by remember { mutableStateOf(0) }
@@ -247,6 +252,7 @@ fun PairScreen(prefs: ExwaPrefs) {
      * place the number is assembled.
      */
     fun normalizedDigits(): String {
+        if(repairing) return repairNumber
         val dial = country.dial.filter { it.isDigit() }
         var raw = national.filter { it.isDigit() }
         if (raw.startsWith("00")) raw = raw.drop(2)
@@ -317,6 +323,18 @@ fun PairScreen(prefs: ExwaPrefs) {
             error = "Session came back malformed"
             return true
         }
+        val previousNumber=repairNumber.ifEmpty { prefs.phone.first().filter { it in '0'..'9' } }
+        val verified=creds.optJSONObject("me")?.optString("id").orEmpty().substringBefore('@')
+            .substringBefore(':').substringBefore('.')
+        if((previousNumber.isNotBlank() && previousNumber!=verified) || withContext(Dispatchers.IO){Accounts.existing(ctx,verified)}!=null) {
+            busy=false
+            error="This copy holds history for another account. Remove the new link in WhatsApp."
+            status="Import stopped"
+            prefs.clearPairing()
+            relaySid=null
+            relayPin=null
+            return true
+        }
         // The relay hands off credentials AND the message history it captured
         // while the channel was open. The core imports the batches straight
         // into its SQLite store. The response reports partial transfers.
@@ -342,7 +360,7 @@ fun PairScreen(prefs: ExwaPrefs) {
         relaySid = null
         relayPin = null
         val result = imp.getJSONObject("result")
-        val digits = result.optString("jid").substringBefore('@').substringBefore(':')
+        val digits = result.optString("jid").substringBefore('@').substringBefore(':').substringBefore('.')
         val hc = result.optInt("historyChats")
         val hm = result.optInt("historyMessages")
         val history = res.optJSONObject("history")
@@ -355,6 +373,7 @@ fun PairScreen(prefs: ExwaPrefs) {
         }
         prefs.completeLink(if (digits.isBlank()) full.orEmpty() else "+$digits", summary,
             history?.optJSONObject("phoneAliases")?.toString() ?: "{}")
+        if(repairing) leaveRepair()
         return true
     }
 
@@ -509,6 +528,20 @@ fun PairScreen(prefs: ExwaPrefs) {
         openingSince = System.currentTimeMillis()
         val full = "+$digits"
         scope.launch {
+            val previousNumber=repairNumber.ifEmpty { prefs.phone.first().filter { it in '0'..'9' } }
+            if(previousNumber.isNotBlank() && previousNumber!=digits) {
+                busy=false
+                error="This account has saved chats. Tap Accounts above, then Add account for a different number."
+                status="Check the number"
+                return@launch
+            }
+            val other=withContext(Dispatchers.IO){Accounts.existing(ctx,digits)}
+            if(other!=null){
+                busy=false
+                status="Switch accounts"
+                error="This number belongs to account "+other.number+". Tap Accounts to switch."
+                return@launch
+            }
             if (previous != null) {
                 relaySid = null
                 relayPin = null
@@ -604,7 +637,13 @@ fun PairScreen(prefs: ExwaPrefs) {
 
     // ---- snapshot: the half-typed number survives app exit ----------------
     val savedNational by prefs.pairNational.collectAsStateWithLifecycle(initialValue = "")
-    LaunchedEffect(savedNational) {
+    LaunchedEffect(savedNational,savedIso) {
+        if(repairing) {
+            country=CountryData.byIso(savedIso)?.takeIf {repairNumber.startsWith(it.dial)}
+                ?: CountryData.all.filter {repairNumber.startsWith(it.dial)}.maxByOrNull {it.dial.length} ?: country
+            national=repairNumber.removePrefix(country.dial)
+            return@LaunchedEffect
+        }
         // restore only when the field is untouched — never clobber typing
         if (national.isEmpty() && savedNational.isNotBlank() && code == null) {
             national = savedNational
@@ -662,8 +701,8 @@ fun PairScreen(prefs: ExwaPrefs) {
             CoreBus.ensureEngineSocket()
             val snap = pingSnapshot()
             val alive = snap?.optBoolean("ok", true) == true
-            val registered = snap?.optJSONObject("result")?.optBoolean("registered", false) == true ||
-                snap?.optBoolean("registered", false) == true
+            val registered = !repairing && (snap?.optJSONObject("result")?.optBoolean("registered", false) == true ||
+                snap?.optBoolean("registered", false) == true)
             // v0.2.5.2 — the ping loop used to stomp the pairing status every
             // 1.5s. Now it only fills the quiet moments: while a relay effort
             // is in flight (spinner on, no code yet) the relay's own status
@@ -727,6 +766,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                     }
                 }
                 "pair.linked" -> {
+                    if(repairing) return@collect
                     busy = false
                     prefs.setLinked(true, "+${normalizedDigits()}")
                     scope.launch { prefs.clearPairing() }
@@ -892,13 +932,15 @@ fun PairScreen(prefs: ExwaPrefs) {
                             letterSpacing = 1.5.sp,
                             color = Color.White
                         )
+                        Spacer(Modifier.weight(1f))
+                        app.orubus.exwa.AccountButton(pairing=true,enabled=!busy && relaySid==null)
                     }
 
                     Spacer(Modifier.height(24.dp))
 
                     // ---- title — nothing else, plain and simple ----
                     Text(
-                        "Link your WhatsApp",
+                        if(repairing) "Repair your link" else "Link your WhatsApp",
                         fontSize = 33.sp,
                         lineHeight = 38.sp,
                         fontWeight = FontWeight.Black,
@@ -915,7 +957,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                             .clip(RoundedCornerShape(18.dp))
                             .background(Color.White.copy(alpha = 0.07f))
                             .border(1.5.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
-                            .clickable { showPicker = true }
+                            .clickable(enabled=!repairing) { showPicker = true }
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -985,6 +1027,7 @@ fun PairScreen(prefs: ExwaPrefs) {
                         Spacer(Modifier.width(12.dp))
                         BasicTextField(
                             value = national,
+                            readOnly = repairing,
                             onValueChange = { national = it.filter { c -> c.isDigit() }.take(15) },
                             singleLine = true,
                             textStyle = TextStyle(
@@ -1016,7 +1059,8 @@ fun PairScreen(prefs: ExwaPrefs) {
                         true -> "Mac relay connected. Keep wireless debugging and the Mac on. This test temporarily processes your session and readable chat history in Mac memory. Use your own test account."
                         false -> "Mac relay offline. Reconnect wireless debugging and keep the Mac awake."
                         null -> "Checking the local test relay…"
-                    } else "Only link your own account. The exwa relay temporarily receives your linked session and readable chat history. Return here to import them. Unclaimed sessions expire 30 minutes after sync.",
+                    } else if(repairing) "The old link lacks a valid device signature. Relink this number once to enable sending. Your chats stay here. The exwa relay temporarily receives the new session and readable history. Return after approval. Back opens your chats."
+                    else "Only link your own account. The exwa relay temporarily receives your linked session and readable chat history. Return here to import them. Unclaimed sessions expire 30 minutes after sync.",
                         fontSize = 13.sp, color = Ink)
                     Spacer(Modifier.height(12.dp))
                     // ---- CTA — accent, ink border, hard shadow ----
@@ -1109,8 +1153,14 @@ fun PairScreen(prefs: ExwaPrefs) {
                                 .clip(CircleShape)
                                 .clickable(enabled = secondsLeft > 0) {
                                     code?.let {
-                                        clipboard.setText(AnnotatedString(it))
-                                        copied = true
+                                        val clip=android.content.ClipData.newPlainText("Pairing code",it)
+                                        clip.description.extras=android.os.PersistableBundle().apply {
+                                            putBoolean("android.content.extra.IS_SENSITIVE",true)
+                                        }
+                                        copied=runCatching {
+                                            requireNotNull(ctx.getSystemService(android.content.ClipboardManager::class.java)).setPrimaryClip(clip)
+                                        }.isSuccess
+                                        if(!copied)ctx.notice("Couldn’t copy. Enter the code manually.")
                                     }
                                 },
                             contentAlignment = Alignment.Center

@@ -1,5 +1,7 @@
 # Moonrise · v0.2.6.5 review
 
+Historical instructions for Moonrise only. For current Lab builds see PRISM.md. The old workstation override is ignored.
+
 This is a review build. The app checks the secure v2 route without sending your number. It retries the check if the relay is unavailable. The debug app can also use a temporary local test relay. Neither path requires a GitHub token in the app.
 
 ## Testing the messaging patch

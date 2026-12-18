@@ -13,8 +13,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "app.orubus.exwa.HistoryChecks"
         targetSdk = 35
-        versionCode = 25
-        versionName = "0.2.6.5"
+        versionCode = 33
+        versionName = "0.3.1.1"
         manifestPlaceholders["appLabel"] = "exwa"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -62,6 +62,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "exwa Lab"
             versionNameSuffix = "-debug"
         }
     }
@@ -79,6 +80,12 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
+    implementation("com.alphacephei:vosk-android:0.3.75")
+    implementation("androidx.media3:media3-transformer:1.5.1")
+    implementation("androidx.media3:media3-effect:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
 
     // Orubus UI — the house graphics library (liquid glass, motion, brutal ink)
     implementation("com.github.orubus-dev.orubus-graphics-ui:orubus-ui:v0.3.0")

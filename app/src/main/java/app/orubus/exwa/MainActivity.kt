@@ -98,15 +98,54 @@ import kotlinx.coroutines.Dispatchers
 import org.json.JSONArray
 import org.json.JSONObject
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
 
     private var unlocked by mutableStateOf(false)
     private var checking = false
+    private var secureApp=true
+    private var secureChat=false
+    fun securePrivateChat(value:Boolean) {
+        secureChat=value
+        val flag=android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if(secureApp || secureChat) window.addFlags(flag) else window.clearFlags(flag)
+    }
+    private var afterUnlock:(()->Unit)?=null
+    fun authenticate(action:()->Unit) {
+        if(checking) return
+        val intent=deviceCredentialsIntent()
+        if(intent==null) {
+            android.widget.Toast.makeText(this,"Set a device screen lock first.",android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        afterUnlock=action
+        checking=true
+        if(android.os.Build.VERSION.SDK_INT>=30) {
+            val auth=android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            val prompt=android.hardware.biometrics.BiometricPrompt.Builder(this)
+                .setTitle("Unlock exwa").setAllowedAuthenticators(auth).build()
+            prompt.authenticate(android.os.CancellationSignal(),mainExecutor,
+                object:android.hardware.biometrics.BiometricPrompt.AuthenticationCallback(){
+                    override fun onAuthenticationSucceeded(result:android.hardware.biometrics.BiometricPrompt.AuthenticationResult) {
+                        completeAuth(true)
+                    }
+                    override fun onAuthenticationError(code:Int,message:CharSequence){completeAuth(false)}
+                })
+        } else lockLauncher.launch(intent)
+    }
+    private fun completeAuth(success:Boolean) {
+        checking=false
+        val action=afterUnlock
+        afterUnlock=null
+        if(isDestroyed || isFinishing) return
+        if(success) { unlocked=true; action?.invoke() } else if(!unlocked) finish()
+    }
     private var lockOnExit = true
     private lateinit var prefs: ExwaPrefs
 
     override fun onStart() {
         super.onStart()
+        Accounts.activate(this)
         if (checking || unlocked || CrashNet.safeMode) return
         lifecycleScope.launch {
             if (prefs.appLock.first()) requestUnlock() else unlocked = true
@@ -114,20 +153,14 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (lockOnExit && !isChangingConfigurations) unlocked = false
+        if (lockOnExit && !checking && !isChangingConfigurations) unlocked = false
         super.onStop()
     }
 
     private val lockLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        checking = false
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            unlocked = true
-        } else {
-            // failed the credential check — close exwa instead of showing it
-            finishAffinity()
-        }
+        completeAuth(result.resultCode == android.app.Activity.RESULT_OK)
     }
 
     private fun deviceCredentialsIntent(): android.content.Intent? {
@@ -139,13 +172,8 @@ class MainActivity : ComponentActivity() {
     /** App lock + vault unlock — launches the system credential screen. */
     fun requestUnlock() {
         if (checking) return
-        val intent = deviceCredentialsIntent() ?: run {
-            android.widget.Toast.makeText(this, "Set up your screen lock to unlock exwa.", android.widget.Toast.LENGTH_LONG).show()
-            finish()
-            return
-        }
-        checking = true
-        lockLauncher.launch(intent)
+        if(deviceCredentialsIntent()==null) { finish(); return }
+        authenticate { unlocked=true }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,12 +192,17 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
+        check(javaClass==Accounts.activity())
         prefs = ExwaPrefs(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.flow.combine(prefs.phone,prefs.linked) {phone,linked->phone to linked}
+                .collect {(phone,linked)->runCatching {Accounts.publish(this@MainActivity,phone,linked)}}
+        }
         lifecycleScope.launch { prefs.appLock.collect { lockOnExit = it } }
         lifecycleScope.launch {
             prefs.screenshotProtection.collect { protect ->
-                val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
-                if (protect) window.addFlags(flag) else window.clearFlags(flag)
+                secureApp=protect
+                securePrivateChat(secureChat)
             }
         }
         setContent {
@@ -214,10 +247,9 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
 
     LaunchedEffect(Unit) {
         // always-on engine: start as early as possible
-        runCatching {
-            androidx.core.content.ContextCompat.startForegroundService(
-                ctx, Intent(ctx, ExEngineService::class.java)
-            )
+        ExEngineService.start(ctx)
+        withContext(Dispatchers.IO) {
+            Accounts.profiles(ctx).filter {it.linked && it.number!=Accounts.slot}.forEach { ExEngineService.start(ctx,it.number) }
         }
         delay(320)
         showBrand = false
@@ -247,10 +279,32 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
 
 @Composable
 private fun RootContent(linked: Boolean, wizardDone: Boolean, showBrand: Boolean, uiMode: String, prefs: ExwaPrefs) {
+    var repair by remember {mutableStateOf(false)}
+    var account by remember {mutableStateOf("")}
+    var checked by remember {mutableStateOf(false)}
+    LaunchedEffect(linked,wizardDone) {
+        if(!linked || !wizardDone) {repair=false;checked=false;return@LaunchedEffect}
+        while(true) {
+            val state=runCatching {CoreBus.request("pair.status").getJSONObject("result")}.getOrNull()
+            if(state!=null && state.optBoolean("registered")) {
+                if(state.optBoolean("needsRepair")) {
+                    account=state.optString("phone").substringBefore('@').substringBefore(':').substringBefore('.')
+                    repair=true
+                }
+                checked=true
+                break
+            }
+            delay(2000)
+        }
+    }
     when {
         showBrand -> BrandScreen()
         !wizardDone -> SetupWizardScreen(prefs = prefs, onDone = { /* recomposed via prefs */ })
         !linked -> PairScreen(prefs = prefs)
+        checked && repair -> {
+            BackHandler { repair=false }
+            PairScreen(prefs,account) { repair=false }
+        }
         else -> MainNav(prefs = prefs, uiMode = uiMode)
     }
 }
@@ -391,12 +445,34 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     }
     val labels by prefs.labels.collectAsStateWithLifecycle(initialValue = emptyMap())
     val vault by prefs.vaultChats.collectAsStateWithLifecycle(initialValue = null)
-    val rows = remember(chats, labels, vault) {
+    val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
+    val opts=options ?: return
+    val host=ctx as MainActivity
+    var privateList by remember { mutableStateOf(false) }
+    fun navigateTo(id:String) {
+        val open:()->Unit={ privateList=false; settings=false; openChatId=id }
+        if(opts.concealed(id)) host.authenticate(open) else open()
+    }
+    val privatePage=privateList || openChatId?.let {opts.concealed(it)}==true
+    androidx.compose.runtime.DisposableEffect(privatePage) {
+        host.securePrivateChat(privatePage)
+        onDispose { host.securePrivateChat(false) }
+    }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+        if(privatePage) { privateList=false; openChatId=null; aiDraft=null }
+    }
+    val allRows = remember(chats, labels, vault,opts) {
         val array = runCatching { JSONArray(vault ?: return@remember emptyList<Chat>()) }.getOrNull()
             ?: return@remember emptyList<Chat>()
         val hidden = (0 until array.length()).mapTo(hashSetOf()) { array.optString(it) }
-        chats.orEmpty().filterNot { it.id in hidden }.map { chat -> labels[chat.id]?.let { chat.copy(name = it) } ?: chat }
+        chats.orEmpty().filterNot { it.id in hidden }.map { chat ->
+            val photo=opts.get("photo",chat.id).ifBlank {null}
+            chat.copy(name=labels[chat.id] ?: chat.name,photoUri=photo ?: chat.photoUri,customPhoto=photo!=null)
+        }
     }
+    val rows=remember(allRows,opts) { allRows.filterNot { opts.on("hidden",it.id) }.map {
+        if(opts.on("locked",it.id)) it.copy(lastMessage="Locked conversation",unread=0) else it
+    } }
     val memberNames = remember(rows) { rows.associate { it.id to it.name } }
     val unread = remember(rows) { rows.filter { !it.archived && it.hasContent }.sumOf { it.unread } }
     LaunchedEffect(prefs) {
@@ -436,9 +512,18 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
         TabSpec("Communities", Icons.Filled.Groups, Icons.Outlined.Groups),
         TabSpec("Calls", Icons.Filled.Phone, Icons.Outlined.Phone)
     )
+    val visibleTabs=tabs.indices.filter {idx->idx==0 || opts.on(listOf("","updatesTab","groupsTab","callsTab")[idx],default=true)}
+    LaunchedEffect(visibleTabs,current) { if(current !in visibleTabs) current=0 }
+    androidx.compose.runtime.DisposableEffect(opts.on("hideStatusBar")) {
+        val bars=androidx.core.view.WindowCompat.getInsetsController(host.window,host.window.decorView)
+        val status=androidx.core.view.WindowInsetsCompat.Type.statusBars()
+        if(opts.on("hideStatusBar")) bars.hide(status) else bars.show(status)
+        onDispose {bars.show(status)}
+    }
     val inChat = openChatId != null
-    BackHandler(enabled = settings || aiDraft != null || inChat || current != 0) {
+    BackHandler(enabled = privateList || settings || aiDraft != null || inChat || current != 0) {
         when {
+            privateList -> privateList=false
             aiDraft != null -> aiDraft = null
             settings -> settings = false
             inChat -> openChatId = null
@@ -446,22 +531,33 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
         }
     }
 
+    if(opts.on("calls",default=true))app.orubus.exwa.ui.screens.DirectCallHost(opts,rows,history)
+    if(opts.on("callBanner",default=true))app.orubus.exwa.ui.screens.IncomingCallCard()
+    androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.features.LocalMotion provides opts.on("motion",default=true)) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val dark = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
         when {
             aiDraft != null -> OrubusScreen(prefs, aiDraft.orEmpty()) { aiDraft = null }
-            settings -> YouScreen(prefs, rows, { settings = false; openChatId = it }) { settings = false }
-            inChat -> ChatScreen(openChatId.orEmpty(), rows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { openChatId = null }, { aiDraft = it })
+            privateList -> app.orubus.exwa.features.FeatureScreen("Hidden chats",{privateList=false}) {
+                val hidden=allRows.filter {opts.on("hidden",it.id)}
+                if(hidden.isEmpty()) Text("Tap a chat name to hide a conversation.")
+                hidden.forEach { c -> app.orubus.exwa.features.FeatureRow(c.name,"Open private conversation",onClick={
+                    privateList=false; settings=false; openChatId=c.id
+                }) }
+            }
+            settings -> YouScreen(prefs, rows.filterNot {opts.concealed(it.id)}, ::navigateTo,
+                { host.authenticate { privateList=true } }) { settings = false }
+            inChat -> androidx.compose.runtime.key(openChatId) { ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { openChatId = null }, { aiDraft = it }) }
             else -> {
                 Box(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = if (current == 0) 0.dp else 82.dp)
                     .then(if (current == 0) Modifier else Modifier.statusBarsPadding())) {
                     when (current) {
-                        0 -> ChatsScreen(rows, chats == null && !unavailable, unavailable, chatListState,
+                        0 -> ChatsScreen(opts,rows, chats == null && !unavailable, unavailable, chatListState,
                             chatFilter, { chatFilter = it }, chatQuery, { chatQuery = it },
-                            { refreshTick++ }, { openChatId = it }, openSettings)
+                            { refreshTick++ }, ::navigateTo, openSettings)
                         1 -> UpdatesScreen(prefs, openSettings)
-                        2 -> CommunitiesScreen(rows, { openChatId = it }, openSettings)
-                        3 -> CallsScreen(openSettings)
+                        2 -> CommunitiesScreen(rows, ::navigateTo, openSettings)
+                        3 -> CallsScreen(rows.filterNot {opts.concealed(it.id)},opts,openSettings)
                     }
                 }
                 if (current == 0) {
@@ -476,12 +572,12 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FloatingTabBar(tabs, current, MaterialTheme.colorScheme.primary, unread, glass, dark,
-                        Modifier.weight(1f)) { current = it }
+                    FloatingTabBar(visibleTabs.map { tabs[it] }, visibleTabs.indexOf(current).coerceAtLeast(0), MaterialTheme.colorScheme.primary, unread, glass, dark,
+                        Modifier.weight(1f),opts.on("labels",default=true)) { current = visibleTabs[it] }
                     val lens = if (glass) Modifier.glassPanel(CircleShape, dark = dark,
                         intensity = 0.88f, blur = 14.dp, edgeWidth = 9.dp, distort = 7.dp)
                         else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                    Box(Modifier.size(60.dp).clip(CircleShape).then(lens)
+                    if(opts.on("nav",default=true)) Box(Modifier.size(60.dp).clip(CircleShape).then(lens)
                         .background(if (dark) Color(0xC71C1E28) else Color(0xCCF1F4FF))
                         .background(Brush.linearGradient(listOf(Color(0x406F9EFF), Color(0x406F44FF), Color(0x4071F8DF))))
                         .clickable(role = Role.Button) { aiDraft = "" }, contentAlignment = Alignment.Center) {
@@ -492,6 +588,8 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             }
         }
     }
+}
+
 }
 
 /**
@@ -509,6 +607,7 @@ private fun FloatingTabBar(
     glass: Boolean,
     darkTheme: Boolean = true,
     modifier: Modifier = Modifier,
+    showLabels:Boolean=false,
     onSelect: (Int) -> Unit
 ) {
     Box(
@@ -542,7 +641,7 @@ private fun FloatingTabBar(
             val itemW = maxWidth / tabs.size
             val blobX by animateDpAsState(
                 targetValue = itemW * selected,
-                animationSpec = spring(dampingRatio = 0.62f, stiffness = 380f),
+                animationSpec = if(app.orubus.exwa.features.LocalMotion.current) spring(dampingRatio = 0.72f, stiffness = 380f) else androidx.compose.animation.core.snap(),
                 label = "tab-blob"
             )
             val selectionShape = RoundedCornerShape(28.dp)
@@ -571,8 +670,10 @@ private fun FloatingTabBar(
                             if (isSel) tab.filled else tab.outlined,
                             contentDescription = tab.label,
                             tint = if (isSel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(25.dp)
+                            modifier = Modifier.offset(y=if(showLabels) (-6).dp else 0.dp).size(if(showLabels) 21.dp else 25.dp)
                         )
+                        if(showLabels) Text(tab.label,Modifier.align(Alignment.BottomCenter).padding(bottom=3.dp),
+                            fontSize=if(tab.label=="Communities")8.sp else 9.sp,maxLines=1,color=MaterialTheme.colorScheme.onSurface)
                         // badges — only when there is something real to show
                         when (tab.label) {
                             "Chats" -> if (unreadTotal > 0) Badge(

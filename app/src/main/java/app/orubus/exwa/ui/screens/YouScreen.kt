@@ -82,7 +82,7 @@ import org.json.JSONObject
  * exwa control surface (privacy, accent, theme, engine, OTA).
  */
 @Composable
-fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat: (String) -> Unit, onBack: () -> Unit) {
+fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat: (String) -> Unit, privateChats:()->Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -95,6 +95,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     var otaStatus by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf<String?>(null) }
     var featureOpen by remember { mutableStateOf<String?>(null) }
+    var accounts by remember {mutableStateOf(false)}
+    if(accounts) app.orubus.exwa.AccountDialog {accounts=false}
     var logoutAsk by remember { mutableStateOf(false) }
     var loggingOut by remember { mutableStateOf(false) }
     // the REAL account profile — name, jid and the actual WhatsApp avatar
@@ -103,6 +105,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     var profPic by remember { mutableStateOf("") }
     val featureStore = remember { app.orubus.exwa.features.FeatureStore(ctx) }
 
+    val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
     val wallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
     val statusAlerts by prefs.statusAlerts.collectAsStateWithLifecycle(initialValue = false)
     val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
@@ -121,6 +124,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
         androidx.activity.compose.BackHandler { featureOpen = null }
         when (featureOpen) {
             "ai" -> AiSettings(prefs) { featureOpen = null }
+            "studio" -> app.orubus.exwa.features.Studio(options?.on("compress",default=true)==true,options?.on("soundClip",default=true)==true) {featureOpen=null}
+            "tools" -> app.orubus.exwa.features.ToolSettings(prefs) { featureOpen = null }
             "privacy" -> app.orubus.exwa.features.PrivacyHubScreen(
                 prefs, featureStore,
                 onOpen = { featureOpen = it },
@@ -183,6 +188,13 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
         item { ExwaTopBar("Settings", onBack = onBack) }
         item {
             InfoCard {
+                CardRow(Icons.Filled.Palette,"Switch account","Account "+app.orubus.exwa.Accounts.slot+" · Add or switch without logging out"){accounts=true}
+                CardRow(Icons.Filled.Palette,"Customize exwa","Chat tools, calls, media and motion") { featureOpen="tools" }
+                Divider()
+                if(options?.on("studio",default=true)==true) {
+                    CardRow(Icons.Filled.Palette,"Media studio","Photos, video, collages and documents") {featureOpen="studio"}
+                    Divider()
+                }
                 CardRow(Icons.Filled.AutoAwesome, "Orubus AI", "Guest chat, privacy and guidelines") { featureOpen = "ai" }
                 Divider()
                 CardRow(Icons.Filled.Palette, "Chat wallpaper", wallpaper, expanded == "wallpaper") {
@@ -344,6 +356,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                     featureOpen = "privacy"
                 }
                 Divider()
+                CardRow(Icons.Filled.Lock,"Hidden chats","Unlock with your screen lock",onClick=privateChats)
+                Divider()
                 CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "search" }
                 Divider()
                 CardRow(Icons.Filled.Palette, "Appearance", expandable = expanded == "appearance") {
@@ -384,11 +398,11 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             item {
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { logoutAsk = false },
-                    title = { Text("Log out of WhatsApp?") },
+                    title = { Text("Log out of this account?") },
                     text = {
                         Text(
-                            "Your chats stay on this device until you clear exwa's storage. " +
-                                "You can remove the device from your primary phone at any time.",
+                            "Switch accounts to keep your link. Logging out removes this account’s keys and you’ll need a new code. " +
+                                "Relink only this account. Remove the device from your primary phone too.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
@@ -402,10 +416,13 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                                 .clickable(enabled = !loggingOut) {
                                     loggingOut = true
                                     scope.launch {
-                                        runCatching {
-                                            withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                CoreBus.request("session.logout", JSONObject())
-                                            }
+                                        val confirmed=runCatching {
+                                            CoreBus.request("session.logout", JSONObject()).optBoolean("ok")
+                                        }.getOrDefault(false)
+                                        if(!confirmed) {
+                                            loggingOut=false
+                                            ctx.notice("Logout unconfirmed. Reopen exwa to check your link.")
+                                            return@launch
                                         }
                                         prefs.setLinked(false)
                                         prefs.clearPairing()
@@ -621,26 +638,7 @@ private fun CardRow(
 
 @Composable
 private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val p = LocalPal.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = p.text)
-            Text(subtitle, fontSize = 11.sp, color = p.text.copy(alpha = 0.55f))
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary
-            )
-        )
-    }
+    app.orubus.exwa.features.GlassRow(title,subtitle,checked,onChange)
 }
 
 /**

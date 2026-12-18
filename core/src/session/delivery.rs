@@ -22,7 +22,7 @@ pub(super) fn ack(n: &Node) -> Option<Node> {
     Some(ack)
 }
 
-pub(super) fn receipt(n: &Node, m: &MsgRef) -> Option<Node> {
+pub(super) fn receipt(n: &Node, m: &MsgRef, inactive:bool) -> Option<Node> {
     if m.is_status || n.attr("category") == Some("peer") {
         return None;
     }
@@ -42,8 +42,18 @@ pub(super) fn receipt(n: &Node, m: &MsgRef) -> Option<Node> {
         &m.chat_id,
         id,
         &m.author,
-        if m.from_me { "sender" } else { "" },
+        if m.from_me { "sender" } else if inactive { "inactive" } else { "" },
     ))
+}
+
+/// Status delivery has no ordinary chat receipt. Acknowledge transport
+/// separately from a user's explicit status view.
+pub(super) fn status_ack(n:&Node,m:&MsgRef,me:&str)->Option<Node>{
+    if !m.is_status || n.tag!="message" || n.attr("from")!=Some("status@broadcast") ||
+       n.attr("category")==Some("peer") || me.is_empty() {return None;}
+    let mut out=ack(n)?;
+    out.attrs.push(("from".into(),me.into()));
+    Some(out)
 }
 
 pub(super) fn stored(db: &Store, n: &Node, m: &MsgRef) -> bool {
@@ -53,7 +63,29 @@ pub(super) fn stored(db: &Store, n: &Node, m: &MsgRef) -> bool {
     };
     row.chat_id == db.existing_thread(&m.chat_id)
         && row.from_me == m.from_me
-        && (!m.is_group || strip_device(&row.sender) == strip_device(&m.author))
+        && (!(m.is_group || m.is_status) || strip_device(&row.sender) == strip_device(&m.author))
+}
+
+#[test]
+fn status_delivery_is_not_a_view_and_does_not_match_another_sender() {
+    let n=Node::new("message",vec![("from","status@broadcast"),("participant","12:2@lid"),("id","abc"),("type","media")]);
+    let mut reference=crate::pipeline::decode_message_node(&n,"9@lid").unwrap();
+    let a=status_ack(&n,&reference,"9:3@s.whatsapp.net").unwrap();
+    assert_eq!(a.tag,"ack");
+    assert_eq!(a.attr("class"),Some("message"));
+    assert_eq!(a.attr("participant"),Some("12:2@lid"));
+    assert_eq!(a.attr("type"),Some("media"));
+    assert_eq!(a.attr("from"),Some("9:3@s.whatsapp.net"));
+    assert!(receipt(&n,&reference,false).is_none());
+    let db=Store::open(":memory:").unwrap();
+    db.insert_message(&crate::store::MessageRow {
+        id:"abc".into(),chat_id:"status@broadcast".into(),from_me:false,ts:1,body:"".into(),
+        kind:"status".into(),deleted:false,view_once:false,status:"sent".into(),
+        meta:"".into(),sender:"12@lid".into(),edited:false,reactions:"".into(),
+    }).unwrap();
+    assert!(stored(&db,&n,&reference));
+    reference.author="13@lid".into();
+    assert!(!stored(&db,&n,&reference));
 }
 
 #[test]
@@ -67,7 +99,7 @@ fn sender_and_group_receipts_do_not_cross_chats() {
         ],
     );
     let reference = crate::pipeline::decode_message_node(&msg, "111@lid").unwrap();
-    let r = receipt(&msg, &reference).unwrap();
+    let r = receipt(&msg, &reference,true).unwrap();
     assert_eq!(r.attr("to"), Some("111:4@lid"));
     assert_eq!(r.attr("recipient"), Some("222@lid"));
     assert_eq!(r.attr("type"), Some("sender"));
@@ -80,7 +112,8 @@ fn sender_and_group_receipts_do_not_cross_chats() {
         ],
     );
     let sender = crate::pipeline::decode_message_node(&group, "111@lid").unwrap();
-    let r = receipt(&group, &sender).unwrap();
+    assert_eq!(receipt(&group,&sender,true).unwrap().attr("type"),Some("inactive"));
+    let r = receipt(&group, &sender,false).unwrap();
     assert_eq!(r.attr("to"), Some("333@g.us"));
     assert_eq!(r.attr("participant"), Some("444:2@lid"));
     assert!(r.attr("type").is_none());

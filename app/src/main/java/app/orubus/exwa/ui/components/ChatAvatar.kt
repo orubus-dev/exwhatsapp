@@ -47,6 +47,7 @@ internal val LocalPortraits = staticCompositionLocalOf<Portraits?> { null }
 
 @Composable
 internal fun ChatAvatar(chat: Chat, size: Dp) {
+    if(chat.customPhoto) { Avatar(chat.name,size,chat.id.hashCode(),chat.photoUri);return }
     val portraits = LocalPortraits.current
     var picture by remember(chat.id, portraits) { mutableStateOf(portraits?.cached(chat.id)?.second) }
     LaunchedEffect(chat.id, portraits, chat.hasContent) {

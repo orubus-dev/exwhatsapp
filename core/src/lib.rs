@@ -75,6 +75,7 @@ pub struct Shared {
     pub connected: AtomicBool,
     pub api_port: AtomicU16,
     /// Live session command channel — None whenever the transport is down.
+    pub cycle: tokio::sync::Mutex<()>,
     pub session_api: Mutex<Option<mpsc::UnboundedSender<session::Cmd>>>,
     /// Web client version the handshake advertises (live-probed, or fallback).
     pub wa_version: std::sync::RwLock<[u32; 3]>,
@@ -96,8 +97,14 @@ impl Shared {
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrivacyFlags {
     pub anti_delete: bool,
+    pub hide_recording: bool,
+    pub hide_typing: bool,
+    pub hide_played: bool,
+    pub anonymous_status: bool,
+    pub keep_status: bool,
     pub view_once: bool,
     pub hide_read_receipts: bool,
+    pub inactive_receipts: bool,
     pub ghost_last_seen: bool,
     pub status_bypass: bool,
     pub sticker_sound: bool,
@@ -107,8 +114,14 @@ impl Default for PrivacyFlags {
     fn default() -> Self {
         PrivacyFlags {
             anti_delete: true,
+            hide_recording: true,
+            hide_typing: true,
+            hide_played: true,
+            anonymous_status: true,
+            keep_status: true,
             view_once: true,
             hide_read_receipts: true,
+            inactive_receipts: true,
             ghost_last_seen: true,
             status_bypass: true,
             sticker_sound: true,
@@ -197,6 +210,7 @@ pub fn start(cfg: EngineConfig) -> i32 {
         events: events_tx,
         connected: AtomicBool::new(false),
         api_port: AtomicU16::new(0),
+        cycle:tokio::sync::Mutex::new(()),
         session_api: Mutex::new(None),
         wa_version: std::sync::RwLock::new(cfg_wa_version.unwrap_or(session::WA_VERSION)),
         reconnect: tokio::sync::Notify::new(),

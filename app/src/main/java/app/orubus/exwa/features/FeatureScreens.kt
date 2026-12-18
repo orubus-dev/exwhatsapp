@@ -1,5 +1,7 @@
 package app.orubus.exwa.features
 
+import app.orubus.exwa.Accounts
+
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -125,13 +127,7 @@ fun FeatureRow(title: String, subtitle: String = "", onClick: (() -> Unit)? = nu
 
 @Composable
 fun FeatureToggle(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    FeatureRow(title, subtitle) {
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary)
-        )
-    }
+    GlassRow(title,subtitle,checked,onChange)
 }
 
 @Composable
@@ -199,6 +195,7 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     FeatureScreen("Privacy", onBack = onBack) {
+        OptionRow(prefs,"ghost","Ghost mode","Use inactive receipts and hide presence, typing, recording, reads, plays and status views. Turn off to restore individual choices.")
         spModifier()
         Text(
             "Messages",
@@ -207,16 +204,18 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
             modifier = Modifier.padding(horizontal = 4.dp)
         )
         spModifier()
-        FeatureToggle("Anti-delete", "Keep incoming text already received when the sender deletes it", antiDelete) {
+        FeatureToggle("Anti-delete", "Keep received text and ordinary media details after sender deletion. Save a permanent copy before files expire.", antiDelete) {
             scope.launch { prefs.setPrivacy(antiDelete = it) }
         }
         spModifier()
-        FeatureToggle("No blue ticks", "Hide read receipts from this linked device", hideReceipts) {
+        FeatureToggle("No blue ticks", "Read privately here. You still see receipts that others share.", hideReceipts) {
             scope.launch { prefs.setPrivacy(hideReceipts = it) }
         }
         spModifier()
-        Text("View-once messages stay hidden. This version doesn’t change last seen, status limits or sticker audio.",
-            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FeatureToggle("Hide online presence", "Report this companion as unavailable. Other devices control their own presence.",ghostLastSeen) {
+            scope.launch { prefs.setPrivacy(ghostLastSeen=it) }
+        }
+        PrivacyOptions(prefs)
         spModifier()
         Text(
             "Locks & visibility",
@@ -275,9 +274,7 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
             Text("open", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { onOpen("profiles") })
         }
         spModifier()
-        FeatureRow("Per-contact privacy & call blocking", "Overrides per chat: receipts, calls, blocked numbers") {
-            Text("open", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { onOpen("contact") })
-        }
+        FeatureRow("Individual controls","Open a chat and tap its name to set a lock, mute calls or hide receipts.")
         spModifier()
         FeatureRow("Privacy activity dashboard", "What exwa has been protecting, in numbers") {
             Text("open", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { onOpen("dashboard") })
@@ -808,11 +805,12 @@ fun ExportScreen(onBack: () -> Unit) {
             scope.launch {
                 runCatching {
                     withContext(Dispatchers.IO) {
+                        require(!prefs.options.first().concealed(chatId.trim())) { "Unlock and unhide this chat before exporting." }
                         val hidden = JSONArray(prefs.vaultChats.first())
                         require((0 until hidden.length()).none { hidden.optString(it) == chatId.trim() }) { "Unhide this chat before exporting." }
                         val res = CoreBus.request("messages.export", JSONObject().put("chatId", chatId.trim()))
                         val result = res.optJSONObject("result") ?: throw IllegalStateException("no data")
-                        val dir = java.io.File(ctx.filesDir, "exports").apply { mkdirs() }
+                        val dir = java.io.File(Accounts.files(ctx), "exports").apply { mkdirs() }
                         val f = java.io.File(dir, "export-${System.currentTimeMillis()}.json")
                         f.writeText(result.toString())
                         f
@@ -845,7 +843,15 @@ fun ExportScreen(onBack: () -> Unit) {
 fun MediaGalleryScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember { FeatureStore(ctx) }
-    val files = remember { mutableStateOf(store.allMedia(ctx)) }
+    val files = remember { mutableStateOf(emptyList<java.io.File>()) }
+    val prefs=remember(ctx){ExwaPrefs(ctx)}
+    LaunchedEffect(Unit) {
+        runCatching {
+            val hidden=JSONArray(prefs.vaultChats.first())
+            files.value=app.orubus.exwa.data.HistoryReader(ctx).visibleFiles(prefs.options.first(),
+                (0 until hidden.length()).map{hidden.getString(it)}.toSet()).sortedByDescending{it.lastModified()}
+        }
+    }
     FeatureScreen("Unified media gallery", onBack) {
         spModifier()
         if (files.value.isEmpty()) {
@@ -944,12 +950,12 @@ fun AutomationScreen(store: FeatureStore, prefs: ExwaPrefs, onBack: () -> Unit) 
     var condition by remember { mutableStateOf("") }
     var action by remember { mutableIntStateOf(0) }
     val triggers = listOf("message", "keyword", "contact", "schedule")
-    val actions = listOf("notify", "log", "autoReply")
+    val actions = listOf("notify", "log")
 
     FeatureScreen("Automation", onBack) {
         spModifier()
         Text(
-            "Workflows run on-device: trigger → condition → action. Message events evaluate enabled workflows instantly; everything is logged with failure recovery (disabled on repeated failure).",
+            "Log events or notify on a match. Set up automatic replies in the conversation’s Chat details.",
             fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp
         )
         spModifier()
@@ -1021,14 +1027,13 @@ fun AutomationScreen(store: FeatureStore, prefs: ExwaPrefs, onBack: () -> Unit) 
         // focus session
         val inFocus = focusUntil > System.currentTimeMillis()
         FeatureRow("Focus session", if (inFocus) "until ${FeatureStore.fmtTime(focusUntil)} — notifications are held" else "60 minutes of notification silence") {
-            androidx.compose.material3.Switch(
+            GlassSwitch(
                 checked = inFocus,
                 onCheckedChange = { on ->
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                         prefs.setFocusUntil(if (on) System.currentTimeMillis() + 60 * 60_000L else 0L)
                     }
-                },
-                colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary)
+                }
             )
         }
         spModifier()

@@ -29,7 +29,7 @@ fn query(to: &str, ns: &str, payload: Node) -> Node {
     )
 }
 
-fn valid_member(id: &str) -> bool {
+pub(super) fn valid_member(id: &str) -> bool {
     id.split_once('@').is_some_and(|(u, d)| {
         matches!(d, "lid" | "s.whatsapp.net")
             && (1..=20).contains(&u.len())
@@ -161,13 +161,27 @@ pub(super) async fn send(
     text: &str,
     quote: Option<(&str, &str, &str)>,
     audio: Option<proto::AudioMessage>,
+    change: Option<(&str, action::Action<'_>)>,
 ) -> Result<serde_json::Value, String> {
     let task = async {
         if db_of(shared).list_chat_row(group).is_none() {
             return Err("Unknown chat".to_string());
         }
+        let target = if let Some((id, _)) = change {
+            Some(
+                db_of(shared)
+                    .message_by_id(id)
+                    .ok()
+                    .flatten()
+                    .filter(|m| m.chat_id == group)
+                    .ok_or("Unknown target")?,
+            )
+        } else {
+            None
+        };
         let tx = wait_session(shared, 5).await.ok_or("Offline")?;
         let creds = load_creds(shared);
+        if !identity_ready(&creds) {return Err("Repair link".into());}
         if !shared.connected.load(Ordering::SeqCst) {
             return Err("Offline".into());
         }
@@ -197,6 +211,18 @@ pub(super) async fn send(
                 users.push(group.to_string());
             }
             (String::new(), users)
+        };
+        let me = creds.me.as_ref().ok_or("Not linked")?;
+        let author = strip_device(if mode == "lid" || group.ends_with("@lid") {
+            &me.lid
+        } else {
+            &me.id
+        });
+        let ts = crate::pipeline::now_millis();
+        let mutation = if let (Some((_, op)), Some(row)) = (change, target.as_ref()) {
+            Some(op.message(row, group, &author, ts)?)
+        } else {
+            None
         };
         let mut peers = BTreeSet::new();
         for batch in members.chunks(100) {
@@ -251,17 +277,17 @@ pub(super) async fn send(
             }
         }
         info!("outgoing: key lookup completed");
-        let ts = crate::pipeline::now_millis();
         let mut wmi = crate::pipeline::build_text_wmi(group, text, ts);
         if let Some((id, author, body)) = quote {
             apply_quote(&mut wmi, id, author, body);
         }
-        let message = match audio {
-            Some(a) => proto::Message {
+        let message = match (mutation, audio) {
+            (Some(m), _) => m,
+            (_, Some(a)) => proto::Message {
                 audio_message: Some(a),
                 ..Default::default()
             },
-            None => wmi.message.ok_or("Missing message")?,
+            _ => wmi.message.ok_or("Missing message")?,
         };
         let id = wmi.key.and_then(|k| k.id).ok_or("Missing message ID")?;
         let data = crate::pipeline::extract_message(&message);
@@ -286,15 +312,20 @@ pub(super) async fn send(
             return Err("Message rejected".into());
         }
         info!("outgoing: acknowledged");
-        store_outgoing(
-            shared,
-            &id,
-            group,
-            &data.body,
-            &data.kind,
-            ts,
-            data.meta.to_string(),
-        );
+        if let Some((target_id, op)) = change {
+            let event = op.apply(&db_of(shared), group, target_id, &author)?;
+            shared.emit("message.update", event);
+        } else {
+            store_outgoing(
+                shared,
+                &id,
+                group,
+                &data.body,
+                &data.kind,
+                ts,
+                data.meta.to_string(),
+            );
+        }
         Ok(json!({"id":id,"ts":ts}))
     };
     tokio::time::timeout(std::time::Duration::from_secs(48), task)
@@ -398,7 +429,8 @@ impl Plan {
             payload.push(enc);
         }
         payload.push(children("participants", vec![], nodes));
-        if fresh && !creds.device_identity.is_empty() {
+        if fresh {
+            if !identity_ready(creds) {return Err("Repair link".into());}
             let mut signed = Node::new("device-identity", vec![]);
             signed.content = NodeContent::Bytes(
                 hex::decode(&creds.device_identity).map_err(|_| "Invalid companion identity")?,
@@ -410,8 +442,22 @@ impl Plan {
         let mut attrs = vec![
             ("id", self.id.as_str()),
             ("to", self.group.as_str()),
-            ("type", if voice { "media" } else { "text" }),
+            (
+                "type",
+                if voice {
+                    "media"
+                } else if self.message.reaction_message.is_some() {
+                    "reaction"
+                } else {
+                    "text"
+                },
+            ),
         ];
+        match self.message.protocol_message.as_ref().and_then(|p| p.ptype) {
+            Some(0) => attrs.push(("edit", "7")),
+            Some(14) => attrs.push(("edit", "1")),
+            _ => {}
+        }
         if grouped {
             attrs.push(("addressing_mode", &self.mode));
         }
@@ -493,6 +539,7 @@ mod tests {
     fn owner() -> Creds {
         let mut c = Creds::generate();
         c.bind_me("12025550122:7@s.whatsapp.net", "100:7@lid", "");
+        c.device_identity = sign_fixture(&c);
         c
     }
 
@@ -612,6 +659,7 @@ mod tests {
             );
         }
         let node = plan.seal(&db, &c).unwrap();
+        assert_eq!(node.child("device-identity").unwrap().bytes().unwrap(), hex::decode(&c.device_identity).unwrap().as_slice());
         assert!(node.child("enc").is_none());
         let peers = node.child("participants").unwrap().children();
         assert_eq!(peers.len(), 4);

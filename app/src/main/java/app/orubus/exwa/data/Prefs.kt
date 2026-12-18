@@ -1,5 +1,7 @@
 package app.orubus.exwa.data
 
+import app.orubus.exwa.Accounts
+
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
@@ -21,6 +23,7 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import app.orubus.exwa.engine.CrashNet
 
 // A corrupt prefs file (force-stopped mid-write) used to THROW on every read
@@ -46,7 +49,7 @@ private val Context.dataStore: DataStore<Preferences>
         instance ?: MultiProcessDataStoreFactory.create(
             serializer = PrefsCodec,
             corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
-            produceFile = { app.preferencesDataStoreFile("exwa_prefs") }
+            produceFile = { Accounts.files(app).resolve("datastore/exwa_prefs.preferences_pb") }
         ).also { instance = it }
     }
 
@@ -56,6 +59,7 @@ private val Context.dataStore: DataStore<Preferences>
 class ExwaPrefs(private val context: Context) {
 
     private object K {
+        val options = stringPreferencesKey("moon_options_1")
         val aiEnabled = booleanPreferencesKey("ai_enabled")
         val wallpaper = stringPreferencesKey("wallpaper")
         val localMatches = stringPreferencesKey("local_matches")
@@ -107,7 +111,8 @@ class ExwaPrefs(private val context: Context) {
         val quietJson = stringPreferencesKey("quiet_periods") // JSON
     }
 
-    private fun draftKey(chatId: String) = stringPreferencesKey("draft_chat_${chatId.hashCode()}")
+    private fun draftKey(chatId: String) = stringPreferencesKey("draft_v2_"+chatId)
+    private fun legacyDraft(chatId:String)=stringPreferencesKey("draft_chat_"+chatId.hashCode())
 
     // ------------------------------------------------------------------
     //  the defusal layer — prefs can NEVER take the app down
@@ -139,7 +144,7 @@ class ExwaPrefs(private val context: Context) {
     val accent: Flow<String> = safeData.map { it[K.accent] ?: "blurple" }
     val darkMode: Flow<String> = safeData.map { it[K.darkMode] ?: "dark" }
     val uiMode: Flow<String> = safeData.map { it[K.uiMode] ?: "glass" }
-    val wizardDone: Flow<Boolean> = safeData.map { it[K.wizardDone] ?: false }
+    val wizardDone: Flow<Boolean> = safeData.map { it[K.wizardDone] ?: (Accounts.slot>1) }
     val countryIso: Flow<String> = safeData.map { it[K.countryIso] ?: "NG" }
     val pairPhone: Flow<String> = safeData.map { it[K.pairPhone] ?: "" }
     val pairNational: Flow<String> = safeData.map { it[K.pairNational] ?: "" }
@@ -150,8 +155,35 @@ class ExwaPrefs(private val context: Context) {
     val uiTab: Flow<Int> = safeData.map { it[K.uiTab] ?: 0 }
     val draftStatus: Flow<String> = safeData.map { it[K.draftStatus] ?: "" }
 
-    data class DeliveryPrivacy(val antiDelete: Boolean, val hideReceipts: Boolean)
-    val deliveryPrivacy = safeData.map { DeliveryPrivacy(it[K.antiDelete] ?: true, it[K.hideReceipts] ?: true) }
+    class Options(raw: String="{}") {
+        private val data = org.json.JSONObject(raw)
+        fun get(key:String, chat:String="") = data.optString("$chat|$key","")
+        fun on(key:String, chat:String="", default:Boolean=false) =
+            get(key,chat).toBooleanStrictOrNull() ?: default
+        fun concealed(chat:String) = on("locked",chat) || on("hidden",chat)
+        fun quiet(chat:String) = on("ghost") || on("private",chat) || concealed(chat)
+        fun category(chat:String) = get("category",chat)
+        fun muted(chat:String,sender:String) = on("mute:"+HistoryReader.base(sender),chat)
+    }
+    val options = safeData.map { it[K.options] ?: "{}" }.distinctUntilChanged().map { Options(it) }
+    suspend fun option(key:String,value:Any,chat:String="") {
+        edit {
+            val json=org.json.JSONObject(it[K.options] ?: "{}")
+            if(value=="") json.remove("$chat|$key") else json.put("$chat|$key",value.toString())
+            it[K.options]=json.toString()
+        }
+    }
+    data class DeliveryPrivacy(val antiDelete:Boolean, val hideReceipts:Boolean, val presence:Boolean,
+        val keepStatus:Boolean,val anonymous:Boolean,val hideTyping:Boolean,val hideRecording:Boolean,val hidePlayed:Boolean,val inactive:Boolean)
+    val deliveryPrivacy = safeData.map { p ->
+        val o=Options(p[K.options] ?: "{}")
+        val ghost=o.on("ghost")
+        DeliveryPrivacy(p[K.antiDelete] ?: true, ghost || (p[K.hideReceipts] ?: true),
+            ghost || (p[K.ghostLastSeen] ?: true),o.on("keepStatus",default=true),
+            ghost || o.on("anonymous",default=true),ghost || o.on("typing",default=true),
+            ghost || o.on("recording",default=true),ghost || o.on("played",default=true),
+            ghost || o.on("inactive",default=true))
+    }
     val antiDelete: Flow<Boolean> = safeData.map { it[K.antiDelete] ?: true }
     val viewOnce: Flow<Boolean> = safeData.map { it[K.viewOnce] ?: true }
     val hideReceipts: Flow<Boolean> = safeData.map { it[K.hideReceipts] ?: true }
@@ -161,7 +193,7 @@ class ExwaPrefs(private val context: Context) {
     val celebrated: Flow<Boolean> = safeData.map { it[K.celebrated] ?: false }
     val chatLocalJson: Flow<String> = safeData.map { it[K.chatLocal] ?: "{}" }
 
-    val aiEnabled = safeData.map { it[K.aiEnabled] ?: false }
+    val aiEnabled = safeData.map { it[K.aiEnabled] ?: true }
     val wallpaper = safeData.map { it[K.wallpaper] ?: "Default" }
     val syncSummary = safeData.map { it[K.syncSummary] ?: "" }
     suspend fun setAiEnabled(enabled: Boolean) { edit { it[K.aiEnabled] = enabled } }
@@ -200,21 +232,25 @@ class ExwaPrefs(private val context: Context) {
             it[K.celebrated] = false
             it[K.syncSummary] = summary
             it[K.phoneAliases] = aliases
-            it.remove(K.labels)
-            it.remove(K.localMatches)
+            // Keep private conversations protected across a same-account relink.
             it.remove(K.pairRelaySid)
             it.remove(K.pairRelayPin)
             it.remove(K.pairCode)
             it.remove(K.pairPhone)
             it.remove(K.pairCodeAt)
         }
+        Accounts.publish(context,phone,true)
     }
 
     suspend fun setLinked(v: Boolean, phone: String = "") {
         edit {
             it[K.linked] = v
             if (!v) {
-                it.remove(K.aiEnabled)
+                it[K.aiEnabled]=false
+                val opts=org.json.JSONObject(it[K.options] ?: "{}")
+                opts.put("|business","false")
+                it[K.options]=opts.toString()
+                it.remove(K.draftStatus)
                 it.remove(K.syncSummary)
                 it.remove(K.phoneAliases)
                 it.remove(K.labels)
@@ -224,6 +260,12 @@ class ExwaPrefs(private val context: Context) {
         }
     }
 
+    internal suspend fun applyLook(style:app.orubus.exwa.features.Look)=edit {
+        it[K.accent]=style.color.id
+        it[K.darkMode]=style.dark
+        it[K.wallpaper]=style.wall
+        it[K.options]=org.json.JSONObject(it[K.options]?:"{}").put("|round",style.rounded.toString()).toString()
+    }
     suspend fun setAccent(v: String) { edit { it[K.accent] = v } }
     suspend fun setDarkMode(v: String) { edit { it[K.darkMode] = v } }
     suspend fun setUiMode(v: String) { edit { it[K.uiMode] = v } }
@@ -238,14 +280,14 @@ class ExwaPrefs(private val context: Context) {
 
     /** Per-chat composer draft, saved as the user types. */
     fun chatDraft(chatId: String): Flow<String> =
-        safeData.map { it[draftKey(chatId)] ?: "" }
+        safeData.map { it[draftKey(chatId)] ?: it[legacyDraft(chatId)] ?: "" }
 
     suspend fun setChatDraft(chatId: String, text: String) {
-        edit { it[draftKey(chatId)] = text }
+        edit { it.remove(legacyDraft(chatId)); it[draftKey(chatId)] = text }
     }
 
     suspend fun clearChatDraft(chatId: String) {
-        edit { it.remove(draftKey(chatId)) }
+        edit { it.remove(legacyDraft(chatId)); it.remove(draftKey(chatId)) }
     }
 
     /** Status composer draft. */

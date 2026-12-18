@@ -47,7 +47,7 @@ internal class VoiceSource(private val bytes: ByteArray) : MediaDataSource() {
 private fun elapsed(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
 @Composable
-internal fun VoicePlayer(color: Color, seconds: Int, source: suspend () -> ByteArray) {
+internal fun VoicePlayer(color: Color, seconds: Int, onPlay:()->Unit={},source: suspend () -> ByteArray) {
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var busy by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
@@ -92,6 +92,7 @@ internal fun VoicePlayer(color: Color, seconds: Int, source: suspend () -> ByteA
                             duration = it.duration
                             busy = false
                             it.start()
+                            onPlay()
                             playing = true
                         }
                         audio.setOnCompletionListener { playing = false; position = 0; it.seekTo(0) }
@@ -117,7 +118,7 @@ internal fun VoicePlayer(color: Color, seconds: Int, source: suspend () -> ByteA
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun VoiceRecorder(chat: String, color: Color, onSent: () -> Unit, onError: (String) -> Unit) {
+internal fun VoiceRecorder(chat: String, color: Color, shareRecording:Boolean, onSent: () -> Unit, onError: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
@@ -125,14 +126,14 @@ internal fun VoiceRecorder(chat: String, color: Color, onSent: () -> Unit, onErr
     var started by remember { mutableLongStateOf(0) }
     var duration by remember { mutableIntStateOf(0) }
     var sending by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
     fun discard() {
         recorder?.release()
         recorder = null
         file?.delete()
         file = null
         duration = 0
-        error = false
+        error = ""
     }
     fun finish() {
         val recording = recorder ?: return
@@ -171,6 +172,16 @@ internal fun VoiceRecorder(chat: String, color: Color, onSent: () -> Unit, onErr
         if (it) start() else onError("Allow microphone access to record a voice note.")
     }
     DisposableEffect(chat) { onDispose { discard() } }
+    LaunchedEffect(recorder,shareRecording) {
+        if(recorder!=null && shareRecording) {
+            try {
+                while(isActive) {
+                    sendActivity(chat,"recording")
+                    delay(5000)
+                }
+            } finally { withContext(NonCancellable) { sendActivity(chat,"paused") } }
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (recorder != null) discard() }
     LaunchedEffect(started,recorder) {
         while (recorder != null) {
@@ -192,10 +203,10 @@ internal fun VoiceRecorder(chat: String, color: Color, onSent: () -> Unit, onErr
         text = {
             Column {
                 if (recorder == null && !sending) VoicePlayer(MaterialTheme.colorScheme.primary, (duration+999)/1000) {
-                    withContext(Dispatchers.IO) { note.readBytes() }
+                    withContext(Dispatchers.IO) { OpusNote.normalize(note.readBytes()).data }
                 }
                 if (sending) Text("Sending…")
-                if (error) Text("Send unconfirmed. Check this chat before retrying.",color=MaterialTheme.colorScheme.error)
+                if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
@@ -203,20 +214,32 @@ internal fun VoiceRecorder(chat: String, color: Color, onSent: () -> Unit, onErr
                 if (recorder != null) finish()
                 else {
                     sending = true
-                    error = false
+                    error = ""
                     scope.launch {
                         try {
                             val response = withContext(Dispatchers.IO) {
-                                val data = Base64.encodeToString(note.readBytes(),Base64.NO_WRAP)
+                                val clip=try { OpusNote.normalize(note.readBytes()) } catch (_:Exception) {
+                                    return@withContext JSONObject().put("error","Invalid recording")
+                                }
+                                val data = Base64.encodeToString(clip.data,Base64.NO_WRAP)
                                 CoreBus.request("messages.voice",JSONObject().put("to",chat)
-                                    .put("recording",data).put("seconds",((duration+999)/1000).coerceIn(1,300)))
+                                    .put("recording",data).put("seconds",clip.seconds))
                             }
                             if (response.optBoolean("ok") && response.optJSONObject("result")?.has("id")==true) {
                                 discard()
                                 onSent()
-                            } else error = true
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { error = true }
+                            } else error = when(response.optString("error")) {
+                                "Invalid recording","Invalid voice note","Expected Opus audio" -> "The recording is damaged. Please record again."
+                                "Repair link" -> "Not sent. Reopen exwa to repair the link."
+                                "Offline" -> "Offline. Reconnect to send this recording."
+                                "Media service timed out","Media service unavailable","No WhatsApp media host","Media upload failed",
+                                "Invalid media URL","Invalid media response","Missing uploaded media" -> "Voice upload failed before sending. You can retry."
+                                "Message rejected" -> "WhatsApp declined this voice message."
+                                else -> "Send unconfirmed. Check the conversation before retrying."
+                            }
+                        } catch (e:kotlinx.coroutines.TimeoutCancellationException) { error="Timed out. Check before retrying." }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { error = "Send unconfirmed. Check the chat before retrying." }
                         finally { sending = false }
                     }
                 }
@@ -224,4 +247,11 @@ internal fun VoiceRecorder(chat: String, color: Color, onSent: () -> Unit, onErr
         },
         dismissButton = { TextButton(onClick={ discard() }, enabled = !sending) { Text("Discard") } }
     )
+}
+
+internal suspend fun sendActivity(chat:String,state:String) {
+    if(!CoreBus.connected) return
+    withTimeoutOrNull(1500) {
+        runCatching { CoreBus.request("chat.activity",JSONObject().put("chatId",chat).put("state",state)) }
+    }
 }

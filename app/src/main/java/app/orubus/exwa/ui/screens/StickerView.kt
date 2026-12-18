@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.Accounts
+
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -40,7 +42,7 @@ import org.json.JSONObject
 
 /** Match the core image pipeline. Authenticate the entire media ciphertext before decoding. */
 internal object StickerMedia {
-    private const val MAX = 4 * 1024 * 1024
+    private const val MAX = 12 * 1024 * 1024
     private val slots = Semaphore(3)
     private val client = OkHttpClient.Builder().followRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(20,TimeUnit.SECONDS).build()
@@ -51,10 +53,10 @@ internal object StickerMedia {
         return h.doFinal()
     }
 
-    internal fun open(key: ByteArray, bytes: ByteArray, audio: Boolean = false): ByteArray {
+    internal fun open(key: ByteArray, bytes: ByteArray, audio: Boolean = false,video:Boolean=false,document:Boolean=false): ByteArray {
         require(key.size == 32 && bytes.size in 26..MAX && (bytes.size - 10) % 16 == 0)
         val prk = mac(ByteArray(32),key)
-        val info = (if (audio) "WhatsApp Audio Keys" else "WhatsApp Image Keys").toByteArray()
+        val info = (if(document) "WhatsApp Document Keys" else if (audio) "WhatsApp Audio Keys" else if(video) "WhatsApp Video Keys" else "WhatsApp Image Keys").toByteArray()
         val first = mac(prk,info,byteArrayOf(1))
         val second = mac(prk,first,info,byteArrayOf(2))
         val material = first + second + mac(prk,second,info,byteArrayOf(3))
@@ -89,10 +91,12 @@ internal object StickerMedia {
 
     suspend fun mediaBytes(ctx: Context, msg: Message): ByteArray = withContext(Dispatchers.IO) {
         val audio = msg.kind == "audio" || msg.kind == "ptt"
-        require((msg.kind=="sticker" || audio) && !msg.deleted && !msg.viewOnce)
+        val video=msg.kind=="video"
+        val document=msg.kind=="document"
+        require((msg.kind in setOf("sticker","image") || video || audio || document) && !msg.deleted && !msg.viewOnce)
         slots.withPermit {
             val meta = JSONObject(msg.meta)
-            val root = ctx.filesDir.resolve("media").canonicalFile
+            val root = Accounts.files(ctx).resolve("media").canonicalFile
             val path = meta.optString("localPath").ifBlank { meta.optString("path") }
             if (path.isNotBlank()) {
                 val local = File(path).canonicalFile
@@ -103,10 +107,10 @@ internal object StickerMedia {
             val key = Base64.decode(meta.getString("mediaKey"),Base64.DEFAULT)
             require(key.size==32 && direct.startsWith("/") && !direct.startsWith("//") && !direct.contains('\\'))
             val id = MessageDigest.getInstance("SHA-256").digest(key + direct.toByteArray())
-            val disk = ctx.cacheDir.resolve("sticker-cipher").apply { mkdirs() }
+            val disk = ctx.cacheDir.resolve(Accounts.scoped("sticker-cipher")).apply { mkdirs() }
             val cache = disk.resolve(Base64.encodeToString(id,Base64.NO_WRAP or Base64.URL_SAFE))
             if (cache.isFile && cache.length() in 26L..MAX.toLong()) {
-                val prior = runCatching { open(key,cache.readBytes(),audio) }.getOrNull()
+                val prior = runCatching { open(key,cache.readBytes(),audio,video,document) }.getOrNull()
                 if (prior != null) return@withPermit prior
             }
             val request = Request.Builder().url("https://mmg.whatsapp.net$direct")
@@ -122,7 +126,7 @@ internal object StickerMedia {
                 }
                 buffer.readByteArray()
             }
-            val plain = open(key,data,audio)
+            val plain = open(key,data,audio,video,document)
             // Cache ciphertext only. Old entries may also be evicted by Android.
             runCatching {
                 synchronized(this@StickerMedia) {

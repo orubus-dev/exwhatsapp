@@ -1,5 +1,8 @@
 package app.orubus.exwa.data
 
+import app.orubus.exwa.Accounts
+import app.orubus.exwa.call.CallWire
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -12,7 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The engine owns every write. Read the indexed history in short, read-only snapshots. */
-class HistoryReader(private val context: Context, private val file: File = context.filesDir.resolve("exwa.db")) {
+class HistoryReader(private val context: Context, private val file: File = Accounts.files(context).resolve("exwa.db")) {
     companion object {
         private const val VISIBLE = "(kind <> 'text' OR trim(body, char(9,10,13,32,160)) <> '' OR deleted <> 0 OR view_once <> 0)"
         private const val PAGE = 80
@@ -39,6 +42,7 @@ class HistoryReader(private val context: Context, private val file: File = conte
             return "$type · ${jid.substringBefore('@').takeLast(4)}"
         }
         fun preview(kind: String, text: String, deleted: Boolean, once: Boolean): String = when {
+            text.startsWith(CallWire.PREFIX) -> "exwa call"
             deleted && kind == "text" && text.isNotBlank() && !once -> "Deleted · " + text.take(120)
             deleted -> "Message deleted"
             once -> "View once"
@@ -225,6 +229,27 @@ class HistoryReader(private val context: Context, private val file: File = conte
         }
     }
 
+    internal suspend fun incoming(chat:String,id:String):CallWire? = read { db ->
+        db.rawQuery("""SELECT body,ts FROM messages WHERE chat_id=? AND id=? AND deleted=0
+            AND view_once=0 AND from_me=0 AND kind='text'""",arrayOf(chat,id)).use {c->
+            if(!c.moveToFirst()) null else CallWire.message(org.json.JSONObject().put("chatId",chat)
+                .put("kind","text").put("ts",c.getLong(1)).put("body",c.getString(0)))
+        }
+    }
+
+    internal suspend fun directLog():List<Message> = read { db ->
+        val result=mutableListOf<Message>()
+        db.rawQuery("""SELECT id,chat_id,from_me,ts,body FROM messages WHERE deleted=0 AND view_once=0
+            AND kind='text' AND body LIKE ? ORDER BY ts DESC LIMIT 150""",arrayOf(CallWire.PREFIX+"%")).use {c->
+            while(c.moveToNext()) {
+                val signal=CallWire.decode(c.getString(4)) ?: continue
+                if(signal.kind=="offer" && CallWire.direct(c.getString(1)))result+=Message(c.getString(0),c.getString(1),
+                    c.getInt(2)!=0,c.getLong(3),if(signal.video)"exwa video" else "exwa voice","call")
+            }
+        }
+        result
+    }
+
     data class Anchor(val timestamp: Long, val row: Long)
     data class Page(val messages: List<Message>, val older: Anchor?)
     suspend fun page(chat: String, before: Anchor? = null): Page = read { db ->
@@ -238,7 +263,7 @@ class HistoryReader(private val context: Context, private val file: File = conte
         db.rawQuery(sql,args).use { c ->
             while (c.moveToNext()) {
                 if (items.size == PAGE) break
-                items += Message(c.getString(0),c.getString(1),c.getInt(2)!=0,c.getLong(3),c.getString(4),
+                items += Message(c.getString(0),c.getString(1),c.getInt(2)!=0,c.getLong(3),CallWire.display(c.getString(4)),
                     c.getString(5),c.getInt(6)!=0,c.getInt(7)!=0,c.getString(8),c.getString(9),
                     c.getString(10),c.getInt(11)!=0,c.getString(12),c.getString(14).orEmpty())
                 if (items.size == PAGE && !c.isLast) anchor = Anchor(c.getLong(3),c.getLong(13))
@@ -246,6 +271,60 @@ class HistoryReader(private val context: Context, private val file: File = conte
         }
         Page(items.asReversed(),anchor)
     }
+    suspend fun visibleFiles(o:ExwaPrefs.Options,hidden:Set<String>):Set<File> = read { db ->
+        val files=mutableSetOf<File>()
+        db.rawQuery("""SELECT chat_id,meta FROM messages WHERE view_once=0 AND deleted=0
+            AND kind IN ('image','video','audio','ptt','sticker','document') AND meta LIKE '%localPath%'""",null).use {c->
+            while(c.moveToNext()){
+                val chat=c.getString(0)
+                if(o.concealed(chat) || chat in hidden) continue
+                val path=runCatching {org.json.JSONObject(c.getString(1)).optString("localPath")}.getOrNull() ?: continue
+                app.orubus.exwa.ui.screens.localMedia(context,path)?.let {files.add(it)}
+            }
+        }
+        files
+    }
+    suspend fun library(chat:String,mode:String,o:ExwaPrefs.Options):List<Message> = read { db ->
+        val filter=if(mode=="Media") "AND kind IN ('image','video','sticker','document','ptt','audio')" else ""
+        val result=mutableListOf<Message>()
+        db.rawQuery("""SELECT id,from_me,ts,body,kind,meta FROM messages
+            WHERE chat_id=? AND deleted=0 AND view_once=0 $filter ORDER BY ts DESC,rowid DESC""",arrayOf(chat)).use { c ->
+            while(c.moveToNext() && result.size<250) {
+                val id=c.getString(0)
+                if(mode=="Pinned" && !o.on("pin:"+id,chat)) continue
+                if(mode=="Collections" && o.get("book:"+id,chat).isBlank()) continue
+                result.add(Message(id,chat,c.getInt(1)!=0,c.getLong(2),CallWire.display(c.getString(3)),c.getString(4),meta=c.getString(5)))
+            }
+        }
+        result
+    }
+    suspend fun votes(chat:String,id:String,count:Int):IntArray=read {db->
+        require(chat.endsWith("@g.us") && id.isNotBlank() && count in 2..10)
+        val seen=hashSetOf<String>()
+        val totals=IntArray(count)
+        val aliases=hashMapOf<String,String>()
+        db.rawQuery("SELECT k,v FROM prefs WHERE k LIKE 'number:%@lid'",null).use { c->
+            while(c.moveToNext()) {
+                val pn=c.getString(1)
+                if(number(pn)!=null)aliases[c.getString(0).removePrefix("number:")]=base(pn)
+            }
+        }
+        db.rawQuery("""SELECT from_me,sender,trim(body),meta FROM messages WHERE chat_id=?
+            AND deleted=0 AND view_once=0 AND kind='text' AND length(trim(body)) BETWEEN 1 AND 2
+            AND meta LIKE '%quoted%' ORDER BY ts DESC,rowid DESC""",arrayOf(chat)).use{c->
+            while(c.moveToNext()) {
+                val value=c.getString(2)
+                val choice=value.toIntOrNull() ?: continue
+                if(choice !in 1..count || choice.toString()!=value)continue
+                val quote=runCatching {org.json.JSONObject(c.getString(3)).optJSONObject("quoted")?.optString("stanzaId")}.getOrNull()
+                if(quote!=id)continue
+                val who=if(c.getInt(0)==1)"self" else base(c.getString(1).orEmpty())
+                if(who.isNotEmpty() && seen.add(aliases[who]?:who))totals[choice-1]++
+            }
+        }
+        totals
+    }
+
     data class Totals(val chats: Long,val messages: Long,val empty: Long,val archived: Long)
     suspend fun totals(): Totals = read { db ->
         db.rawQuery("""SELECT count(*),

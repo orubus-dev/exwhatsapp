@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct Store {
     conn: Connection,
+    // Only locally submitted IDs may accumulate early receipts. Never
+    // persist this transient cache or infer delivery from server ACKs.
+    submitting: std::collections::VecDeque<(String, &'static str)>,
     msg_counter: AtomicU64,
 }
 
@@ -38,6 +41,11 @@ pub struct MessageRow {
     pub sender: String,   // author jid (group participant / peer)
     pub edited: bool,
     pub reactions: String,
+}
+
+pub fn advances(current:&str,next:&str)->bool {
+    let rank=|s:&str| match s { "played"=>4,"read"=>3,"delivered"=>2,"sent"=>1,_=>0 };
+    rank(next)>rank(current)
 }
 
 impl Store {
@@ -84,8 +92,25 @@ impl Store {
         );
         Ok(Store {
             conn,
+            submitting: Default::default(),
             msg_counter: AtomicU64::new(1),
         })
+    }
+
+    pub fn submitting(&mut self,id:&str) {
+        if self.submitting.len()>=256 {self.submitting.pop_front();}
+        self.submitting.push_back((id.to_owned(),"sent"));
+    }
+
+    pub fn early_receipt(&mut self,id:&str,status:&'static str) {
+        if let Some((_,current))=self.submitting.iter_mut().find(|(key,_)|key==id) {
+            if advances(current,status) { *current=status; }
+        }
+    }
+
+    pub fn take_receipt(&mut self,id:&str)->&'static str {
+        let Some(pos)=self.submitting.iter().position(|(key,_)|key==id) else {return "sent"};
+        self.submitting.remove(pos).map(|(_,v)|v).unwrap_or("sent")
     }
 
     pub fn load_identity(&self) -> Result<Vec<u8>, rusqlite::Error> {
@@ -112,8 +137,14 @@ impl Store {
             let b = v == "1";
             match k.as_str() {
                 "anti_delete" => flags.anti_delete = b,
+                "hide_recording" => flags.hide_recording = b,
+                "hide_typing" => flags.hide_typing = b,
+                "hide_played" => flags.hide_played = b,
+                "anonymous_status" => flags.anonymous_status = b,
+                "keep_status" => flags.keep_status = b,
                 "view_once" => flags.view_once = b,
                 "hide_read_receipts" => flags.hide_read_receipts = b,
+                "inactive_receipts" => flags.inactive_receipts = b,
                 "ghost_last_seen" => flags.ghost_last_seen = b,
                 "status_bypass" => flags.status_bypass = b,
                 "sticker_sound" => flags.sticker_sound = b,
@@ -126,8 +157,14 @@ impl Store {
     pub fn save_privacy(&self, flags: &crate::PrivacyFlags) -> Result<(), rusqlite::Error> {
         for (k, v) in [
             ("anti_delete", flags.anti_delete),
+            ("hide_recording", flags.hide_recording),
+            ("hide_typing", flags.hide_typing),
+            ("hide_played", flags.hide_played),
+            ("anonymous_status", flags.anonymous_status),
+            ("keep_status", flags.keep_status),
             ("view_once", flags.view_once),
             ("hide_read_receipts", flags.hide_read_receipts),
+            ("inactive_receipts", flags.inactive_receipts),
             ("ghost_last_seen", flags.ghost_last_seen),
             ("status_bypass", flags.status_bypass),
             ("sticker_sound", flags.sticker_sound),
@@ -331,7 +368,10 @@ impl Store {
              (id, chat_id, from_me, ts, body, kind, deleted, view_once, status, meta, sender, edited, reactions)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET
-               body = ?5, kind = ?6, deleted = ?7, view_once = ?8, status = ?9,
+               body = ?5, kind = ?6, deleted = ?7, view_once = ?8,
+               status = CASE WHEN messages.status='played' OR
+                 (messages.status='read' AND ?9 IN ('sent','delivered')) OR
+                 (messages.status='delivered' AND ?9='sent') THEN messages.status ELSE ?9 END,
                meta = ?10, sender = ?11, edited = ?12, reactions = ?13
              WHERE messages.deleted = 0 AND messages.chat_id = excluded.chat_id
                AND (excluded.body <> '' OR excluded.kind <> 'text' OR messages.body = '')",
@@ -459,8 +499,9 @@ impl Store {
     pub fn revoke_message(&self, chat: &str, id: &str, keep: bool) -> Result<bool, rusqlite::Error> {
         let changed = self.conn.execute(
             "UPDATE messages SET deleted = 1,
-                body = CASE WHEN ?3 AND from_me=0 AND view_once=0 AND kind='text' THEN body ELSE '' END,
-                meta = '', reactions = ''
+                body = CASE WHEN ?3 AND from_me=0 AND view_once=0 AND kind IN ('text','status','image','video','sticker','audio','ptt','document') THEN body ELSE '' END,
+                meta = CASE WHEN ?3 AND from_me=0 AND view_once=0
+                    AND kind IN ('image','video','sticker','audio','ptt','document') THEN meta ELSE '' END, reactions = ''
              WHERE id = ?1 AND chat_id = ?2 AND deleted = 0",
             params![id, chat, keep],
         )?;
@@ -565,6 +606,22 @@ impl Store {
         tx.commit()
     }
 
+    // Install a validated replacement as one SQLite transaction. In-flight
+    // ratchets belong to the previous companion. Chats and preferences stay.
+    pub fn adopt_companion(&mut self,creds:&str,spk:&str,keys:&[(u32,String)]) -> rusqlite::Result<()> {
+        let tx=self.conn.transaction()?;
+        tx.execute("DELETE FROM prefs WHERE k GLOB 'session:*' OR k GLOB 'prekey:*'
+              OR k GLOB 'senderkey:*' OR k GLOB 'retry:*' OR k IN ('pairing_phone','pairing_started_at')",[])?;
+        for (id,key) in keys {
+            tx.execute("INSERT INTO prefs(k,v) VALUES(?1,?2)",params![format!("prekey:{id}"),key])?;
+        }
+        tx.execute("INSERT INTO prefs(k,v) VALUES('prekey:signed',?1)",params![spk])?;
+        tx.execute("INSERT OR REPLACE INTO prefs(k,v) VALUES('creds',?1)",params![creds])?;
+        tx.commit()?;
+        self.submitting.clear();
+        Ok(())
+    }
+
     pub fn save_pref(&self, key: &str, value: &str) -> Result<(), rusqlite::Error> {
         self.conn.execute(
             "INSERT INTO prefs (k, v) VALUES (?1, ?2)
@@ -640,17 +697,51 @@ mod history_regressions {
     use super::*;
 
     #[test]
+    fn replacement_is_atomic_and_retains_history_settings() {
+        let mut db=Store::open(":memory:").unwrap();
+        db.save_pref("session:old","old").unwrap();
+        db.save_pref("creds","old").unwrap();
+        db.save_pref("contact:one","keep").unwrap();
+        db.set_chat_flags("one",None,Some(true),None,None).unwrap();
+        let keys=[(1,"key".to_string()),(1,"duplicate".to_string())];
+        assert!(db.adopt_companion("new","signed",&keys).is_err());
+        assert_eq!(db.load_pref("creds").unwrap(),"old");
+        assert_eq!(db.load_pref("session:old").unwrap(),"old");
+        db.adopt_companion("new","signed",&keys[..1]).unwrap();
+        assert!(db.load_pref("session:old").is_err());
+        assert_eq!(db.load_pref("contact:one").unwrap(),"keep");
+        assert!(db.list_chat_row("one").unwrap().pinned);
+        assert_eq!(db.load_pref("creds").unwrap(),"new");
+    }
+
+    #[test]
+    fn early_receipts_only_advance_registered_outgoing_messages() {
+        let mut db = Store::open(":memory:").unwrap();
+        db.early_receipt("unrelated","read");
+        assert_eq!(db.take_receipt("unrelated"),"sent");
+        db.submitting("one");
+        db.early_receipt("one","read");
+        db.early_receipt("one","delivered");
+        assert_eq!(db.take_receipt("one"),"read");
+        assert_eq!(db.take_receipt("one"),"sent");
+        assert!(!advances("played","read"));
+        assert!(advances("delivered","played"));
+    }
+
+    #[test]
     fn remote_revokes_respect_privacy_and_stay_deleted_on_replay() {
         let db = Store::open(":memory:").unwrap();
         for (id, keep, from_me, view_once, expected) in [
             ("kept", true, false, false, "sample"),
+            ("status", true, false, false, "sample"),
+            ("statusOff", false, false, false, ""),
             ("removed", false, false, false, ""),
             ("own", true, true, false, ""),
             ("once", true, false, true, ""),
         ] {
             let m = MessageRow {
                 chat_id: "chat".into(), id: id.into(), from_me, ts: 1, body: "sample".into(),
-                deleted: false, view_once, kind: "text".into(), status: "sent".into(),
+                deleted: false, view_once, kind: if id.starts_with("status") { "status" } else {"text"}.into(), status: "sent".into(),
                 meta: "{}".into(), sender: "".into(), edited: false, reactions: "".into(),
             };
             db.insert_message(&m).unwrap();
@@ -663,6 +754,27 @@ mod history_regressions {
             assert_eq!(stored.body, expected);
             assert!(db.delete_message(id).unwrap());
             assert!(db.message_by_id(id).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn retained_media_are_tombstones_and_can_be_removed_locally() {
+        let db = Store::open(":memory:").unwrap();
+        for kind in ["image","video","sticker","audio","ptt","document"] {
+            for (keep, from_me, view_once) in [(true,false,false),(true,true,false),(false,false,false),(true,false,true)] {
+                let m = MessageRow {
+                    chat_id:"chat".into(), id:kind.into(), from_me, ts:1, body:"caption".into(),
+                    deleted:false, view_once, kind:kind.into(), status:"sent".into(),
+                    meta:"{}".into(), sender:"".into(), edited:false, reactions:"".into(),
+                };
+                db.insert_message(&m).unwrap();
+                assert!(db.revoke_message("chat",kind,keep).unwrap());
+                db.insert_message(&m).unwrap();
+                let row=db.message_by_id(kind).unwrap().unwrap();
+                assert!(row.deleted);
+                assert_eq!(!row.meta.is_empty(),keep && !from_me && !view_once);
+                assert!(db.delete_message(kind).unwrap());
+            }
         }
     }
 

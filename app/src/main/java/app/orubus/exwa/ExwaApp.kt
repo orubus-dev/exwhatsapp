@@ -14,6 +14,7 @@ class ExwaApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        Accounts.init(this)
         // FIRST — before anything in this process can die unseen
         app.orubus.exwa.engine.CrashNet.install(this)
         // socket bus: every process registers so the UI can find the engine
@@ -70,7 +71,7 @@ class ExwaApp : Application(), ImageLoaderFactory {
         ImageLoader.Builder(this)
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("image_cache"))
+                    .directory(cacheDir.resolve(Accounts.scoped("image_cache")))
                     .maxSizeBytes(256L * 1024 * 1024)
                     .build()
             }

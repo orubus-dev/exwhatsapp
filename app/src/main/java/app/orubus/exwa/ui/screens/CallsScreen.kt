@@ -42,10 +42,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-fun CallsScreen(onSettings: () -> Unit) {
+fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa.data.ExwaPrefs.Options,onSettings: () -> Unit) {
     var filter by remember { mutableStateOf(0) }
     var calls by remember { mutableStateOf(listOf<Message>()) }
 
+    val ctx=androidx.compose.ui.platform.LocalContext.current
+    val history=remember(ctx){app.orubus.exwa.data.HistoryReader(ctx)}
     // real call log — every WhatsApp call that reaches the session lands
     // here from the core (message kind = call)
     LaunchedEffect(Unit) {
@@ -56,17 +58,23 @@ fun CallsScreen(onSettings: () -> Unit) {
             val arr = res.optJSONObject("result")?.optJSONArray("calls")
             if (arr != null) calls = Json.messages(arr)
         }
+        suspend fun refresh() {
+            val direct=runCatching{history.directLog()}.getOrDefault(emptyList())
+            calls=(direct+calls).distinctBy{it.id}.sortedByDescending{it.ts}
+        }
+        refresh()
         CoreBus.events.collect { ev ->
             if (ev.optString("event") == "message.new") {
                 val data = ev.optJSONObject("data") ?: return@collect
+                if(data.optString("body").startsWith(app.orubus.exwa.call.CallWire.PREFIX))refresh()
                 if (data.optString("kind") == "call") {
-                    calls = listOf(Json.eventToMessage(data)) + calls
+                    calls = (listOf(Json.eventToMessage(data)) + calls).distinctBy {it.id}
                 }
             }
         }
     }
 
-    val shown = calls.filter {
+    val shown = calls.filterNot { options.concealed(it.chatId) || options.concealed(it.sender) }.filter {
         when (filter) {
             1 -> it.meta.contains("missed")
             2 -> !it.fromMe && !it.meta.contains("missed")
@@ -80,6 +88,7 @@ fun CallsScreen(onSettings: () -> Unit) {
             title = "Calls",
             onSettings = onSettings
         )
+        if(options.on("calls",default=true))CallPicker(contacts.filterNot {options.concealed(it.id)})
         FilterChips(listOf("All", "Missed", "Incoming", "Outgoing"), filter) { filter = it }
         Spacer(Modifier.height(4.dp))
         if (shown.isEmpty()) {
@@ -87,7 +96,8 @@ fun CallsScreen(onSettings: () -> Unit) {
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
                 items(shown, key = { it.id }) { call ->
-                    val name = call.sender.ifBlank { call.chatId.substringBefore("@") }
+                    val contact=contacts.firstOrNull { it.id==call.chatId }
+                    val name = contact?.name ?: app.orubus.exwa.data.HistoryReader.title(call.chatId,"")
                     val missed = call.meta.contains("missed")
                     Row(
                         Modifier
@@ -118,17 +128,13 @@ fun CallsScreen(onSettings: () -> Unit) {
                                         missed -> "missed"
                                         call.fromMe -> "outgoing"
                                         else -> "incoming"
-                                    }) + " · " + TimeFmt.short(call.ts),
+                                    }) + (if(call.body in listOf("exwa video","exwa voice")) " · "+call.body else "") + " · " + TimeFmt.short(call.ts),
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        Icon(
-                            Icons.Filled.Videocam,
-                            contentDescription = "video call",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        if(options.on("calls",default=true)) CallActions(contact)
                     }
                 }
             }

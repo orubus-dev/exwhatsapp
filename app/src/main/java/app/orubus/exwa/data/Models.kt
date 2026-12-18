@@ -18,7 +18,8 @@ data class Chat(
     val phone: String? = null,
     val profile: String = "",
     val localMatch: Boolean = false,
-    val photoUri: String? = null
+    val photoUri: String? = null,
+    val customPhoto:Boolean=false
 )
 
 data class Message(
@@ -77,7 +78,7 @@ object Json {
                     chatId = o.optString("chatId"),
                     fromMe = o.optBoolean("fromMe"),
                     ts = o.optLong("ts"),
-                    body = o.optString("body"),
+                    body = app.orubus.exwa.call.CallWire.display(o.optString("body")),
                     kind = o.optString("kind", "text"),
                     deleted = o.optBoolean("deleted"),
                     viewOnce = o.optBoolean("viewOnce"),
@@ -96,7 +97,7 @@ object Json {
         chatId = data.optString("chatId", data.optString("from")),
         fromMe = data.optBoolean("fromMe"),
         ts = data.optLong("ts", System.currentTimeMillis()),
-        body = data.optString("body"),
+        body = app.orubus.exwa.call.CallWire.display(data.optString("body")),
         kind = data.optString("kind", "text"),
         deleted = data.optBoolean("deleted"),
         viewOnce = data.optBoolean("viewOnce"),

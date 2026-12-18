@@ -2,7 +2,7 @@
 //! unwrap → store → UI events → receipts. Also the history-sync blob
 //! downloader, media fetch and the outbound path (X3DH initiator).
 
-use crate::proto::{self, Node, NodeContent};
+use crate::proto::{self, Node};
 use prost::Message as _;
 use crate::signal;
 use serde_json::json;
@@ -305,6 +305,8 @@ pub async fn download_media(
     if direct_path.is_empty() || media_key.is_empty() {
         return Err("no media pointer".into());
     }
+    if !direct_path.starts_with('/') || direct_path.starts_with("//") || direct_path.contains('\\') ||
+        direct_path.bytes().any(|b| b<=32 || b==127) || media_key.len()!=32 { return Err("invalid media pointer".into()); }
     let url = format!("{MEDIA_HOST}{direct_path}");
     let keys = media_key.to_vec();
     let info_c = info.to_string();
@@ -315,7 +317,8 @@ pub async fn download_media(
 }
 
 fn fetch_and_decrypt_media(url: &str, media_key: &[u8], info: &str) -> Result<Vec<u8>, String> {
-    let resp = ureq::get(url)
+    use std::io::Read;
+    let resp = ureq::AgentBuilder::new().redirects(0).build().get(url)
         .set("Origin", "https://web.whatsapp.com")
         .set(
             "User-Agent",
@@ -325,10 +328,11 @@ fn fetch_and_decrypt_media(url: &str, media_key: &[u8], info: &str) -> Result<Ve
         .call()
         .map_err(|e| format!("media fetch: {e}"))?;
     let mut data = Vec::with_capacity(16 * 1024);
-    resp.into_reader()
+    resp.into_reader().take(64 * 1024 * 1024 + 1)
         .read_to_end(&mut data)
         .map_err(|e| format!("media read: {e}"))?;
-    if data.len() < 27 {  // 16 (min block) + 10 (mac) + 1
+    if data.len()>64 * 1024 * 1024 {return Err("media too large".into());}
+    if data.len() < 26 {  // one encrypted block plus the 10-byte MAC
         return Err("media too short".into());
     }
     let (iv, ck, mk) = media_keys(media_key, info);

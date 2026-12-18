@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +44,7 @@ import app.orubus.exwa.ui.glass.GlassFab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit) {
@@ -66,8 +68,8 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit
         reload()
         CoreBus.events.collect { ev ->
             when (ev.optString("event")) {
-                "message.new", "history.progress" -> {
-                    if (ev.optJSONObject("data")?.optString("kind") == "status" ||
+                "message.new", "history.progress","message.update" -> {
+                    if (ev.optJSONObject("data")?.optString("chatId")=="status@broadcast" || ev.optJSONObject("data")?.optString("kind") == "status" ||
                         ev.optString("event") == "history.progress"
                     ) reload()
                 }
@@ -77,17 +79,34 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit
 
     var viewing by remember { mutableStateOf<String?>(null) }
     var position by remember { mutableStateOf(0) }
-    val bySender = statuses.filter { !it.deleted && !it.viewOnce &&
-        System.currentTimeMillis() - it.ts in 0L until 86_400_000L }
-        .groupBy { if (it.fromMe) "My status" else it.sender.ifBlank { "Status" } }
+    val options=prefs?.options?.collectAsStateWithLifecycle(initialValue=null)?.value
+    val chronological=options?.on("timeline",default=true)==true
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while(true){kotlinx.coroutines.delay(15000);now=System.currentTimeMillis()} }
+    val active=statuses.filter { (!it.deleted || it.body.isNotBlank()) && !it.viewOnce &&
+        options?.concealed(it.sender)==false && now-it.ts in 0L until 86_400_000L }
+    val bySender = (if(chronological) active.sortedByDescending { it.ts } else active)
+        .groupBy { if(chronological) it.id else if (it.fromMe) "My status" else it.sender.ifBlank { "Status" } }
     val stories = bySender[viewing].orEmpty().sortedBy { it.ts }
     stories.getOrNull(position)?.let { item ->
+        val ctx=androidx.compose.ui.platform.LocalContext.current
+        val owner=if(item.fromMe) "My status" else app.orubus.exwa.data.HistoryReader.title(item.sender,item.senderName)
+        LaunchedEffect(item.id) {
+            if(!item.deleted && !item.fromMe && options?.quiet(item.sender)==false && !options.on("anonymous",default=true))
+                runCatching { CoreBus.request("status.viewed",JSONObject().put("id",item.id).put("chatId",item.chatId)) }
+        }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewing = null },
-            title = { Text("${viewing?.substringBefore('@')}  ·  ${position + 1}/${stories.size}") },
+            title = { Text("$owner  ·  ${position + 1}/${stories.size}") },
             text = {
                 androidx.compose.foundation.lazy.LazyColumn {
-                    item { Text(item.body.ifBlank { "Media preview is unavailable." }, fontSize = 21.sp) }
+                    if(item.deleted) item { Text("Deleted by sender · retained locally") }
+                    if(item.body.isNotBlank() && options?.on("saveStatus",default=true)==true)
+                        item { ExportText(item.body,"Save status") }
+                    if(!item.deleted && item.meta.contains("directPath")) item {
+                        key(item.id){StoryMedia(item,options?.on("saveStatus",default=true)==true,options?.on("speed",default=true)==true)}
+                    }
+                    if(item.body.isNotBlank()) item { Text(item.body, fontSize=21.sp) }
                 }
             },
             confirmButton = {
@@ -176,16 +195,17 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit
                     }
                     items(bySender.entries.toList(), key = { it.key }) { (sender, msgs) ->
                         val latest = msgs.maxByOrNull { it.ts }
+                        val name=if(latest?.fromMe==true) "My status" else app.orubus.exwa.data.HistoryReader.title(latest?.sender.orEmpty(),latest?.senderName.orEmpty())
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable { position = 0; viewing = sender }.padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Avatar(sender, accentIndex = sender.hashCode())
+                            Avatar(name, accentIndex = name.hashCode())
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(sender.substringBefore('@'), fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                                Text(name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
                                     color = MaterialTheme.colorScheme.onBackground)
                                 Text(
                                     "${msgs.size} update${if (msgs.size > 1) "s" else ""} · ${TimeFmt.short(latest?.ts ?: 0)}",

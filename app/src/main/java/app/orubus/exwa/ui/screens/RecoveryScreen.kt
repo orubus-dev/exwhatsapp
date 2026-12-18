@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.Accounts
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -203,7 +205,7 @@ fun RecoveryScreen() {
                             runCatching {
                                 CrashNet.resetAll(ctx)
                                 // clear the other volatile ledger too
-                                ctx.getSharedPreferences("exwa_notify", Context.MODE_PRIVATE)
+                                ctx.getSharedPreferences(Accounts.scoped("exwa_notify"), Context.MODE_PRIVATE)
                                     .edit().clear().commit()
                             }
                             Thread.sleep(600) // let the toast render

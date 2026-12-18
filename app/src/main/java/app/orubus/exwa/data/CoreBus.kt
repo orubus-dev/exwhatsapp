@@ -1,5 +1,7 @@
 package app.orubus.exwa.data
 
+import app.orubus.exwa.Accounts
+
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -126,7 +128,7 @@ object CoreBus {
     const val PORT_FILE = "engine_port"
 
     private fun readEnginePort(ctx: Context): Pair<Int,String> = runCatching {
-        val f = File(ctx.filesDir, PORT_FILE)
+        val f = File(Accounts.files(ctx), PORT_FILE)
         val raw = if (f.exists()) f.readText().trim() else ""
         val port = raw.substringBefore(' ').toIntOrNull() ?: -1
         val key = raw.substringAfter(' ', "")
@@ -136,7 +138,7 @@ object CoreBus {
     /** The engine process publishes the port it opened. Atomic. */
     fun writeEnginePort(ctx: Context, port: Int, key: String = "") {
         runCatching {
-            val dir = ctx.filesDir
+            val dir = Accounts.files(ctx)
             val tmp = File(dir, "$PORT_FILE.tmp")
             tmp.writeText("$port $key")
             val dst = File(dir, PORT_FILE)

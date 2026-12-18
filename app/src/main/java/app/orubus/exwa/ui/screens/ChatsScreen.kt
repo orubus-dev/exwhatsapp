@@ -81,7 +81,7 @@ import app.orubus.exwa.ui.theme.LocalPal
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
+fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, unavailable: Boolean,
                 listState: androidx.compose.foundation.lazy.LazyListState,
                 filter: Int, setFilter: (Int) -> Unit, query: String, setQuery: (String) -> Unit,
                 reload: () -> Unit, openChat: (String) -> Unit, onSettings: () -> Unit) {
@@ -131,7 +131,9 @@ fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
     ) { allowed -> notifications = allowed }
     val favCount = active.count { it.favorite }
     val groupCount = active.count { it.isGroup }
-    val shown = remember(chats, locals, filter, query) {
+    val folders=remember(chats,options) { chats.filter { it.isGroup }.map { options.get("folder",it.id) }.filter { it.isNotBlank() }.distinct() }
+    var folder by remember {mutableStateOf("")}
+    val shown = remember(chats, locals, filter, query,folder,options) {
         val term = query.trim()
         val digits = term.filter(Char::isDigit)
         chats.filter { chat ->
@@ -139,9 +141,10 @@ fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
                 (digits.isNotEmpty() && chat.phone?.contains(digits) == true) ||
                 (chat.hasContent && chat.lastMessage.contains(term, true))
             match && when (filter) {
+                7 -> chat.hasContent && chat.lastMessage.trimEnd().endsWith("?")
                 1 -> chat.hasContent && (chat.unread > 0 || locals[chat.id]?.unreadMark == true)
                 2 -> chat.favorite && chat.hasContent
-                3 -> chat.isGroup && chat.hasContent
+                3 -> chat.isGroup && chat.hasContent && (folder !in folders || options.get("folder",chat.id)==folder)
                 4 -> chat.archived && chat.hasContent
                 5 -> !chat.hasContent
                 6 -> chat.hasContent
@@ -158,6 +161,7 @@ fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
                 if (!granted) androidx.compose.material3.TextButton(onClick = { askContacts.launch(permission) }) {
                     Text("Use contacts", fontSize = 14.sp)
                 }
+                app.orubus.exwa.AccountButton()
                 IconButton(onClick = onSettings,
                     modifier = Modifier.background(p.pill, CircleShape)) {
                     Icon(Icons.Filled.Settings, "Settings", tint = p.text)
@@ -231,6 +235,10 @@ fun ChatsScreen(chats: List<Chat>, loading: Boolean, unavailable: Boolean,
                 Chip(if (unreadCount > 0) "Unread $unreadCount" else "Unread", filter == 1, accent) { select(1) }
                 Chip(if (favCount > 0) "Favorites $favCount" else "Favorites", filter == 2, accent) { select(2) }
                 Chip(if (groupCount > 0) "Groups $groupCount" else "Groups", filter == 3, accent) { select(3) }
+                if(options.on("categorize",default=true)) Chip("Questions",filter==7,accent){select(7)}
+                if(filter==3) folders.forEach { value ->
+                    Chip(value,folder==value,accent){folder=if(folder==value)"" else value}
+                }
                 if (emptyCount > 0) Chip("No history $emptyCount", filter == 5, accent) { select(5) }
                 if (filter == 4) Chip("Archived", true, accent) { select(0) }
             }

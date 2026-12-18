@@ -1,5 +1,7 @@
 package app.orubus.exwa.engine
 
+import app.orubus.exwa.Accounts
+
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,7 +48,7 @@ enum class EngineState { STOPPED, STARTING, RUNNING, ERROR }
  * It owns the WhatsApp session, the session store and the local socket
  * API server — everything stays on-device.
  */
-class ExEngineService : Service() {
+open class ExEngineService : Service() {
 
     companion object {
         const val CH_ENGINE = "engine"
@@ -56,10 +59,10 @@ class ExEngineService : Service() {
         @Volatile
         private var started = false
 
-        fun start(ctx: Context) {
+        fun start(ctx: Context,id:Int=Accounts.slot) {
             runCatching {
                 androidx.core.content.ContextCompat.startForegroundService(
-                    ctx, Intent(ctx, ExEngineService::class.java)
+                    ctx, Intent(ctx, Accounts.service(id))
                 )
             }
         }
@@ -74,6 +77,7 @@ class ExEngineService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        check(javaClass==Accounts.service())
         // the notification engine rides the same process + socket feed
         NotificationEngine.start(this, ExwaPrefs(this))
         // ---- resume the moment the network comes back ----------------------
@@ -110,11 +114,13 @@ class ExEngineService : Service() {
                 // proven generators use; a stale version is one of the few
                 // ways the edge stops answering pairing IQs. Hard-capped at
                 // 2.5s so a black-holed probe never delays engine start.
-                val waVersion = runCatching {
-                    kotlinx.coroutines.withTimeout(2_500) {
-                        withContext(Dispatchers.IO) { probeWaVersion() }
-                    }
-                }.getOrNull()
+                // A blocking resolver need not observe coroutine cancellation.
+                // Await a service-owned job so even a stuck DNS request cannot
+                // hold the engine startup coroutine past its deadline.
+                val probe=scope.async(Dispatchers.IO){probeWaVersion()}
+                val waVersion=try {
+                    kotlinx.coroutines.withTimeoutOrNull(2500L){probe.await()}
+                } finally {probe.cancel()}
 
                 // retry the native start: a transient failure on cold boot
                 // (store lock, fs lag) must never leave the app dead
@@ -149,7 +155,14 @@ class ExEngineService : Service() {
                             try {
                                 val reply = CoreBus.request("privacy.set", JSONObject()
                                     .put("antiDelete", flags.antiDelete)
-                                    .put("hideReadReceipts", flags.hideReceipts))
+                                    .put("hideReadReceipts", flags.hideReceipts)
+                                    .put("ghostLastSeen",flags.presence)
+                                    .put("inactiveReceipts",flags.inactive)
+                                    .put("keep_status",flags.keepStatus)
+                                    .put("anonymous_status",flags.anonymous)
+                                    .put("hide_typing",flags.hideTyping)
+                                    .put("hide_recording",flags.hideRecording)
+                                    .put("hide_played",flags.hidePlayed))
                                 if (reply.optBoolean("ok")) break
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 kotlin.coroutines.coroutineContext.ensureActive()
@@ -187,9 +200,9 @@ class ExEngineService : Service() {
     private fun configJson(waVersion: IntArray?): String {
         val cfg = JSONObject()
             .put("ipcKey", ipcKey)
-            .put("dbPath", filesDir.resolve("exwa.db").absolutePath)
-            .put("mediaPath", filesDir.resolve("media").apply { mkdirs() }.absolutePath)
-            .put("logsPath", filesDir.resolve("logs").apply { mkdirs() }.absolutePath)
+            .put("dbPath", Accounts.files(this).resolve("exwa.db").absolutePath)
+            .put("mediaPath", Accounts.files(this).resolve("media").apply { mkdirs() }.absolutePath)
+            .put("logsPath", Accounts.files(this).resolve("logs").apply { mkdirs() }.absolutePath)
         waVersion?.let {
             cfg.put("waVersion", org.json.JSONArray().put(it[0]).put(it[1]).put(it[2]))
         }
@@ -203,6 +216,8 @@ class ExEngineService : Service() {
      */
     private fun probeWaVersion(): IntArray? = runCatching {
         val client = OkHttpClient.Builder()
+            .callTimeout(2400, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
             .build()
@@ -213,7 +228,8 @@ class ExEngineService : Service() {
                 .build()
         ).execute()
         resp.use { r ->
-            val body = r.body?.string().orEmpty()
+            if(!r.isSuccessful)return@use null
+            val body = r.peekBody(2L*1024*1024).string()
             val m = Regex("""\[?["'](\d{1,3})["']\s*,\s*["'](\d{1,4})["']\s*,\s*["'](\d{1,12})["']\s*\]?""")
                 .find(body.substringAfterLast("VERSION"))
                 ?: Regex("""["'](\d{1,3})["']\s*,\s*["'](\d{1,4})["']\s*,\s*["'](\d{1,12})["']""")
@@ -226,26 +242,26 @@ class ExEngineService : Service() {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
-                1,
+                100+Accounts.slot,
                 notification,
                 if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
                 else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             )
         } else {
-            startForeground(1, notification)
+            startForeground(100+Accounts.slot, notification)
         }
     }
 
     private fun buildNotification(): Notification =
         NotificationCompat.Builder(this, CH_ENGINE)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(getString(R.string.engine_notification_title))
+            .setContentTitle(getString(R.string.engine_notification_title)+" · "+Accounts.slot)
             .setContentText(getString(R.string.engine_notification_text))
             .setOngoing(true)
             .setContentIntent(
                 PendingIntent.getActivity(
                     this, 0,
-                    Intent(this, MainActivity::class.java),
+                    Intent(this, Accounts.activity()),
                     PendingIntent.FLAG_IMMUTABLE
                 )
             )

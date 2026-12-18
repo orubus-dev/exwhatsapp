@@ -47,7 +47,7 @@ import java.util.concurrent.TimeUnit
 private const val warning = "AI can make mistakes. Check names, dates and commitments before acting."
 
 // One guest conversation per screen. No API keys, account or chat database access.
-private class GuestChat : CookieJar {
+internal class GuestChat : CookieJar {
     private val cookies = mutableMapOf<String, Cookie>()
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         cookies.forEach { this.cookies[it.name] = it }
@@ -118,7 +118,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                         }
                         Text(if (initial.isBlank()) "How can I help?" else "Review before sharing",
                             fontSize = 25.sp, fontWeight = FontWeight.Bold, color = palette.text)
-                        Text("Long-press a text message to draft a reply or review up to ten recent messages. Edit the excerpt below before sending.",
+                        Text("Long-press a text message to draft a reply or review up to 80 recent messages within the prompt limit. Edit the excerpt below before sending.",
                             color = palette.textDim)
                         if (draft.isBlank()) {
                             SuggestionChip(onClick = { draft = "Turn these notes into an action list with owners and deadlines.\n\n" },
@@ -194,12 +194,12 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
             Text(warning, fontWeight = FontWeight.SemiBold, color = palette.text)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Allow sending text to Orubus AI", Modifier.weight(1f), color = palette.text)
-                Switch(checked = enabled, onCheckedChange = { scope.launch { prefs.setAiEnabled(it) } })
+                app.orubus.exwa.features.GlassSwitch(checked = enabled, onCheckedChange = { scope.launch { prefs.setAiEnabled(it) } })
             }
             Text("Privacy policy", style = MaterialTheme.typography.titleMedium, color = palette.text)
-            Text("Only the text you approve with Send goes to the Orubus guest service. It may save prompts and answers, use a guest cookie and network identifiers, and use other providers for research. Leaving AI chat clears the local conversation. Remote copies may remain. Turning access off prevents new sends.", color = palette.text)
+            Text("The guest service receives prompts you send and saved reply templates for chats where you turn on automatic rewriting. It may save prompts and answers, use a guest cookie and network identifiers, and use other providers for research. Leaving AI chat clears the local conversation. Remote copies may remain. Turning access off prevents new sends.", color = palette.text)
             Text("Terms of service", style = MaterialTheme.typography.titleMedium, color = palette.text)
-            Text("Use guest chat only for material you have permission to share. Usage limits apply. You decide whether to act on a suggestion. Orubus cannot send replies, post updates or change your chats for you.", color = palette.text)
+            Text("Use guest chat only for material you have permission to share. Usage limits apply. You decide whether to act on a suggestion. A configured rule can send rewritten replies automatically. Turn off Business replies to stop all rules.", color = palette.text)
             Text("Community guidelines", style = MaterialTheme.typography.titleMedium, color = palette.text)
             Text("Respect consent. Keep one-time codes, passwords and sensitive information private. Avoid harassment, spam, impersonation and sharing other people’s messages without permission.", color = palette.text)
             TextButton(onClick = { uri.openUri("https://orubus-ai.pages.dev/legal") }) { Text("Read Orubus service policies") }
