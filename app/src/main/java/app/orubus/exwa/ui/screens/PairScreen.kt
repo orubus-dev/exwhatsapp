@@ -177,6 +177,8 @@ private suspend fun engineAlive(): Boolean {
  * Full ping snapshot: transport + registration for the status pill.
  * Socket only — null when the engine is unreachable.
  */
+private val claimLock=kotlinx.coroutines.sync.Mutex()
+
 private suspend fun pingSnapshot(): JSONObject? {
     return runCatching {
         withContext(Dispatchers.IO) {
@@ -280,7 +282,7 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
      * and hand it to the engine. The engine adopts the keys, reconnects, and
      * the user lands in their chats.
      */
-    suspend fun claimAndImport(sid: String, pin: String, full: String?): Boolean {
+    suspend fun importTransfer(sid: String, pin: String, full: String?): Boolean {
         busy = true
         syncProgress = -1
         status = "WhatsApp accepted the link — importing chat history…"
@@ -297,6 +299,10 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
         }
         error = null
         val http = res.optInt("httpCode", 0)
+        if(res.optBoolean("keyUnavailable")) {
+            status="Unlock this device to resume secure import."
+            return false
+        }
         if (http == 409 || http in 500..599) {
             status = if (http == 409) "WhatsApp is still preparing the session…" else "Transfer interrupted. Retrying…"
             return false
@@ -305,7 +311,7 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
             busy = false
             error = when (http) {
                 403 -> "Handoff refused — wrong code"
-                410 -> "Session already claimed — reopen exwa"
+                410 -> "This transfer can’t be resumed here. Check Linked devices in WhatsApp and start a fresh link for this account."
                 else -> shortError(res.optString("error", "claim failed"))
             }
             relaySid = null
@@ -326,9 +332,12 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
         val previousNumber=repairNumber.ifEmpty { prefs.phone.first().filter { it in '0'..'9' } }
         val verified=creds.optJSONObject("me")?.optString("id").orEmpty().substringBefore('@')
             .substringBefore(':').substringBefore('.')
-        if((previousNumber.isNotBlank() && previousNumber!=verified) || withContext(Dispatchers.IO){Accounts.existing(ctx,verified)}!=null) {
+        val requested=full.orEmpty().removePrefix("+")
+        if(verified.length !in 7..15 || verified.any{it !in '0'..'9'} ||
+            (requested.isNotEmpty() && requested!=verified) || (previousNumber.isNotBlank() && previousNumber!=verified) || withContext(Dispatchers.IO){Accounts.existing(ctx,verified)}!=null) {
             busy=false
-            error="This copy holds history for another account. Remove the new link in WhatsApp."
+            PairRelay.finish(sid,pin)
+            error="This link doesn’t match this account. Remove only the new link in WhatsApp."
             status="Import stopped"
             prefs.clearPairing()
             relaySid=null
@@ -346,6 +355,20 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
             }
         }.getOrNull()
         if (imp == null || !imp.optBoolean("ok")) {
+            if(imp==null || imp.optString("error")=="Could not pause the old connection") {
+                val current=runCatching {CoreBus.request("pair.status").getJSONObject("result")}.getOrNull()
+                if(current?.optBoolean("registered")==true && !current.optBoolean("needsRepair") &&
+                    current.optString("phone")==creds.optJSONObject("me")?.optString("id")){
+                    PairRelay.finish(sid,pin)
+                    prefs.completeLink("+$verified","Linked. Check your history after sync.",
+                        res.optJSONObject("history")?.optJSONObject("phoneAliases")?.toString() ?: "{}")
+                    if(repairing)leaveRepair()
+                    return true
+                }
+                status="Restoring the interrupted transfer…"
+                return false
+            }
+            PairRelay.finish(sid,pin)
             busy = false
             error = "The engine could not adopt the session" +
                 (imp?.optString("error")?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
@@ -371,10 +394,19 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
             hm == 0 -> "No messages were imported. Check your linked devices and keep your main phone online."
             else -> "Imported $hm message records and $hc chat records. Repeated IDs count once in local storage."
         }
+        PairRelay.finish(sid,pin)
         prefs.completeLink(if (digits.isBlank()) full.orEmpty() else "+$digits", summary,
             history?.optJSONObject("phoneAliases")?.toString() ?: "{}")
         if(repairing) leaveRepair()
         return true
+    }
+
+    suspend fun claimAndImport(sid:String,pin:String,full:String?):Boolean {
+        if(!claimLock.tryLock())return false
+        try {
+            if(relaySid!=sid || (!repairing && prefs.linked.first()))return true
+            return importTransfer(sid,pin,full)
+        } finally {claimLock.unlock()}
     }
 
     /**
@@ -456,10 +488,11 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
                         }
                     }
                 }
-                "linked" -> {
+                "claiming" -> {busy=true;code=null;status="Preparing your secure transfer…"}
+                "linked","claimed" -> {
                     if (claimAndImport(sid, pin, full)) return
                 }
-                "failed", "expired", "canceled", "new", "claimed", "unavailable" -> {
+                "failed", "expired", "canceled", "new", "complete", "unavailable" -> {
                     val phaseNow = st.optString("phase")
                     val rawErr = (st.optString("error") + " " + st.optString("pairError")).trim()
                     // "new" = the DO was evicted before the channel opened;
@@ -491,7 +524,7 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
                         "unavailable" -> "Secure linking is temporarily unavailable. Try again shortly."
                         "expired" -> "Pairing window expired — get a new code"
                         "canceled" -> "Channel canceled"
-                        "claimed" -> "Session already claimed"
+                        "complete" -> "Transfer finished. Check your linked accounts."
                         else -> shortError(rawErr)
                     }
                     status = "Channel closed"
@@ -1060,7 +1093,7 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
                         false -> "Mac relay offline. Reconnect wireless debugging and keep the Mac awake."
                         null -> "Checking the local test relay…"
                     } else if(repairing) "The old link lacks a valid device signature. Relink this number once to enable sending. Your chats stay here. The exwa relay temporarily receives the new session and readable history. Return after approval. Back opens your chats."
-                    else "Only link your own account. The exwa relay temporarily receives your linked session and readable chat history. Return here to import them. Unclaimed sessions expire 30 minutes after sync.",
+                    else "Only link your own account. The exwa relay temporarily receives your linked session and readable chat history. Return here to import them. Unclaimed sessions expire 30 minutes after sync. An encrypted retry copy lasts up to 5 minutes or until import.",
                         fontSize = 13.sp, color = Ink)
                     Spacer(Modifier.height(12.dp))
                     // ---- CTA — accent, ink border, hard shadow ----

@@ -281,7 +281,7 @@ test('v2 readiness requires bindings and does not allocate a session', async () 
   const response = await call('ready')
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
-  assert.deepEqual(await response.json(), {ok:true, version:2})
+  assert.deepEqual(await response.json(), {ok:true, version:2, resume:1})
   assert.equal((await call('ready', undefined, {})).status, 503)
 })
 test('invalid inputs stop before allocating a session or attempting a claim', async () => {
@@ -299,4 +299,75 @@ test('worker does not expose internal exception text', async () => {
   const r = await call('start', {phone:'12025550123'}, {REGISTRY:{idFromName(){throw Error('private')}}})
   assert.equal(r.status, 503)
   assert.doesNotMatch(await r.text(), /private/)
+})
+
+const proof='a1'.repeat(32)
+const resumePost=(p,action='claim',resumeKey=proof,pin='123456')=>p.fetch(new Request('https://do/'+action,{
+  method:'POST',body:JSON.stringify({pin,resumeKey})
+}))
+async function prepared() {
+  const p=fresh()
+  p.phase='linked'
+  p.pin='123456'
+  p.exportCreds=async()=>({fixture:'fixture-should-be-sealed'})
+  p.exportHistory=async()=>({rows:'x'.repeat(280000)})
+  return p
+}
+test('resume requires the same installation proof and PIN across eviction, then import erases all bytes',async()=>{
+  const p=await prepared()
+  const first=await (await resumePost(p)).json()
+  assert.equal(first.ok,true)
+  const header=p.storage.get('retry')
+  assert.equal(header.count,3)
+  assert.ok(header.deadline<=Date.now()+300000)
+  assert.doesNotMatch(JSON.stringify(p.snapshot()),/fixture-should-be-sealed|a1a1a1a1a1/)
+  assert.equal(Buffer.from(p.storage.get('retry:0')).includes('fixture-should-be-sealed'),false)
+  assert.equal((await claim(p)).status,410)
+  assert.equal((await resumePost(p,'claim','ef'.repeat(32))).status,410)
+  assert.equal((await resumePost(p,'finish','ef'.repeat(32))).status,410)
+  assert.equal((await resumePost(p,'claim',proof,'999999')).status,410)
+  await p.alarm()
+  let ready
+  const next=new PairDO({storage:p.storage,blockConcurrencyWhile:f=>{ready=f()}},{})
+  await ready
+  assert.equal(next.phase,'claimed')
+  assert.deepEqual(await (await resumePost(next)).json(),first)
+  assert.equal((await resumePost(next,'finish')).status,200)
+  assert.equal(next.storage.size,0)
+  assert.equal((await resumePost(next)).status,410)
+})
+test('tampered, truncated and expired transfers fail closed',async()=>{
+  const p=await prepared()
+  await resumePost(p)
+  p.storage.get('retry:1')[0]^=1
+  assert.equal((await resumePost(p)).status,410)
+  p.storage.delete('retry:1')
+  assert.equal((await resumePost(p)).status,410)
+  p.storage.get('retry').deadline=Date.now()-1
+  assert.equal((await resumePost(p)).status,410)
+  assert.equal(p.storage.size,0)
+  const next=await prepared()
+  await resumePost(next)
+  next.storage.get('retry').deadline=0
+  await next.alarm()
+  assert.equal(next.storage.size,0)
+})
+test('v2 forwards proofs only in request bodies and preserves legacy claim validation',async()=>{
+  const p=await prepared()
+  const sid='b'.repeat(32)
+  for(const resumeKey of ['',123,'z'.repeat(64),'A'.repeat(64),['e'.repeat(64)]]){
+    assert.equal((await call('claim',{sid,pin:'123456',resumeKey})).status,400)
+  }
+  const env={PAIR_DO:{idFromName:key=>key,get:()=>({fetch:(url,init)=>{
+    assert.ok(!url.includes(proof))
+    return p.fetch(new Request(url,init))
+  }})},REGISTRY:{idFromName:key=>key,get:()=>({fetch:async()=>new Response()})}}
+  for(const action of ['claim','claim','finish']){
+    const r=await worker.fetch(new Request('https://relay.test/pair/v2/'+action,{method:'POST',
+       body:JSON.stringify({sid,pin:'123456',resumeKey:proof})}),env,{waitUntil(){}})
+    assert.equal(r.headers.get('cache-control'),'no-store')
+    assert.equal(r.status,200)
+    assert.equal((await r.json()).ok,true)
+  }
+  assert.equal(p.storage.size,0)
 })

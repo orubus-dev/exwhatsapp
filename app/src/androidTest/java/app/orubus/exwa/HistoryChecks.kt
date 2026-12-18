@@ -52,6 +52,24 @@ class HistoryChecks : Instrumentation() {
             check(Accounts.range.map{Accounts.root(targetContext.filesDir,it).canonicalPath}.distinct().size==3)
             check(Accounts.root(targetContext.filesDir,1)==targetContext.filesDir)
             out.putString("accountPaths","passed")
+            val proof=app.orubus.exwa.engine.HandoffProof
+            val sid="ab".repeat(16)
+            val firstProof=proof.derive(sid,"123456",1)
+            check(firstProof.matches(Regex("[0-9a-f]{64}")))
+            check(firstProof==proof.derive(sid,"123456",1))
+            check(firstProof!=proof.derive(sid,"123456",2))
+            check(firstProof!=proof.derive(sid,"654321",1))
+            check(firstProof!=proof.derive("bc".repeat(16),"123456",1))
+            check(runCatching{proof.derive("bad","123456",1)}.isFailure)
+            // A test-only digest, never the handoff secret. The second test
+            // launch must reproduce it after a full process restart.
+            val marker=targetContext.cacheDir.resolve("proof-fixture-v1")
+            val digest=java.security.MessageDigest.getInstance("SHA-256").digest(firstProof.toByteArray())
+            if(marker.exists()) {
+                check(marker.readBytes().contentEquals(digest))
+                out.putString("handoffRestart","passed")
+            } else marker.writeBytes(digest)
+            out.putString("handoff","passed")
             val activity=org.json.JSONObject().put("chatId","12@lid").put("online",true)
             check(app.orubus.exwa.ui.screens.sharedActivity(activity,"12@lid",50000L)=="Online")
             check(app.orubus.exwa.ui.screens.sharedActivity(activity,"42@lid",50000L)==null)

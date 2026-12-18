@@ -8,7 +8,7 @@
 //
 // The website (exwa.pages.dev) proxies /api/pair/* here, so the app and the
 // browser both talk to one canonical endpoint. Security: sid + pin over
-// HTTPS; creds are wiped from the DO the moment they are claimed.
+// HTTPS. Device-bound retries use sealed storage for up to five minutes.
 //
 // v0.2.6 — the SessionRegistry sits in front of /pair/start and owns the
 // phone→channel map: ONE live WhatsApp channel per number, no matter how
@@ -80,7 +80,7 @@ export default {
 
     if (v2 && path === '/pair/ready' && req.method === 'GET') {
       if (!env.PAIR_DO || !env.REGISTRY) return json({ ok: false }, 503)
-      return json({ ok: true, version: 2 })
+      return json({ ok: true, version: 2, resume: 1 })
     }
     if (v2 && url.search) return json({ ok: false, error: 'use request body' }, 400)
     if (path === '/pair/start' && req.method === 'POST') {
@@ -116,30 +116,34 @@ export default {
       }
     }
 
-    const m = path.match(/^\/pair\/(state|claim|cancel)\/?$/)
+    const m = path.match(/^\/pair\/(state|claim|cancel|finish)\/?$/)
     if (m) {
       if (req.method !== (!v2 && m[1] === 'state' ? 'GET' : 'POST')) return json({ ok: false }, 405)
       const body = req.method === 'POST' ? await readBody(req) : {}
       const sid = typeof body?.sid === 'string' ? body.sid : (!v2 && url.searchParams.get('sid')) || ''
-      if (m[1] === 'claim' && (typeof body?.pin !== 'string' || !/^[0-9]{6}$/.test(body.pin))) {
+      if (m[1] === 'finish' && (!v2 || !body?.resumeKey))return json({ok:false},400)
+      if (body?.resumeKey!==undefined && (!v2 || typeof body.resumeKey!=='string' || !/^[0-9a-f]{64}$/.test(body.resumeKey)))return json({ok:false},400)
+      if ((m[1] === 'claim' || m[1] === 'finish') && (typeof body?.pin !== 'string' || !/^[0-9]{6}$/.test(body.pin))) {
         return json({ ok: false, error: 'bad handoff pin' }, 400)
       }
       if (!SID_RE.test(sid) || (v2 && sid.length !== 32)) return json({ ok: false, error: 'bad sid' }, 400)
       try {
         const action = m[1]
         const init = { method: action === 'state' ? 'GET' : 'POST' }
-        if (action === 'claim') init.body = JSON.stringify({ pin: String(body.pin || '') })
+        if (action === 'claim' || action === 'finish') init.body = JSON.stringify({pin:body.pin, resumeKey:body.resumeKey})
         const r = await pairDO(env, sid).fetch(`https://do/${action}`, init)
+        // Stream successful claims without making another full history copy
+        // or decoding credentials in the outer worker.
+        if(action==='claim' && r.status===200) {
+          ctx.waitUntil(registryDO(env).fetch('https://do/release', {
+            method:'POST',body:JSON.stringify({sid})
+          }).catch(()=>{}))
+          return new Response(r.body,{headers:{'content-type':'application/json','cache-control':'no-store',...CORS}})
+        }
         const data = await r.json().catch(() => ({ ok: false, error: 'bad relay response' }))
         if (!data || r.status >= 500) return json({ ok: false, error: 'relay unavailable' }, 503)
         // a finished or abandoned session frees its registry slot so the next
         // link for this phone starts clean instead of inheriting a dead sid
-        if (action === 'claim' && data && data.ok) {
-          ctx.waitUntil(registryDO(env).fetch('https://do/release', {
-            method: 'POST',
-            body: JSON.stringify({ sid }),
-          }).catch(() => {}))
-        }
         if (action === 'cancel' && data.ok) {
           ctx.waitUntil(registryDO(env).fetch('https://do/release', {
             method: 'POST',

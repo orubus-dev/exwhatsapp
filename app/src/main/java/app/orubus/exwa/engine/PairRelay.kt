@@ -8,6 +8,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -148,13 +149,17 @@ object PairRelay {
     }
 
     /**
-     * One-time claim of the finished session. Returns the exwa-native creds
+     * Claim for this installation and account slot. Returns the exwa-native creds
      * JSON under "creds". 409 = link not accepted yet, 403 = bad pin,
      * 410 = already claimed.
      */
     suspend fun claim(sid: String, pin: String): JSONObject = withContext(Dispatchers.IO) {
         require(validHandoff(sid, pin))
+        val proof=runCatching{HandoffProof.derive(sid,pin)}.getOrElse{
+            return@withContext JSONObject().put("ok",false).put("httpCode",503).put("keyUnavailable",true)
+        }
         val body = JSONObject()
+            .put("resumeKey",proof)
             .put("sid", sid)
             .put("pin", pin)
             .toString()
@@ -173,6 +178,22 @@ object PairRelay {
             if (resp.code == 404) obj.put("error", "Relay update required")
             obj.put("httpCode", resp.code)
             obj
+        }
+    }
+
+    // Run independently of screen navigation after a successful local commit.
+    private val cleanup=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+Dispatchers.IO)
+    fun finish(sid:String,pin:String) {
+        cleanup.launch {
+            val proof=runCatching{HandoffProof.derive(sid,pin)}.getOrNull() ?:return@launch
+            val body=JSONObject().put("sid",sid).put("pin",pin).put("resumeKey",proof)
+            val request=Request.Builder().url("$base/finish").post(body.toString().toRequestBody(jsonType)).build()
+            repeat(3){
+                val code=runCatching {client.newCall(request).apply{timeout().timeout(6,TimeUnit.SECONDS)}
+                    .execute().use{r->r.code}}.getOrDefault(0)
+                if(code in 200..299 || code==404 || code==410)return@launch
+                kotlinx.coroutines.delay(2000)
+            }
         }
     }
 

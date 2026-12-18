@@ -1,12 +1,12 @@
-# exwa 0.3.1.1 · Eclipse
+# exwa 0.3.1.2 · Eclipse
 
-Android version code 33. Lab uses the separate package `app.orubus.exwa.debug`. Keep that app installed and update it with the same signer. Clearing storage, revoking a linked device or signing out can require a fresh link.
+Android version code 34. Lab uses the separate package `app.orubus.exwa.debug`. Keep that app installed and update it with the same signer. Clearing storage, revoking a linked device or signing out can require a fresh link.
 
 ## Getting around
 
 - **Chats, Updates, Communities and Calls** share the floating dock. The separate button opens Orubus AI. In Settings → Customize exwa, choose visible tabs, labels, motion and tools.
 - Use **Settings → Switch account → Add account** or tap **Accounts** on the linking screen. Up to three slots have separate sessions, databases, drafts, files and notification routing. Choose an existing account to switch back. Each new number requires WhatsApp approval once. A slot with retained history stays tied to its original number.
-- The relay temporarily receives session keys and readable history during linking. Only link your own account on a trusted relay. This build does not guarantee that WhatsApp will transfer a complete archive.
+- The relay temporarily receives session keys and readable history during linking. Only link your own account on a trusted relay. After the initial claim, the relay keeps an encrypted retry copy for up to five minutes. Lab confirms import to erase that copy early. Reopen the same slot if a download is interrupted. Previously consumed handoffs cannot be recovered. This build does not guarantee that WhatsApp will transfer a complete archive.
 
 ## Privacy Hub
 

@@ -5,6 +5,11 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.3.1.2 — Eclipse
+
+- Recover interrupted pairing transfers for the same installation and account slot. Erase encrypted retry data on confirmation or expiry.
+- Report consumed sessions with a fresh-link recovery path. Keep older clients on their original one-time handoff.
+
 ## 0.3.1.1 — Eclipse
 
 - Acknowledge received status traffic separately from views. Verify the participant before treating a status as a replay and distinguish replays from failed chat decryptions.

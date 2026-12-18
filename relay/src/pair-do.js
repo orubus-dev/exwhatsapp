@@ -10,9 +10,10 @@
 //
 // When the link is accepted, the DO exports the finished session in exwa's
 // native Creds format (noise/identity/prekey hex — the exact shape the Rust
-// core persists) for a ONE-TIME claim by the app. Claim wipes the DO. After
+// core persists) for one device. Opt-in retries retain only sealed bytes. After
 // the export the socket is closed so the app takes the device slot without
 // a conflict.
+import { seal, saveTransfer, resume, validSecret } from './resume.js'
 import makeWASocket, {
   initAuthCreds,
   makeCacheableSignalKeyStore,
@@ -32,7 +33,7 @@ const silentLogger = {
   level: 'silent', child() { return this },
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
 }
-const TERMINAL_PHASES = ['failed', 'expired', 'canceled', 'claimed', 'claiming', 'linked', 'syncing']
+const TERMINAL_PHASES = ['failed', 'expired', 'canceled', 'complete', 'claimed', 'claiming', 'linked', 'syncing']
 // the pairing IQ is only legal once the server has engaged the device — the
 // QR (pair-device IQ) stage is that signal. `open` NEVER fires for an
 // unregistered socket (the passive IQ it waits on gets no reply), and an IQ
@@ -60,7 +61,11 @@ export class PairDO {
     // An evicted object has no live socket or claim authority. Never leave
     // orphaned material in storage, or revive a channel from a phone number.
     state.blockConcurrencyWhile(async () => {
-      if (await this.storage.get('active')) {
+      const retry=await this.storage.get('retry')
+      if(retry && retry.deadline>Date.now()) {
+        this.phase='claimed'
+        await this.storage.setAlarm(retry.deadline)
+      } else if (retry || await this.storage.get('active')) {
         await this.storage.deleteAll()
         this.phase = 'expired'
       }
@@ -681,7 +686,15 @@ export class PairDO {
       await this.wipe()
       return
     }
-    if (this.phase === 'claimed' || this.phase === 'canceled') {
+    if (this.phase === 'claiming') {
+      await this.storage.setAlarm(now+30000)
+      return
+    }
+    if (this.phase === 'claimed') {
+      const h=await this.storage.get('retry')
+      if(h && now<h.deadline){await this.storage.setAlarm(h.deadline);return}
+    }
+    if (this.phase === 'claimed' || this.phase === 'complete' || this.phase === 'canceled') {
       await this.wipe()
       return
     }
@@ -870,10 +883,17 @@ export class PairDO {
       return this.json(this.snapshot())
     }
 
+    if (path === '/finish' && method === 'POST') {
+      const body=await req.json().catch(()=>({}))
+      return resume(this,body.resumeKey,body.pin,true)
+    }
+
     if (path === '/claim' && method === 'POST') {
       const body = await req.json().catch(() => ({}))
       const pin = String(body.pin || '').replace(/[^0-9]/g, '')
-      if (this.phase === 'claimed') return this.json({ ok: false, error: 'session already claimed' }, 410)
+      if (this.phase === 'complete') return this.json({ok:false,error:'handoff unavailable'},410)
+      if (this.phase === 'claimed') return resume(this,body.resumeKey,pin,false)
+      if (body.resumeKey!==undefined && !validSecret(body.resumeKey))return this.json({ok:false},400)
       if (this.phase !== 'linked') return this.json({ ok: false, phase: this.phase, error: 'link not completed yet' }, 409)
       if (this.linkedAt && Date.now() >= this.linkedAt + CLAIM_TTL_MS) {
         this.phase = 'expired'
@@ -906,8 +926,18 @@ export class PairDO {
         const creds = await this.exportCreds()
         if (creds.error) throw Error('Session incomplete')
         const history = await this.exportHistory()
-        const response = this.json({ ok: true, creds, history })
+        const payload={ok:true,creds,history}
+        const sealed=body.resumeKey ? await seal(payload,body.resumeKey,pin) : null
+        const response = this.json(payload)
         await this.storage.deleteAll()
+        if(sealed) {
+          try { await saveTransfer(this.storage,sealed) }
+          catch {
+            // The original response is still valid. Do not re-arm an
+            // already consumed session after a retry-storage failure.
+            await this.storage.deleteAll().catch(()=>{})
+          }
+        }
         this.phase = 'claimed'
         this.events = []
         this.creds = this.pin = this.phone = this.jid = this.lid = this.name = null
@@ -919,7 +949,7 @@ export class PairDO {
     }
 
     if (path === '/cancel' && method === 'POST') {
-      if (this.phase === 'claiming') return this.json({ ok: false }, 409)
+      if (['claiming','claimed','complete'].includes(this.phase)) return this.json({ ok: false }, 409)
       this.phase = 'canceled'
       this.log('canceled', 'session canceled by client')
       await this.wipe()
