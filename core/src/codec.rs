@@ -254,7 +254,9 @@ fn is_hex(s: &str) -> bool {
     if s.is_empty() || s.len() > PACKED_MAX {
         return false;
     }
-    s.chars().all(|c| c.is_ascii_hexdigit())
+    // Packed hex has no case bit. Lowercase request IDs must use a literal
+    // string, otherwise echoed IQ results never match their pending waiter.
+    s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'A'..=b'F'))
 }
 
 // ---------------- decode ----------------
@@ -512,6 +514,15 @@ mod tests {
         z.write_all(&encode_node(&n)[1..]).unwrap();
         let wire=z.finish().unwrap();
         assert_eq!(decode_frame_plaintext(&wire).unwrap(),n);
+    }
+
+    #[test]
+    fn iq_ids_remain_case_sensitive() {
+        for id in ["cefeb12345678901234ab01e", "0AbCdeF", "ABC01234", "3EB012000000"] {
+            let query = Node::new("iq", vec![("xmlns","usync"),("id",id)]);
+            let restored = decode_frame_plaintext(&encode_node(&query)).unwrap();
+            assert_eq!(restored.attr("id"), Some(id));
+        }
     }
 
     #[test]

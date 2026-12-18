@@ -1,4 +1,4 @@
-# Moonrise · v0.2.6.4 review
+# Moonrise · v0.2.6.5 review
 
 This is a review build. The app checks the secure v2 route without sending your number. It retries the check if the relay is unavailable. The debug app can also use a temporary local test relay. Neither path requires a GitHub token in the app.
 
@@ -62,7 +62,7 @@ A code expires if its socket drops before acceptance. A delayed reconnect leaves
 ## Verification and limits
 
 - The 24 Node tests exercise production handoff code with simulated storage, socket and protobuf boundaries. The Android unit-test task currently has no sources. Run the Rust suite separately with `cargo test --locked` in core.
-- Both debug flavors compiled with Gradle 8.11.1, JDK 17 and SDK 35. All three native libraries were rebuilt with NDK r27c. The Rust suite passed 42 offline tests. The opt-in live pairing test was skipped. Run the independent encrypted exchange after building the Rust example with `cargo build --locked --example interop_fixture` in core and installing relay dependencies. Run `node scripts/test-interop.mjs` in relay.
+- Both debug flavors compiled with Gradle 8.11.1, JDK 17 and SDK 35. All three native libraries were rebuilt with NDK r27c. The Rust suite passed 43 offline tests. The opt-in live pairing test was skipped. Run the independent encrypted exchange after building the Rust example with `cargo build --locked --example interop_fixture` in core and installing relay dependencies. Run `node scripts/test-interop.mjs` in relay.
 - An offline emulator imported eight synthetic chats and nine messages including a text status through the native engine. A separate offline UI build exercised navigation, filtering, status viewing, AI review and settings on Android 16. These checks do not establish live history completeness.
 - The single transfer is bounded to 10 MiB of history with a 256 KiB per-record limit. Oversized or unencodable records trigger a partial warning. WhatsApp may provide fewer records. Socket loss, object eviction or a lost one-time response may require relinking.
 - The relay temporarily sees the account session and readable messages. The registry may retain a phone mapping after timeout until the next attempt. A random per-run credential protects the local engine socket. Local history is not isolated by account. Before broader testing, separate account stores and review cleanup and retention. Avoid switching accounts within one installation.

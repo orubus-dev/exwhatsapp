@@ -21,7 +21,7 @@ fn children(tag: &str, attrs: Vec<(&str, &str)>, list: Vec<Node>) -> Node {
 }
 
 fn query(to: &str, ns: &str, payload: Node) -> Node {
-    let tag = hex::encode(crypto::random_bytes(12));
+    let tag = hex::encode_upper(crypto::random_bytes(12));
     children(
         "iq",
         vec![("id", &tag), ("type", "get"), ("to", to), ("xmlns", ns)],
@@ -168,6 +168,9 @@ pub(super) async fn send(
         }
         let tx = wait_session(shared, 5).await.ok_or("Offline")?;
         let creds = load_creds(shared);
+        if !shared.connected.load(Ordering::SeqCst) {
+            return Err("Offline".into());
+        }
         let (mode, members) = if group.ends_with("@g.us") {
             let metadata = send_iq(
                 shared,
@@ -199,6 +202,7 @@ pub(super) async fn send(
         for batch in members.chunks(100) {
             let result = send_iq(shared, devices_request(batch)).await?;
             peers.extend(devices(batch, &result, &creds)?);
+            info!("outgoing: devices resolved");
         }
         if !group.ends_with("@g.us") && members.iter().any(|u| !peers.contains(u)) {
             return Err("Missing primary device".into());
@@ -246,6 +250,7 @@ pub(super) async fn send(
                 }
             }
         }
+        info!("outgoing: key lookup completed");
         let ts = crate::pipeline::now_millis();
         let mut wmi = crate::pipeline::build_text_wmi(group, text, ts);
         if let Some((id, author, body)) = quote {
@@ -280,6 +285,7 @@ pub(super) async fn send(
         if ack.attr("error").is_some() || ack.child("error").is_some() {
             return Err("Message rejected".into());
         }
+        info!("outgoing: acknowledged");
         store_outgoing(
             shared,
             &id,
@@ -448,10 +454,10 @@ pub(super) async fn refresh_contacts(shared: &Arc<Shared>) {
             ),
         );
         let Ok(result) = send_iq(shared, request).await else {
-            break;
+            return;
         };
         let Some(list) = result.child("usync").and_then(|n| n.child("list")) else {
-            break;
+            return;
         };
         let db = db_of(shared);
         for user in list.children().iter().filter(|n| n.tag == "user") {
@@ -469,6 +475,10 @@ pub(super) async fn refresh_contacts(shared: &Arc<Shared>) {
             }
         }
     }
+    let _ = db_of(shared).save_pref(
+        "contacts_sync_v3_ts",
+        &crate::pipeline::now_millis().to_string(),
+    );
     if matched > 0 {
         shared.emit("chats.updated", json!({}));
     }

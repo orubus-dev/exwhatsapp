@@ -346,6 +346,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                                 match send_node(&mut io, &mut transport, &node).await {
                                     Ok(()) => {
                                         pending.retain(|_, waiter| !waiter.is_closed());
+                                        info!("outgoing: submitted");
                                         pending.insert(format!("message-ack:{id}"), reply);
                                     }
                                     Err(e) => { let _ = reply.send(Err(e)); }
@@ -703,10 +704,10 @@ async fn handle_node(
                 let service = Arc::clone(shared);
                 tokio::spawn(async move { refresh_group_participants(&service).await; });
             }
-            let last_contacts = db_of(shared).load_pref("contacts_sync_v2_ts").ok()
+            let last_contacts = db_of(shared).load_pref("contacts_sync_v3_ts").ok()
                 .and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
             if crate::pipeline::now_millis().saturating_sub(last_contacts) >= 24 * 3600 * 1000 {
-                let _ = db_of(shared).save_pref("contacts_sync_v2_ts",&crate::pipeline::now_millis().to_string());
+                let _ = db_of(shared).save_pref("contacts_sync_v3_ts",&(crate::pipeline::now_millis() - 23 * 3600 * 1000).to_string());
                 let service = Arc::clone(shared);
                 tokio::spawn(async move { group::refresh_contacts(&service).await; });
             }
@@ -809,7 +810,7 @@ async fn handle_iq(
                 let ecode = err_node.and_then(|e| e.attr("code")).unwrap_or("");
                 let etext = err_node.and_then(|e| e.attr("text")).unwrap_or("");
                 if ecode != "" || etext != "" {
-                    info!("iq error detail: code={ecode} text={etext}");
+                    info!("iq error detail: code={ecode}");
                 }
             }
             if let Some(tx) = pending.remove(&id) {
@@ -823,8 +824,7 @@ async fn handle_iq(
                         .and_then(|e| e.attr("text"))
                         .unwrap_or(node.attr("error-text").unwrap_or(""));
                     info!(
-                        "iq error reply: code={} text={} children={}",
-                        code, text, node.child_tags_summary()
+                        "iq error reply: code={}", code
                     );
                     let _ = tx.send(Err(short_iq_error(code, text)));
                 } else {

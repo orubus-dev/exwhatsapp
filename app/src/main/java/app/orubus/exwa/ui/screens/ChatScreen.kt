@@ -301,7 +301,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         messages = messages + msg
                     }
                 }
-                "chats.updated" -> refreshAuthors()
+                "chats.updated", "history.progress", "socket.opened" -> {
+                    refreshAuthors()
+                    loadPage(false)
+                }
                 "message.status" -> {
                     val mid = data?.optString("id").orEmpty()
                     val st = data?.optString("status").orEmpty()
@@ -555,7 +558,17 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                             editing = null
                                             prefs.clearChatDraft(chatId)
                                         } else {
-                                            sendError = "Send unconfirmed. Check the chat before retrying."
+                                            sendError = when (response?.optString("error")) {
+                                                "Offline" -> "Not sent. Waiting for WhatsApp to reconnect."
+                                                "Timed out" -> "Not sent. WhatsApp didn’t answer the device lookup. Try again."
+                                                "Missing primary device", "Incomplete device list", "Missing devices",
+                                                "Missing recipient key", "Missing direct identity", "Missing group keys",
+                                                "Invalid group key", "Group key verification failed" ->
+                                                    "Not sent. Couldn’t verify all devices. Your draft is saved."
+                                                "Not allowed to send to this group" -> "You can’t post in this group."
+                                                "Message rejected" -> "WhatsApp rejected the message."
+                                                else -> "Send unconfirmed. Check the chat before retrying."
+                                            }
                                         }
                                     } finally {
                                         sending = false

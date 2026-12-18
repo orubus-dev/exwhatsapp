@@ -5,6 +5,12 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.2.6.5 — Moonrise (messaging patch)
+
+- Preserve case-sensitive request IDs in the binary codec. This prevents replies to device, key and contact queries from being lost.
+- Distinguish failures before transmission from unconfirmed sends. Refresh an open chat after reconnect and history import.
+- Retry contact matching after a failed lookup without sending the phone's address book.
+
 ## 0.2.6.4 — Moonrise (sync patch)
 
 - Drain WhatsApp’s offline queue after reconnect so live traffic can resume.
