@@ -144,6 +144,7 @@ internal fun ChatSettingsPage(id:String,person:Chat?,title:String,subtitle:Strin
                             maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
                 }
+                if(!group && section==1)BlockControl(id,title)
                 ChatOptions(id,prefs,o,section,exit)
             }
         }

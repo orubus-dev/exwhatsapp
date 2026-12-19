@@ -104,6 +104,7 @@ internal fun ForwardMessage(m:Message,close:()->Unit){
                     val staged=Uploads.fresh(ctx,payload)
                     try{
                         file.inputStream().use{input->staged.outputStream().use{input.copyTo(it,65536)}}
+                        if(kind=="video")app.orubus.exwa.data.VideoUpload.prepare(ctx,staged,payload,true)
                         Uploads.checkRoom(staged,staged.length())
                         Uploads.queue(ctx,id,payload)
                     }catch(e:Exception){staged.delete();throw e}

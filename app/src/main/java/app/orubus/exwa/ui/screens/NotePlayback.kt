@@ -1,5 +1,12 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.*
+import app.orubus.exwa.ui.theme.LocalPal
 import android.app.*
 import android.content.*
 import android.media.*
@@ -147,16 +154,48 @@ open class NotePlayback:Service(){
 }
 
 @Composable
-internal fun PlaybackStrip(modifier:Modifier){
-    val active=NotePlayback.current?:return
-    Surface(modifier.statusBarsPadding().padding(horizontal=16.dp).widthIn(max=420.dp).fillMaxWidth(),
-        shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp),tonalElevation=5.dp,shadowElevation=6.dp){
-        Row(verticalAlignment=Alignment.CenterVertically){
-            IconButton(onClick=active::toggle){Icon(if(active.playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,"Play or pause")}
-            Text("Voice note",maxLines=1)
-            Slider((active.position.toFloat()/active.duration.coerceAtLeast(1)).coerceIn(0f,1f),active::seek,Modifier.weight(1f))
-            TextButton(onClick=active::speed){Text(speedLabel(active.rate))}
-            IconButton(onClick={active.stopSelf()}){Icon(Icons.Filled.Close,"Stop voice note")}
+internal fun PlaybackStrip(modifier:Modifier,header:Color=LocalPal.current.bg){
+    val active=NotePlayback.current
+    var compact by remember(active?.key){mutableStateOf(false)}
+    val motion=app.orubus.exwa.features.LocalMotion.current
+    val ink=LocalPal.current.text
+    var last by remember{mutableStateOf<NotePlayback?>(null)}
+    if(active!=null)SideEffect{last=active}
+    AnimatedVisibility(active!=null,modifier,
+        enter=if(motion)fadeIn()+slideInVertically{ -it/2 }else EnterTransition.None,
+        exit=if(motion)fadeOut()+slideOutVertically{ -it/2 }else ExitTransition.None){
+        val player=active?:last?:return@AnimatedVisibility
+        DisposableEffect(player){onDispose{if(NotePlayback.current==null)last=null}}
+        BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.TopCenter){
+            if(compact){
+                FilledTonalIconButton(onClick={compact=false},modifier=Modifier.align(Alignment.TopEnd).padding(end=8.dp)){
+                    Icon(Icons.Filled.GraphicEq,"Expand voice note")
+                }
+            }else{
+                val wide=maxWidth>=350.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale<=1.3f
+                Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.Transparent,
+                    .24f to header.copy(.81f),.56f to header.copy(.91f),.76f to header.copy(.72f),1f to Color.Transparent))
+                    .padding(start=5.dp,end=5.dp,top=7.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconButton(onClick=player::toggle){Icon(if(player.playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,"Play or pause",tint=ink)}
+                    if(wide)Text(java.lang.String.format(java.util.Locale.ROOT,"%d:%02d",player.position/60000,player.position/1000%60),
+                        color=ink,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                    val fraction=(player.position.toFloat()/player.duration.coerceAtLeast(1)).coerceIn(0f,1f)
+                    val accent=MaterialTheme.colorScheme.primary
+                    Box(Modifier.weight(1f).height(48.dp).padding(horizontal=9.dp),contentAlignment=Alignment.Center){
+                        Canvas(Modifier.fillMaxWidth().height(14.dp)){
+                            val y=size.height/2
+                            val x=size.width*fraction
+                            drawLine(ink.copy(.24f),androidx.compose.ui.geometry.Offset(0f,y),androidx.compose.ui.geometry.Offset(size.width,y),3.dp.toPx())
+                            drawLine(accent,androidx.compose.ui.geometry.Offset(0f,y),androidx.compose.ui.geometry.Offset(x,y),3.dp.toPx())
+                            drawCircle(ink,radius=5.dp.toPx(),center=androidx.compose.ui.geometry.Offset(x,y))
+                        }
+                        Slider(fraction,player::seek,Modifier.fillMaxWidth().alpha(0f))
+                    }
+                    TextButton(onClick=player::speed,contentPadding=PaddingValues(2.dp)){Text(speedLabel(player.rate),maxLines=1)}
+                    IconButton(onClick={compact=true}){Icon(Icons.Filled.KeyboardArrowUp,"Minimize voice note",tint=ink)}
+                    IconButton(onClick={player.stopSelf()}){Icon(Icons.Filled.Close,"Stop voice note",tint=ink)}
+                }
+            }
         }
     }
 }

@@ -353,10 +353,8 @@ pub struct UserReceipt {
     #[prost(uint64, optional, tag = "2")]
     pub receipt_ts: Option<u64>,
     #[prost(uint64, optional, tag = "3")]
-    pub delivered_ts: Option<u64>,
-    #[prost(uint64, optional, tag = "4")]
     pub read_ts: Option<u64>,
-    #[prost(uint64, optional, tag = "5")]
+    #[prost(uint64, optional, tag = "4")]
     pub played_ts: Option<u64>,
 }
 

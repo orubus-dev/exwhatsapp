@@ -1,5 +1,6 @@
 package app.orubus.exwa.data
 
+import org.json.JSONObject
 import kotlinx.coroutines.flow.first
 import app.orubus.exwa.Accounts
 import app.orubus.exwa.call.CallWire
@@ -398,6 +399,68 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             cursor=chunk.older
         }while(cursor!=null && (chunk.messages.firstOrNull()?.ts ?: 0L)>cutoff)
         return posts
+    }
+
+    internal data class Revision(val body:String,val time:Long)
+    internal suspend fun versions(chat:String,id:String):List<Revision> = read{db->
+        db.rawQuery("""SELECT e.body,e.since_ms FROM edit_history e JOIN messages m ON m.id=e.mid AND m.chat_id=e.chat
+            WHERE m.chat_id=? AND m.id=? AND m.deleted=0 AND m.view_once=0 AND m.edited=1
+            ORDER BY e.seq DESC""",arrayOf(chat,id)).use{c->
+            buildList{while(c.moveToNext())add(Revision(c.getString(0),c.getLong(1)))}
+        }
+    }
+
+    internal suspend fun statusQuote(reply:Message,id:String,now:Long):Message? {
+        if(reply.deleted || reply.viewOnce || !CallWire.direct(reply.chatId))return null
+        val story=quoted("status@broadcast",id) ?:return null
+        if(story.kind!="status" || story.deleted || story.viewOnce || now-story.ts !in 0 until 86400000L)return null
+        if(reply.fromMe){
+            if(story.fromMe || base(story.sender)!=base(reply.chatId))return null
+        }else if(!story.fromMe)return null
+        return story
+    }
+
+    internal data class Interaction(val peer:String,val thread:String,val seen:Long=0,val replied:Long=0,val reaction:String="")
+    internal suspend fun activity(posts:List<Message>,excluded:Set<String>,options:ExwaPrefs.Options,now:Long):Map<String,List<Interaction>> = read{db->
+        val live=posts.filter{it.fromMe && it.chatId=="status@broadcast" && it.kind=="status" &&
+            !it.deleted && !it.viewOnce && now-it.ts in 0 until 86400000L}.associateBy{it.id}
+        if(live.isEmpty())return@read emptyMap()
+        val events=mutableMapOf<String,MutableList<Interaction>>()
+        fun add(post:String,event:Interaction){
+            if(post in live && CallWire.direct(event.peer))events.getOrPut(post){mutableListOf()}.add(event)
+        }
+        val start=live.values.minOf{it.ts}-60000L
+        db.rawQuery("SELECT post,viewer,seen FROM status_views WHERE seen>=?",arrayOf(start.toString())).use{c->
+            while(c.moveToNext())add(c.getString(0),Interaction(base(c.getString(1)),c.getString(1),seen=c.getLong(2)))
+        }
+        db.rawQuery("""SELECT chat_id,ts,meta FROM messages WHERE ts>=? AND from_me=0 AND deleted=0
+            AND view_once=0 AND chat_id<>'status@broadcast' AND meta LIKE '%"quoted"%' AND meta LIKE '%"status"%'""",
+            arrayOf(start.toString())).use{c->
+            while(c.moveToNext()){
+                val q=runCatching{JSONObject(c.getString(2)).getJSONObject("quoted")}.getOrNull()?:continue
+                val id=q.optString("stanzaId")
+                if(!q.optBoolean("status") || c.getLong(1)<(live[id]?.ts?:continue)-60000L)continue
+                add(id,Interaction(base(c.getString(0)),c.getString(0),replied=c.getLong(1)))
+            }
+        }
+        for((id,post) in live)for(line in post.reactions.lineSequence()){
+            val emoji=line.substringAfterLast(':',"").take(16)
+            if(emoji.isNotBlank()){
+                val who=base(line.substringBeforeLast(':'))
+                add(id,Interaction(who,who,reaction=emoji))
+            }
+        }
+        val links=mutableMapOf<String,String>()
+        db.fetch("number:",events.values.flatten().map{it.peer}.filter{it.endsWith("@lid")}.toSet(),links)
+        fun privatePeer(id:String)=id in excluded || options.concealed(id) || options.on("private",id)
+        events.mapValues{(_,rows)->
+            rows.groupBy{links[it.peer]?:it.peer}.mapNotNull{(id,items)->
+                if(privatePeer(id) || items.any{privatePeer(it.peer)})return@mapNotNull null
+                val recent=items.maxBy{it.replied}
+                Interaction(id,recent.thread,items.map{it.seen}.filter{it>0L}.minOrNull()?:0L,recent.replied,
+                    items.firstOrNull{it.reaction.isNotEmpty()}?.reaction.orEmpty())
+            }.sortedByDescending{maxOf(it.replied,it.seen)}
+        }
     }
 
     internal suspend fun quoted(chat:String,id:String):Message?=read{db->

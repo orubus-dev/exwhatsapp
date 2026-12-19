@@ -59,7 +59,7 @@ internal object Uploads {
                 try{sink().use{check(bitmap.compress(Bitmap.CompressFormat.JPEG,if(hd)96 else 91,it))}}finally{bitmap.recycle()}
                 mime="image/jpeg"
             }else{
-                if(kind=="video")require(mime=="video/mp4"){"Choose an MP4 video or send as a document."}
+
                 resolver.openInputStream(u)!!.use{input->sink().use{out->
                     val buf=ByteArray(65536)
                     var size=0L
@@ -73,7 +73,14 @@ internal object Uploads {
                         if(size%(4L*1024*1024)<n)progress(size)
                     }
                 }}
-                if(kind=="video" || kind=="audio"){
+                if(kind=="video"){
+                    p.put("mime",mime)
+                    VideoUpload.prepare(ctx,file,p,hd)
+                    checkRoom(file,file.length())
+                    progress(file.length())
+                    return@withContext p
+                }
+                if(kind=="audio"){
                     val retriever=MediaMetadataRetriever()
                     try{
                         retriever.setDataSource(file.absolutePath)

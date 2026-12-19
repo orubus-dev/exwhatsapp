@@ -1,3 +1,19 @@
+# exwa 0.3.24.4 — Afterglow
+
+## Status and conversations
+
+- Open My status for per-post views, replies and likes. View counts come from shared receipts. Replies are listed even if no view receipt was shared. Earlier viewers may be missing if their receipts were discarded before this upgrade.
+- Return to a paused video after a chat or an app switch. The feed remembers your place and separates Viewed updates. Ghost mode keeps progress on this phone. Sending a reply, a like or a reshare is a visible action.
+- Tap an available Status quote to see its original. Tap Edited or hold an edited message and choose Edit history. Earlier text is saved locally starting with this build. Deletion clears the history.
+- Block or unblock from contact info and manage blocked contacts under Privacy. Changes are confirmed by reading the linked account’s block list.
+- Open newly received View Once JPEG photos in a protected viewer when the device receives the media details. The local viewing ticket is consumed once. Old missing photos cannot be recovered.
+- Control a voice note above the chat without shifting messages. Collapse it to a single button or stop playback.
+
+## Video
+
+- Check the video and audio tracks, duration and first frame before sending. Move the playback index forward in supported MP4 files. Send dimensions and a preview for ordinary videos.
+- Large or incompatible videos can be converted to H.264 and AAC for playback. Use Send original as document for an exact copy. Existing deliveries are unchanged.
+
 # exwa 0.3.24.3 — Daybreak
 
 ## Status

@@ -240,6 +240,25 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             crate::session::send_reaction(shared, chat, id, emoji).await
         }
 
+        "photo.open" => {
+            let id=params["id"].as_str().ok_or("Missing photo")?;
+            let chat=params["chatId"].as_str().ok_or("Missing chat")?;
+            let (path,key,digest)=shared.db.lock().unwrap().photo_ticket(chat,id,crate::pipeline::now_millis())
+                .map_err(|_|"Photo unavailable")?;
+            let bytes=crate::pipeline::download_media(&path,&key,"image").await.map_err(|_|"Download failed")?;
+            if !bytes.starts_with(&[255,216,255]) || crate::crypto::sha256(&bytes).as_slice()!=digest.as_slice(){
+                return Err("Invalid photo".into());
+            }
+            if !shared.db.lock().unwrap().consume_photo(chat,id,crate::pipeline::now_millis()).unwrap_or(false){
+                return Err("Photo unavailable".into());
+            }
+            shared.emit("message.update",json!({"chatId":chat,"id":id,"opened":true}));
+            Ok(json!({"photo":crate::pipeline::b64(&bytes)}))
+        }
+        "blocklist.get" | "blocklist.change" => {
+            let change=if method=="blocklist.change"{Some(params["blocked"].as_bool().ok_or("Missing block action")?)}else{None};
+            crate::session::blocklist(shared,params["chatId"].as_str().unwrap_or(""),change).await
+        }
         "presence.watch" => {
             let chat = params["chatId"].as_str().ok_or("Missing chat")?;
             if !crate::session::presence_address(chat) ||

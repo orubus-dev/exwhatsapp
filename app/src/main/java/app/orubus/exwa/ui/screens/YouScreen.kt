@@ -174,6 +174,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     if (featureOpen != null) {
         androidx.activity.compose.BackHandler { featureOpen = null }
         when (featureOpen) {
+            "blocked" -> BlockedContacts(prefs,chats){featureOpen="privacy"}
             "receipts" -> ReceiptSettings(prefs,chats){featureOpen=null}
             "ai" -> AiSettings(prefs) { featureOpen = null }
             "studio" -> app.orubus.exwa.features.Studio(options?.on("compress",default=true)==true,options?.on("soundClip",default=true)==true) {featureOpen=null}

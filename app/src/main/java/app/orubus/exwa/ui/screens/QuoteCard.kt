@@ -40,7 +40,14 @@ internal fun quoteSummary(message:Message?,seconds:Int):String{
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun QuoteCard(q:Message?,name:String,ink:Color,modifier:Modifier=Modifier,open:(()->Unit)?=null,hold:(()->Unit)?=null){
+internal fun QuoteCard(source:Message?,name:String,ink:Color,modifier:Modifier=Modifier,open:(()->Unit)?=null,hold:(()->Unit)?=null){
+    val status=source?.chatId=="status@broadcast" || (source==null && name.endsWith(" · Status"))
+    val q=remember(source){
+        if(source?.kind!="status")source else {
+            val type=runCatching{JSONObject(source.meta).optString("mimetype").substringBefore('/')}.getOrNull()
+            source.copy(kind=when(type){"image","video","audio"->type;else->"text"})
+        }
+    }
     val ctx=LocalContext.current
     val lightInk=ink.luminance()>.5f
     val accent=if(q?.fromMe==true){
@@ -53,6 +60,10 @@ internal fun QuoteCard(q:Message?,name:String,ink:Color,modifier:Modifier=Modifi
     val preview by produceState<Any?>(null,q?.id,q?.chatId,q?.meta,poster){
         value=null
         if(!poster || meta==null)return@produceState
+        if(status && source!=null){
+            value=withContext(Dispatchers.IO){StoryArtwork.get(source)?:StoryArtwork.read(ctx,source)}
+            if(value!=null)return@produceState
+        }
         value=chatThumbnail(q,meta)
         val local=withContext(Dispatchers.IO){
             val file=StickerMedia.cached(ctx,q,meta) ?:return@withContext null
@@ -77,7 +88,7 @@ internal fun QuoteCard(q:Message?,name:String,ink:Color,modifier:Modifier=Modifi
                 maxLines=1,overflow=TextOverflow.Ellipsis)
             Row(verticalAlignment=Alignment.CenterVertically){
                 if(icon!=null)Icon(icon,null,Modifier.padding(end=4.dp).size(16.dp),tint=ink.copy(.74f))
-                Text(quoteSummary(q,meta?.optInt("seconds")?:0),color=ink.copy(.76f),
+                Text(if(status && q==null)"Status no longer available" else quoteSummary(q,meta?.optInt("seconds")?:0),color=ink.copy(.76f),
                     fontSize=13.sp,lineHeight=17.sp,maxLines=if(poster)1 else 2,overflow=TextOverflow.Ellipsis)
             }
         }

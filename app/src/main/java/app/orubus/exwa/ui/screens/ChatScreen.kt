@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.combinedClickable
 import app.orubus.exwa.data.ConversationAuthors
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -233,6 +234,29 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         }
     }
     val history = remember(ctx) { HistoryReader(ctx) }
+    var storyPreview by remember(chatId){mutableStateOf<Message?>(null)}
+    var oneTime by remember(chatId){mutableStateOf<Message?>(null)}
+    oneTime?.let{photo->
+        ProtectedPhoto(photo,{oneTime=null}){
+            messages=messages.map{if(it.id==photo.id)it.copy(meta=JSONObject().put("opened",true).toString())else it}
+        }
+    }
+    var revisionId by remember(chatId){mutableStateOf<String?>(null)}
+    messages.firstOrNull{it.id==revisionId && !it.deleted && !it.viewOnce && it.edited}?.let{item->
+        RevisionSheet(item,history){revisionId=null}
+    }
+    storyPreview?.let{post->
+        val done={storyPreview=null}
+        LaunchedEffect(post.id){
+            kotlinx.coroutines.delay((post.ts+86400000L-System.currentTimeMillis()).coerceAtLeast(0))
+            done()
+        }
+        FullPage(done,true){
+            StoryViewport(o.on("statusHoldSpeed",default=true),{done()}){gestures->
+                StoryPage(gestures,post,0,1,o,if(post.fromMe)null else chat,{done()},{done()},prefs,{},{done()},done,done,allowShare=false)
+            }
+        }
+    }
     val rowKeys=remember(chatId){linkedMapOf<String,String>()}
     var jobs by remember(chatId){mutableStateOf(emptyList<Outbox.Job>())}
     var saving by remember(chatId){mutableStateOf<Outbox.Job?>(null)}
@@ -775,26 +799,40 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                 .padding(horizontal=10.dp,vertical=4.dp),color=cp.text,fontSize=12.sp,fontWeight=FontWeight.Medium)
                         } else if(start) Spacer(Modifier.height(4.dp))
                         val author=if(start && chatId.endsWith("@g.us") && !msg.fromMe)names.label(msg) else null
-                        val quoteId = remember(msg.meta) {
-                            if ("quoted" in msg.meta) runCatching {
-                                JSONObject(msg.meta).optJSONObject("quoted")?.optString("stanzaId")
-                            }.getOrNull() else null
+                        val ref=remember(msg.meta){
+                            if("quoted" in msg.meta)runCatching{JSONObject(msg.meta).optJSONObject("quoted")}.getOrNull() else null
                         }
-                        val original=quoteId?.let{indexed[it]}
-                        val quoted by produceState(original,quoteId,original,chatId){
-                            value=original
-                            if(original==null && !quoteId.isNullOrBlank() && !msg.deleted && !msg.viewOnce){
-                                value=try{history.quoted(chatId,quoteId)}
-                                catch(e:kotlinx.coroutines.CancellationException){throw e}
-                                catch(_:Exception){null}
+                        val quoteId=ref?.optString("stanzaId")
+                        val statusRef=ref?.optBoolean("status")==true
+                        val original=if(statusRef)null else quoteId?.let{indexed[it]}
+                        val quoted by key(chatId,msg.id,quoteId,statusRef,msg.deleted,msg.viewOnce){
+                            produceState(original,original){
+                                value=original
+                                if(original==null && !quoteId.isNullOrBlank() && !msg.deleted && !msg.viewOnce){
+                                    value=try{if(statusRef)history.statusQuote(msg,quoteId,System.currentTimeMillis())
+                                        else history.quoted(chatId,quoteId)}
+                                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                    catch(_:Exception){null}
+                                    if(statusRef)value?.let{
+                                        kotlinx.coroutines.delay((it.ts+86400000L-System.currentTimeMillis()).coerceAtLeast(0))
+                                        value=null
+                                    }
+                                }
                             }
                         }
-                        val quotedBy=quoted?.let(names::label)?:"Quoted message"
+                        val quotedBy=if(statusRef){
+                            if(msg.fromMe)(chat?.name?:"Contact")+" · Status" else "You · Status"
+                        }else quoted?.let(names::label)?:"Quoted message"
                         Box(Modifier.fillMaxWidth().background(if(msg.id==hit?.id || msg.id==highlight || msg.id in basket)accent.copy(alpha=.23f) else Color.Transparent,RoundedCornerShape(12.dp))){
                             SwipeReply(msg, enabled = job==null && editing == null && !sending && !recording, onReply = { startReply(msg) }) {
                                 MessageBubble(chat,LocalOwnPortrait.current,
                                     msg = pendingReactions[msg.id]?.let{msg.copy(reactions=msg.reactions+"\nlocal:"+it+" ◷")}?:msg, options=o, end=end, author = author, quote = quoted,quoteName=quotedBy,
-                                    hasQuote = !quoteId.isNullOrEmpty(), share={forwarding=msg}, present={m,f->viewingMedia=m to f}, jumpToQuote={if(finding)closeFind();jump=quoteId}, onLongPress = { y ->
+                                    hasQuote = !quoteId.isNullOrEmpty(), share={forwarding=msg}, present={m,f->viewingMedia=m to f}, jumpToQuote={
+                                        if(statusRef && quoteId!=null)scope.launch{
+                                            storyPreview=runCatching{history.statusQuote(msg,quoteId,System.currentTimeMillis())}.getOrNull()
+                                            if(storyPreview==null)ctx.notice("Status no longer available")
+                                        }else{if(finding)closeFind();jump=quoteId}
+                                    },edits={revisionId=msg.id},photo={oneTime=msg}, onLongPress = { y ->
                                         if(job!=null)cancelVisible=!cancelVisible
                                         else{if(finding)closeFind();pressY=y;selected = msg;keyboard?.hide()}
                                     }
@@ -820,6 +858,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
             }
 
+            if(!finding && !tightTyping)PlaybackStrip(Modifier.align(Alignment.TopCenter),cp.header)
             if(!finding && readingEarlier) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.align(Alignment.BottomEnd)){
                 // Avoid rendering an empty, clipped button when the keyboard
                 // leaves less space than a single touch target.
@@ -1118,6 +1157,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             .background(LocalPal.current.surfaceHi.copy(alpha = 0.88f), RoundedCornerShape(30.dp))
                             .padding(vertical = 8.dp)
                     ) {
+                        if(target.edited && !target.deleted && !target.viewOnce)
+                            MessageMenuRow(Icons.Filled.History,"Edit history"){revisionId=target.id;selected=null}
                         if (!target.deleted && !target.viewOnce && !sending && editing == null && !recording)
                             MessageMenuRow(Icons.AutoMirrored.Filled.Reply, "Reply") { startReply(target) }
                         if(o.on("forward",default=true) && !target.deleted && !target.viewOnce && target.kind in setOf("text","image","video","sticker","document","ptt","audio"))
@@ -1278,7 +1319,7 @@ private fun SwipeReply(message: Message, enabled: Boolean, onReply: () -> Unit, 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: Message, options:ExwaPrefs.Options, end:Boolean, author: String?, quote: Message?, quoteName:String, hasQuote: Boolean, jumpToQuote:()->Unit, share:()->Unit, present:(Message,java.io.File)->Unit, onLongPress: (Float) -> Unit) {
+private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: Message, options:ExwaPrefs.Options, end:Boolean, author: String?, quote: Message?, quoteName:String, hasQuote: Boolean, jumpToQuote:()->Unit, edits:()->Unit, photo:()->Unit, share:()->Unit, present:(Message,java.io.File)->Unit, onLongPress: (Float) -> Unit) {
     var y by remember(msg.id){mutableFloatStateOf(0f)}
     val held={onLongPress(y)}
     val mine = msg.fromMe
@@ -1457,14 +1498,22 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                             }
                         }
                         if(msg.kind!="document" && msg.body.isNotBlank()) Text(msg.body,Modifier.padding(start=7.dp,end=7.dp,top=5.dp),color=if(mine) onOut else cp.text,fontSize=size,lineHeight=(size.value+5).sp)
-                    } else Text(
-                        if (msg.viewOnce) "View once" else if(local.isNotBlank()) local else msg.body.ifBlank { HistoryReader.preview(msg.kind,"",false,false) },
+                    }else if(msg.viewOnce && !display.deleted){
+                        val opened=remember(msg.meta){runCatching{JSONObject(msg.meta).optBoolean("opened")}.getOrDefault(false)}
+                        Row(Modifier.combinedClickable(enabled=!mine && !opened,onClick=photo,onLongClick=held)
+                            .padding(vertical=9.dp,horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+                            Icon(Icons.Filled.LooksOne,null,tint=if(mine)onOut else cp.text)
+                            Text(if(opened)"  Opened" else "  View once",color=if(mine)onOut else cp.text,fontSize=size)
+                        }
+                    }else Text(
+                        if(local.isNotBlank()) local else msg.body.ifBlank { HistoryReader.preview(msg.kind,"",false,false) },
                         color = if (mine) onOut else cp.text,
                         fontSize = size,
                         fontFamily=if(options.on("serif")) androidx.compose.ui.text.font.FontFamily.Serif else null,
                         lineHeight = if(options.on("compact")) 17.sp else 21.sp
                     )
-                    if(local.isNotBlank() || msg.edited) Text(if(local.isNotBlank())"Edited locally" else "Edited",
+                    if(!msg.deleted && !msg.viewOnce && (local.isNotBlank() || msg.edited)) Text(if(local.isNotBlank())"Edited locally" else "Edited",
+                        modifier=if(msg.edited)Modifier.combinedClickable(onClick=edits,onLongClick=edits).padding(vertical=3.dp)else Modifier,
                         color=if(mine)onOut else cp.textDim,fontSize=11.sp)
                     if(msg.reactions.isNotBlank() && !msg.deleted && !msg.viewOnce)
                         Text(msg.reactions.lines().map{it.substringAfterLast(':',"")}.filter{it.isNotBlank()}

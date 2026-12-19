@@ -448,6 +448,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     var messageTarget by remember { mutableStateOf<String?>(null) }
     var openChatId by remember { mutableStateOf<String?>(null) }
     var focusPage by remember { mutableStateOf(false) }
+    val selectedPost=androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<String?>(null)}
     var accountPhoto by remember { mutableStateOf("") }
     val stash = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var aiDraft by remember { mutableStateOf<String?>(null) }
@@ -618,11 +619,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.features.LocalMotion provides opts.on("motion",default=true),app.orubus.exwa.ui.screens.LocalIos provides ios,app.orubus.exwa.ui.screens.LocalImmersive provides immersive) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val dark = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
-        val motionEnabled=app.orubus.exwa.features.LocalMotion.current
-        val top by androidx.compose.animation.core.animateDpAsState(
-            if(app.orubus.exwa.ui.screens.NotePlayback.current==null)0.dp else 52.dp,animationSpec=if(motionEnabled)androidx.compose.animation.core.tween(200)
-                else androidx.compose.animation.core.snap(),label="Voice note bar")
-        Box(Modifier.fillMaxSize().padding(top=top).then(if(inChat || focusPage)Modifier else Modifier.displayCutoutPadding())){
+        Box(Modifier.fillMaxSize().then(if(inChat || focusPage)Modifier else Modifier.displayCutoutPadding())){
         when {
             aiDraft != null -> OrubusScreen(prefs, aiDraft.orEmpty()) { aiDraft = null }
             privateList -> app.orubus.exwa.features.FeatureScreen("Hidden chats",{privateList=false}) {
@@ -644,7 +641,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                         0 -> ChatsScreen(opts,rows, chats == null && !unavailable, unavailable, chatListState,
                             chatFilter, { chatFilter = it }, chatQuery, { chatQuery = it },
                             { refreshTick++ }, ::navigateTo, openSettings, drag, ::openResult)
-                        1 -> UpdatesScreen(prefs, openSettings, ::navigateTo,rows.filterNot {opts.concealed(it.id)},accountPhoto,privateAuthors,{focusPage=it}){seed->
+                        1 -> UpdatesScreen(prefs, openSettings, ::navigateTo,rows.filterNot {opts.concealed(it.id)},accountPhoto,privateAuthors,{focusPage=it},selectedPost){seed->
                             statusMode=seed
                         }
                         2 -> CommunitiesScreen(rows, ::navigateTo, openSettings)
@@ -686,7 +683,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             }
         }
         }
-        app.orubus.exwa.ui.screens.PlaybackStrip(Modifier.align(Alignment.TopCenter))
+        if(!inChat && !focusPage && statusMode==null)app.orubus.exwa.ui.screens.PlaybackStrip(Modifier.align(Alignment.TopCenter).statusBarsPadding())
         if(!inChat && !privateList && aiDraft==null && !focusPage)MascotOverlay(drag,rows,opts){aiDraft=it}
         statusMode?.let { mode->
             BackHandler {statusMode=null}

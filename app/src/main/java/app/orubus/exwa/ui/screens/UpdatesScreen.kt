@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
@@ -63,7 +65,7 @@ import org.json.JSONObject
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
-internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit, openChat:(String)->Unit, contacts:List<Chat>,ownPhoto:String,excluded:Set<String>?,fullScreen:(Boolean)->Unit,launchComposer:(StatusSeed)->Unit) {
+internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit, openChat:(String)->Unit, contacts:List<Chat>,ownPhoto:String,excluded:Set<String>?,fullScreen:(Boolean)->Unit,selection:MutableState<String?>,launchComposer:(StatusSeed)->Unit) {
     var loading by remember { mutableStateOf(true) }
     var statuses by remember { mutableStateOf(listOf<Message>()) }
 
@@ -119,8 +121,20 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
             kotlinx.coroutines.delay(60000L)
         }
     }
-    var viewing by remember {mutableStateOf<String?>(null)}
-    var playlist by remember {mutableStateOf(StoryOrder(emptyList(),false))}
+    var activityPost by selection
+    var viewing by rememberSaveable {mutableStateOf<String?>(null)}
+    val strip=rememberLazyListState()
+    val updatesList=rememberLazyListState()
+    val historyList=rememberLazyListState()
+    var anchor by rememberSaveable{mutableStateOf<String?>(null)}
+    var anchorOffset by rememberSaveable{mutableIntStateOf(0)}
+    var anchorIndex by rememberSaveable{mutableIntStateOf(0)}
+    var restoreStrip by rememberSaveable{mutableStateOf(false)}
+    val progressStore=remember(hostContext){StoryProgress(hostContext)}
+    var playlist by rememberSaveable(stateSaver=androidx.compose.runtime.saveable.listSaver<StoryOrder,String>(
+        save={order->listOf(order.retained.toString())+if(order.keys.size<=300)order.keys else emptyList()},
+        restore={keys->StoryOrder(keys.drop(1),keys.first().toBoolean())}
+    )){mutableStateOf(StoryOrder(emptyList(),false))}
     var query by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
     val options=prefs?.options?.collectAsStateWithLifecycle(initialValue=null)?.value ?: return
     var now by remember {mutableLongStateOf(System.currentTimeMillis())}
@@ -160,16 +174,28 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     val feed=remember(live,mutedOnly,muted){if(mutedOnly)muted else live.filterNot{!it.fromMe && options.on("mutedStatus",it.ownerKey())}}
     val groups=remember(feed){storyGroups(feed)}
     val timeline=options.on("timeline")
-    var listOpen by remember{mutableStateOf(false)}
+    var listOpen by rememberSaveable{mutableStateOf(false)}
     var menu by remember{mutableStateOf(false)}
     var privacy by remember{mutableStateOf(false)}
     fun composeStatus(mode:String){
         launchComposer(StatusSeed(if(mode=="media" && !options.on("statusMedia",default=true))"text" else mode))
     }
-    val seen=androidx.compose.runtime.saveable.rememberSaveable(saver=androidx.compose.runtime.saveable.listSaver<androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>, String>(
-        save={it.keys.toList()},restore={keys->mutableStateMapOf<String,Boolean>().apply{keys.forEach{put(it,true)}}})){mutableStateMapOf<String,Boolean>()}
-    val queue=if(viewing==null) emptyList() else remember(playlist,feed,retained){
-        playlist.resolve(if(playlist.retained)retained else feed)
+    val seen=remember{mutableStateMapOf<String,Boolean>()}
+    var restored by remember{mutableStateOf(false)}
+    LaunchedEffect(statuses){
+        if(statuses.isEmpty())return@LaunchedEffect
+        val local=withContext(Dispatchers.IO){progressStore.restore(statuses,System.currentTimeMillis())}
+        local.forEach{seen[it]=true}
+        restored=true
+    }
+    val queue=if(viewing==null) emptyList() else remember(playlist,feed,retained,viewing){
+        if(playlist.keys.isEmpty()){
+            // The host can recreate the tab after opening a notification. Only
+            // restore items still visible to the current account.
+            val allowed=(feed+retained).firstOrNull{it.storyKey()==viewing}
+            if(allowed==null)emptyList() else if(allowed.deleted)listOf(allowed)
+            else groups.firstOrNull{it.first().ownerKey()==allowed.ownerKey()}.orEmpty()
+        }else playlist.resolve(if(playlist.retained)retained else feed)
     }
     val current=viewing?.let {id->queue.firstOrNull{it.storyKey()==id}}
     if(current!=null) {
@@ -198,13 +224,21 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                         catch(_:Exception){ctx.notice("Couldn’t change status alerts.")}
                     }
                 },prefs=prefs,
-                viewed={seen[current.storyKey()]=true},
+                viewed={
+                    if(!current.deleted){
+                        seen[current.storyKey()]=true
+                        progressStore.viewed(current)
+                    }
+                },
                 step=move,
-                close={viewing=null},chat={viewing=null;openChat(current.ownerKey())})
+                close={viewing=null},chat={openChat(current.ownerKey())},
+                activity={viewing=null;activityPost=current.id})
         }
         }
-    }else if(viewing!=null)LaunchedEffect(viewing){viewing=null}
-    if(privacy)StatusPrivacySheet(prefs){privacy=false}
+    }else if(viewing!=null && !loading && !failed && excluded!=null && statuses.isNotEmpty()){
+        LaunchedEffect(viewing){viewing=null}
+    }
+
     var checking by remember{mutableStateOf(false)}
     var diagnostic by remember{mutableStateOf<String?>(null)}
     if(checking){
@@ -238,19 +272,58 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     val green=if(p.dark)Color(0xff21d887) else Color(0xff008748)
     val visible=groups.filter{it.last().displayName().contains(query.trim(),true)}
     val mine=visible.firstOrNull{it.first().fromMe}
-    val others=visible.filterNot{it.first().fromMe}.sortedBy{batch->batch.all{seen[it.storyKey()]==true}}
+    val (fresh,watched)=statusGroups(visible,seen)
+    val others=fresh+watched
+    val stripKeys=buildList{
+        if(query.isBlank() || mine!=null)add("self")
+        addAll(fresh.map{it.first().ownerKey()})
+        if(watched.isNotEmpty())add("viewed-header")
+        addAll(watched.map{it.first().ownerKey()})
+    }
+    LaunchedEffect(viewing,restoreStrip,restored,loading,stripKeys){
+        if(viewing==null && restoreStrip && restored && !loading && stripKeys.isNotEmpty()){
+            val savedIndex=stripKeys.indexOf(anchor)
+            val index=if(savedIndex in 0..anchorIndex)savedIndex else anchorIndex.coerceIn(0,stripKeys.lastIndex)
+            strip.scrollToItem(index,anchorOffset)
+            restoreStrip=false
+        }
+    }
     val matches=retained.filter{it.displayName().contains(query.trim(),true) && mutedOnly==options.on("mutedStatus",it.ownerKey())}
     val channels=contacts.filter{it.id.endsWith("@newsletter") && it.id !in excluded.orEmpty() && it.name.contains(query.trim(),true)}
     fun open(batch:List<Message>){
-        val start=batch.firstOrNull{seen[it.storyKey()]!=true}?:batch.first()
-        playlist=storyOrder(start,visible,seen)
+        if(!listOpen && !mutedOnly){
+            anchorIndex=strip.firstVisibleItemIndex
+            anchorOffset=strip.firstVisibleItemScrollOffset
+            anchor=stripKeys.getOrNull(anchorIndex)
+            restoreStrip=true
+        }
+        val start=batch.lastOrNull{progressStore.position(it)>0L}?:batch.firstOrNull{seen[it.storyKey()]!=true}?:batch.first()
+        val order=storyOrder(start,visible,seen)
+        playlist=if(start.storyKey() in order.keys)order else StoryOrder(listOf(start.storyKey())+order.keys,order.retained)
         viewing=start.storyKey()
     }
+    val own=live.filter{it.fromMe}.sortedBy{it.ts}
+    val activityId=activityPost
+    if(activityId!=null && own.isNotEmpty() && excluded!=null){
+        DisposableEffect(Unit){
+            fullScreen(true)
+            onDispose{fullScreen(false)}
+        }
+        androidx.activity.compose.BackHandler{activityPost=null}
+        StatusActivityPage(own,activityId,reader,options,excluded,prefs,contacts,ownPhoto,request,
+            close={activityPost=null},add={activityPost=null;composeStatus("media")},
+            privacy={privacy=true},chat={activityPost=null;openChat(it)},play={post->
+                activityPost=null;playlist=StoryOrder(own.map{it.storyKey()},false);viewing=post.storyKey()
+            })
+        if(privacy)StatusPrivacySheet(prefs){privacy=false}
+        return
+    }
+    if(privacy)StatusPrivacySheet(prefs){privacy=false}
     fun back(){mutedOnly=false;listOpen=false}
     val expanded=listOpen || mutedOnly
     androidx.activity.compose.BackHandler(enabled=expanded && current==null && !privacy){back()}
     key(expanded,mutedOnly){
-        LazyColumn(Modifier.fillMaxSize().then(if(current==null)Modifier else Modifier.clearAndSetSemantics{}),contentPadding=PaddingValues(bottom=24.dp)){
+        LazyColumn(Modifier.fillMaxSize().then(if(current==null)Modifier else Modifier.clearAndSetSemantics{}),state=if(expanded)historyList else updatesList,contentPadding=PaddingValues(bottom=24.dp)){
             item{
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).height(46.dp),verticalAlignment=Alignment.CenterVertically){
                     if(expanded)IconButton(onClick={back()}){Icon(Icons.Default.ChevronLeft,"Back",Modifier.size(30.dp))}
@@ -259,6 +332,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                             Icon(Icons.Default.MoreHoriz,"Updates menu",Modifier.size(32.dp).background(p.pill,CircleShape).padding(5.dp))
                         }
                         DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                            if(own.isNotEmpty())DropdownMenuItem(text={Text("Status activity")},onClick={menu=false;activityPost=own.last().id})
                             DropdownMenuItem(text={Text("See all updates")},onClick={menu=false;listOpen=true})
                             DropdownMenuItem(text={Text("Status privacy")},onClick={menu=false;privacy=true})
                             DropdownMenuItem(text={Text("Check status connection")},onClick={menu=false;checking=true})
@@ -294,13 +368,24 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                         IconButton(onClick={composeStatus("text")}){Icon(Icons.Default.Edit,"Write status",Modifier.size(32.dp).background(p.pill,CircleShape).padding(7.dp))}
                     }
                     PendingStatuses(prefs){request++}
-                    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    LazyRow(state=strip,contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         if(query.isBlank() || mine!=null)item("self"){
-                            StatusTile(mine?.last(),null,ownPhoto,true,false,request,{if(mine==null)composeStatus("media") else open(mine)}){composeStatus("media")}
+                            StatusTile(mine?.last(),null,ownPhoto,true,false,request,{if(mine==null)composeStatus("media") else activityPost=mine.last().id}){composeStatus("media")}
                         }
-                        items(others,key={it.last().ownerKey()}){batch->
+                        items(fresh,key={it.last().ownerKey()}){batch->
                             val m=batch.last()
-                            StatusTile(m,addressBook[m.ownerKey()],"",false,batch.any{seen[it.storyKey()]!=true},request,{open(batch)}){}
+                            StatusTile(m,addressBook[m.ownerKey()],"",false,true,request,{open(batch)}){}
+                        }
+                        if(watched.isNotEmpty())item("viewed-header"){
+                            Column(Modifier.width(74.dp).height(if(LocalIos.current)182.dp else 160.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                                verticalArrangement=Arrangement.Center){
+                                Icon(Icons.Filled.Visibility,null,tint=p.textDim,modifier=Modifier.size(20.dp))
+                                Text("Viewed",fontSize=13.sp,color=p.textDim,modifier=Modifier.padding(top=6.dp))
+                            }
+                        }
+                        items(watched,key={it.last().ownerKey()}){batch->
+                            val m=batch.last()
+                            StatusTile(m,addressBook[m.ownerKey()],"",false,false,request,{open(batch)}){}
                         }
                     }
                     if(query.isNotBlank() && visible.isEmpty())Text("No matching updates",Modifier.padding(16.dp),color=p.textDim)
@@ -377,8 +462,7 @@ internal fun storyPreviewBudget(m:Message,meta:JSONObject,unmetered:Boolean):Lon
 }
 
 @Composable
-private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen:Boolean,refresh:Int,open:()->Unit,add:()->Unit){
-    val p=LocalPal.current
+internal fun storyCover(m:Message?,refresh:Int):Any?{
     val context=androidx.compose.ui.platform.LocalContext.current
     val meta=remember(m?.meta){runCatching{JSONObject(m?.meta.orEmpty())}.getOrNull()}
     val kind=meta?.optString("mimetype").orEmpty().substringBefore('/')
@@ -413,6 +497,14 @@ private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen
             catch(_:Exception){null}
         }
     }
+    return preview
+}
+
+@Composable
+private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen:Boolean,refresh:Int,open:()->Unit,add:()->Unit){
+    val p=LocalPal.current
+    val kind=remember(m?.meta){runCatching{JSONObject(m?.meta.orEmpty()).optString("mimetype").substringBefore('/')}.getOrNull()}
+    val preview=storyCover(m,refresh)
     val ios=LocalIos.current
     val green=if(ios)Color(0xff1eb55a) else Color(0xff11c976)
     val addTile=self && m==null

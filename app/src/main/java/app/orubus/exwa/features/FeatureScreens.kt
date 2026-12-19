@@ -195,6 +195,9 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     FeatureScreen("Privacy", onBack = onBack) {
+        FeatureRow("Blocked contacts","Manage your linked account’s block list",onClick={onOpen("blocked")}) {
+            Text("›",fontSize=22.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         FeatureRow("Chat receipts","Single, double and blue ticks",onClick={onOpen("receipts")}) {
             Text("›",fontSize=22.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }

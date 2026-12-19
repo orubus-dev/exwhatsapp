@@ -184,6 +184,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
                     copied=0L
                     val item=Uploads.stage(ctx,selected.first(),if(visual && !original)captions[selected.first()] ?: caption else "",
                         once && visual && !original,if(document || original)"document" else "",hd=hd){copied=it}
+                    if(item.optBoolean("converted"))ctx.notice("Video converted for playback. Send as a document to keep the original.")
                     Uploads.queue(ctx,to,item)
                     selected=selected.drop(1);index=0
                     caption=""
@@ -211,8 +212,8 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
                     IconButton(enabled=!busy,onClick={leave()}){Icon(Icons.Filled.Close,"Back",tint=Color.White)}
                     Text(if(selected.size==1)if(typeNow.startsWith("image"))"Photo" else "Video" else (index+1).toString()+" of "+selected.size,
                         Modifier.weight(1f),color=Color.White,fontSize=14.sp,maxLines=1)
-                    if(typeNow.startsWith("image") && !original)IconButton(enabled=!busy,onClick={hd=!hd;ctx.notice(if(hd)"HD photos" else "Standard photos")}){
-                        Icon(Icons.Filled.Hd,"HD photos",tint=if(hd)MaterialTheme.colorScheme.primary else Color.White)
+                    if(!original)IconButton(enabled=!busy,onClick={hd=!hd;ctx.notice(if(hd)"HD photos and videos" else "Standard photos and videos")}){
+                        Icon(Icons.Filled.Hd,"HD photos and videos",tint=if(hd)MaterialTheme.colorScheme.primary else Color.White)
                     }
                     if(selected.size>1)IconButton(enabled=!busy,onClick={
                         captions.remove(current);selected=selected.filterNot{it==current};index=index.coerceAtMost(selected.lastIndex)
@@ -290,7 +291,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
     val galleryContent:@Composable ()->Unit={
         ChatGallery(gallery,batch,::changeBatch,captions,hd,{
             hd=!hd
-            ctx.notice(if(hd)"HD photos" else "Standard photos")
+            ctx.notice(if(hd)"HD photos and videos" else "Standard photos and videos")
         },::dismiss,::capture,::openMediaFiles){items,quick->
             selected=items;index=0;document=false
             if(quick)submit(true)
@@ -466,7 +467,7 @@ private fun ChatGallery(
             }
             IconToggleButton(checked=hd,onCheckedChange={toggleHd()},
                 modifier=if(ios)Modifier.padding(4.dp).size(40.dp).background(LocalPal.current.pill,CircleShape) else Modifier){
-                Icon(Icons.Filled.Hd,"HD photos",tint=if(hd)MaterialTheme.colorScheme.primary else LocalPal.current.text)
+                Icon(Icons.Filled.Hd,"HD photos and videos",tint=if(hd)MaterialTheme.colorScheme.primary else LocalPal.current.text)
             }
         }
         if(ios)Spacer(Modifier.height(6.dp))

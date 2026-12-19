@@ -266,6 +266,7 @@ internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, op
                     }
                     Icon(Icons.Filled.ChevronRight,null)
                 }
+                if(chat!=null && !chat.isGroup)BlockControl(chat.id,name)
             }
         }
     }

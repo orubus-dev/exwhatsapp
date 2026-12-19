@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.storyKey
 import app.orubus.exwa.data.ConversationAuthors
 import app.orubus.exwa.ui.screens.storyReplyLines
 import app.orubus.exwa.ui.screens.composerLines
@@ -1092,6 +1093,51 @@ class HistoryChecks : Instrumentation() {
             }
             check(reader.votes("12@g.us","Q",2).contentEquals(intArrayOf(0,2)))
             out.putString("polls","passed")
+            val clock=System.currentTimeMillis()
+            val testSender="1234567901@s.whatsapp.net"
+            val story=app.orubus.exwa.data.Message("testPost","status@broadcast",true,clock-30000,"Weekend","status")
+            val answer=app.orubus.exwa.data.Message("testAnswer",testSender,false,clock-5000,"Nice")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
+                db.execSQL("CREATE TABLE status_views(post text,viewer text,seen integer)")
+                db.execSQL("CREATE TABLE edit_history(seq integer,mid text,chat text,body text,since_ms integer)")
+                db.execSQL("INSERT INTO messages VALUES('testPost','status@broadcast',1,?,'Weekend','status',0,0,'read','{}','',0,'')",arrayOf(story.ts))
+                val meta=org.json.JSONObject().put("quoted",org.json.JSONObject().put("status",true).put("stanzaId",story.id))
+                db.execSQL("INSERT INTO messages VALUES('testAnswer',?,0,?,'Nice','text',0,0,'read',?,'',1,'')",arrayOf(testSender,answer.ts,meta.toString()))
+                db.execSQL("INSERT INTO edit_history VALUES(1,'testAnswer',?,'Earlier',?)",arrayOf(testSender,clock-20000))
+                db.execSQL("INSERT INTO status_views VALUES('testPost',?,?)",arrayOf(testSender,clock-21000))
+                db.execSQL("INSERT INTO status_views VALUES('testPost','2345@lid',?)",arrayOf(clock-20000))
+            }
+            val policy=app.orubus.exwa.data.ExwaPrefs.Options()
+            val activityRows=reader.activity(listOf(story),setOf("2345@lid"),policy,clock)[story.id]!!.single()
+            check(activityRows.peer==testSender && activityRows.seen==clock-21000 && activityRows.replied==answer.ts)
+            check(reader.activity(listOf(story),emptySet(),policy,clock+86400000L).isEmpty())
+            out.putString("statusActivity","passed")
+            val progressPrefs=app.orubus.exwa.ui.screens.StoryProgress(targetContext)
+            val videoPost=story.copy(id="progress-"+clock,fromMe=false,sender="123@lid")
+            val nextPost=videoPost.copy(id=videoPost.id+"2")
+            val contact=nextPost.copy(sender="342@lid")
+            val ownAndFriends=listOf(listOf(story),listOf(videoPost,nextPost),listOf(contact))
+            val partial=mapOf(videoPost.storyKey() to true)
+            val complete=partial+(nextPost.storyKey() to true)
+            check(app.orubus.exwa.ui.screens.statusGroups(ownAndFriends,partial).second.isEmpty())
+            val groups=app.orubus.exwa.ui.screens.statusGroups(ownAndFriends,complete)
+            check(groups.first.single().single()==contact && groups.second.single().last()==nextPost)
+            progressPrefs.viewed(videoPost)
+            progressPrefs.save(videoPost,13000,17000)
+            val back=app.orubus.exwa.ui.screens.StoryProgress(targetContext)
+            check(back.position(videoPost)==13000L && back.position(nextPost)==0L)
+            check(back.restore(listOf(videoPost,nextPost),clock)==partial.keys)
+            progressPrefs.save(videoPost,16980,17000)
+            check(back.position(videoPost)==0L)
+            check(back.restore(listOf(videoPost,nextPost),clock+86400000L).isEmpty())
+            out.putString("storyPosition","passed")
+            out.putString("viewedGroups","passed")
+            check(reader.statusQuote(answer,story.id,clock)?.body=="Weekend")
+            check(reader.statusQuote(answer,story.id,clock+86400000L)==null && reader.statusQuote(answer.copy(fromMe=true),story.id,clock)==null)
+            out.putString("statusQuote","passed")
+            check(reader.versions(testSender,answer.id).single().body=="Earlier")
+            check(reader.versions("333@lid",answer.id).isEmpty())
+            out.putString("editHistory","passed")
             val source=java.io.File.createTempFile("source",".mp4",targetContext.cacheDir)
             val resized=java.io.File.createTempFile("output",".mp4",targetContext.cacheDir)
             try {
@@ -1106,6 +1152,36 @@ class HistoryChecks : Instrumentation() {
                     check(probe.frameAtTime!=null)
                 } finally {probe.release()}
                 out.putString("video","passed")
+                val helper=app.orubus.exwa.data.VideoUpload
+                check(helper.needsConversion(true,138177863) && helper.needsConversion(false,1000) && !helper.needsConversion(true,1000))
+                val staged=org.json.JSONObject().put("mime","video/mp4")
+                helper.prepare(targetContext,resized,staged,false)
+                check(staged.optInt("height")==480 && staged.optInt("width")>0 && staged.optInt("seconds")>0)
+                check(staged.optString("thumbnail").isNotEmpty() && staged.optString("stagedHash").length==64)
+                val atoms=String(resized.readBytes(),Charsets.ISO_8859_1)
+                check(atoms.indexOf("moov") in 1 until atoms.indexOf("mdat"))
+                check(!helper.fastStart(resized))
+                val hidden=org.json.JSONObject().put("mime","video/mp4").put("once",true)
+                helper.prepare(targetContext,resized,hidden,false)
+                check(!hidden.has("thumbnail") && hidden.optString("stagedHash")==staged.optString("stagedHash"))
+                out.putString("videoCompatibility","passed")
+                // Append a valid sparse free atom to exercise the exact upload size
+                // reported in the field without bundling the original recording.
+                val largeClip=java.io.File.createTempFile("send-",".tmp",targetContext.cacheDir)
+                try{
+                    source.copyTo(largeClip,overwrite=true)
+                    java.io.RandomAccessFile(largeClip,"rw").use{raf->
+                        val padding=138177863L-raf.length()
+                        raf.seek(raf.length());raf.writeInt(padding.toInt());raf.writeBytes("free")
+                        raf.setLength(138177863L)
+                    }
+                    val upload=org.json.JSONObject().put("mime","video/mp4")
+                    helper.prepare(targetContext,largeClip,upload,true)
+                    check(upload.getBoolean("converted") && upload.getInt("seconds")>0 && upload.getInt("width")>0)
+                    check(largeClip.length() in 1 until 138177863L)
+                    check(upload.getString("thumbnail").isNotBlank())
+                    out.putString("largeVideoPreparation","passed")
+                }finally{largeClip.delete()}
             } finally {source.delete();resized.delete()}
         } finally { SQLiteDatabase.deleteDatabase(file) }
     }

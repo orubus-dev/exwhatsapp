@@ -321,7 +321,9 @@ pub(super) async fn deliver_pending(
                     .message_by_id(id)
                     .ok()
                     .flatten()
-                    .filter(|m| m.chat_id == group)
+                    .filter(|m| m.chat_id==group || (m.chat_id=="status@broadcast" && !m.from_me &&
+                        valid_member(group) && strip_device(&m.sender)==group && matches!(change,Some((_,action::Action::React("❤️"|"")))) &&
+                        (0..86400000).contains(&crate::pipeline::now_millis().saturating_sub(m.ts))))
                     .ok_or("Unknown target")?,
             )
         } else {
@@ -374,7 +376,7 @@ pub(super) async fn deliver_pending(
         });
         let ts = crate::pipeline::now_millis();
         let mutation = if let (Some((_, op)), Some(row)) = (change, target.as_ref()) {
-            Some(op.message(row, group, &author, ts)?)
+            Some(op.message(row, &row.chat_id, &author, ts)?)
         } else {
             None
         };
@@ -476,6 +478,7 @@ pub(super) async fn deliver_pending(
                 let info=wmi.message.as_mut().and_then(|m|m.extended_text_message.as_mut())
                     .and_then(|m|m.context_info.as_mut()).ok_or("Missing status quote")?;
                 info.remote_jid=Some("status@broadcast".into());
+                if let Some(media)=quoted_attachment(story){info.quoted_message=Some(Box::new(media));}
             }else{
                 apply_quote(&mut wmi, id, author, body);
                 if let Some(row)=original.as_ref().filter(|m|m.chat_id==group && !m.deleted && !m.view_once){
@@ -517,7 +520,8 @@ pub(super) async fn deliver_pending(
         }
         info!("outgoing: acknowledged");
         if let Some((target_id, op)) = change {
-            let event = op.apply(&db_of(shared), group, target_id, &author)?;
+            let channel=target.as_ref().map(|m|m.chat_id.as_str()).unwrap_or(group);
+            let event = op.apply(&db_of(shared), channel, target_id, &author)?;
             shared.emit("message.update", event);
         } else {
             store_outgoing(
@@ -1029,14 +1033,16 @@ fn expiry_preserves_text_and_media(){
 
 // Only a visual reference travels in a reply. No original file paths or keys.
 fn quoted_attachment(m:&crate::store::MessageRow)->Option<proto::Message>{
-    if m.deleted || m.view_once || !matches!(m.kind.as_str(),"image"|"video"){return None}
+    if m.deleted || m.view_once {return None}
     let meta:serde_json::Value=serde_json::from_str(&m.meta).ok()?;
+    let kind=if m.kind=="status" {meta["mimetype"].as_str()?.split('/').next()?}else{m.kind.as_str()};
+    if !matches!(kind,"image"|"video"){return None}
     if meta["expiration"].as_u64().unwrap_or(0)!=0{return None}
     let jpeg=meta["thumbnail"].as_str().filter(|s|s.len()<=45000)
         .and_then(|s|decode_base64(s).ok()).filter(|b|b.len()<=32768 && b.starts_with(&[255,216,255]));
     let mut out=proto::Message::default();
     let caption=Some(m.body.chars().take(1024).collect());
-    if m.kind=="video" {
+    if kind=="video" {
         out.video_message=Some(proto::VideoMessage{caption,jpeg_thumbnail:jpeg,
             seconds:meta["seconds"].as_u64().and_then(|n|n.try_into().ok()),..Default::default()});
     }else{

@@ -27,7 +27,7 @@ impl Action<'_> {
         if !matches!(self, Self::React(_)) && !row.from_me {
             return Err("Not your message".into());
         }
-        let participant = if chat.ends_with("@g.us") {
+        let participant = if chat.ends_with("@g.us") || chat=="status@broadcast" {
             let id = strip_device(if row.from_me { author } else { &row.sender });
             if !group::valid_member(&id) {
                 return Err("Missing group author".into());
@@ -157,6 +157,23 @@ mod tests {
         assert_eq!(key.from_me, Some(false));
         r.view_once = true;
         assert!(reaction.message(&r, &r.chat_id, "100@lid", 2).is_err());
+    }
+    #[test]
+    fn status_like_targets_the_post_and_can_be_removed(){
+        let db=Store::open(":memory:").unwrap();
+        let mut story=row();
+        story.chat_id="status@broadcast".into();
+        story.kind="status".into();
+        db.insert_message(&story).unwrap();
+        for emoji in ["❤️",""]{
+            let like=Action::React(emoji);
+            let payload=like.message(&story,"status@broadcast","100@lid",2).unwrap();
+            let target=payload.reaction_message.unwrap().key.unwrap();
+            assert_eq!(target.remote_jid.as_deref(),Some("status@broadcast"));
+            assert_eq!(target.participant.as_deref(),Some("101@lid"));
+            like.apply(&db,"status@broadcast",&story.id,"100@lid").unwrap();
+            assert_eq!(db.message_by_id(&story.id).unwrap().unwrap().reactions.is_empty(),emoji.is_empty());
+        }
     }
     #[test]
     fn acknowledged_mutations_reuse_the_target_without_extra_bubbles() {

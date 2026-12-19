@@ -167,6 +167,14 @@ fn unwrap_message(m: &proto::Message, depth: usize, once: &mut bool) -> proto::M
     m.clone()
 }
 
+pub(crate) fn one_time_image(m:&proto::Message)->Option<(proto::ImageMessage,i64)>{
+    let mut once=false;
+    let photo=unwrap_message(m,0,&mut once).image_message?;
+    if !once && !photo.view_once.unwrap_or(false){return None}
+    let timer=photo.context_info.as_ref().and_then(|v|v.expiration).filter(|v|*v>0).unwrap_or(1209600);
+    Some((photo,i64::from(timer.min(1209600))*1000))
+}
+
 pub fn extract_status(m: &proto::Message) -> Extracted {
     extract_message(m)
 }

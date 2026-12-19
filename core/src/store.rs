@@ -76,6 +76,14 @@ impl Store {
                 status TEXT NOT NULL DEFAULT 'sent'
             );
             CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, ts);
+            CREATE TABLE IF NOT EXISTS status_views (
+                post TEXT NOT NULL, viewer TEXT NOT NULL, seen INTEGER NOT NULL,
+                PRIMARY KEY(post,viewer)) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS clear_status_views AFTER DELETE ON messages
+                WHEN OLD.chat_id='status@broadcast' BEGIN DELETE FROM status_views WHERE post=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS revoke_status_views AFTER UPDATE OF deleted ON messages
+                WHEN NEW.deleted<>0 AND NEW.chat_id='status@broadcast' BEGIN DELETE FROM status_views WHERE post=NEW.id; END;
+            DELETE FROM status_views WHERE post NOT IN (SELECT id FROM messages WHERE chat_id='status@broadcast' AND ts>(strftime('%s','now')-86400)*1000);
             CREATE TABLE IF NOT EXISTS message_timers(id TEXT PRIMARY KEY, chat TEXT NOT NULL, due INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS timers_due ON message_timers(due);
             CREATE TRIGGER IF NOT EXISTS drop_timer AFTER DELETE ON messages BEGIN DELETE FROM message_timers WHERE id=OLD.id; END;
@@ -93,11 +101,68 @@ impl Store {
              ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '';",
         );
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS pending_photos (
+             id TEXT PRIMARY KEY, path TEXT NOT NULL, media_key BLOB NOT NULL, digest BLOB NOT NULL, expires INTEGER NOT NULL);
+             DELETE FROM pending_photos WHERE expires<=strftime('%s','now')*1000;
+             CREATE TRIGGER IF NOT EXISTS drop_pending_photo AFTER DELETE ON messages WHEN OLD.view_once<>0
+                BEGIN DELETE FROM pending_photos WHERE id=OLD.id; END;
+             CREATE TRIGGER IF NOT EXISTS revoke_pending_photo AFTER UPDATE OF deleted ON messages WHEN NEW.deleted<>0
+                BEGIN DELETE FROM pending_photos WHERE id=NEW.id; END;
+             CREATE TABLE IF NOT EXISTS edit_history (
+             seq INTEGER PRIMARY KEY, mid TEXT NOT NULL, chat TEXT NOT NULL, body TEXT NOT NULL,
+             since_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS edits_by_message ON edit_history(mid,chat,seq);
+             CREATE TRIGGER IF NOT EXISTS capture_edit BEFORE UPDATE OF body ON messages
+             WHEN NEW.edited=1 AND OLD.body<>NEW.body AND OLD.deleted=0 AND NEW.deleted=0
+               AND OLD.view_once=0 AND NEW.view_once=0 AND OLD.kind='text' AND OLD.chat_id<>'status@broadcast'
+             BEGIN INSERT INTO edit_history(mid,chat,body,since_ms,until_ms)
+               VALUES(OLD.id,OLD.chat_id,OLD.body,COALESCE((SELECT until_ms FROM edit_history
+               WHERE mid=OLD.id AND chat=OLD.chat_id ORDER BY seq DESC LIMIT 1),OLD.ts),
+               CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END;
+             CREATE TRIGGER IF NOT EXISTS forget_edits AFTER DELETE ON messages
+             BEGIN DELETE FROM edit_history WHERE mid=OLD.id; END;
+             CREATE TRIGGER IF NOT EXISTS forget_revoked_edits AFTER UPDATE OF deleted,view_once ON messages
+             WHEN NEW.deleted<>0 OR NEW.view_once<>0 BEGIN DELETE FROM edit_history WHERE mid=OLD.id; END;")?;
         Ok(Store {
             conn,
             submitting: Default::default(),
             msg_counter: AtomicU64::new(1),
         })
+    }
+
+    pub(crate) fn record_view(&self,id:&str,who:&str,seconds:u64,now:i64)->rusqlite::Result<bool>{
+        let Some(seen)=seconds.checked_mul(1000).and_then(|v|i64::try_from(v).ok()) else{return Ok(false)};
+        let viewer=crate::pipeline::strip_device(who);
+        if !crate::session::presence_address(&viewer) || seen<=0 || seen>now+60_000 {return Ok(false)}
+        Ok(self.conn.execute("INSERT INTO status_views(post,viewer,seen)
+            SELECT id,?2,?3 FROM messages WHERE id=?1 AND kind='status' AND chat_id='status@broadcast'
+            AND from_me=1 AND deleted=0 AND view_once=0 AND ts>?4-86400000 AND ts<=?3+60000
+            AND ?3<ts+86400000 AND sender<>?2
+            ON CONFLICT(post,viewer) DO UPDATE SET seen=excluded.seen WHERE excluded.seen<status_views.seen",
+            params![id,viewer,seen,now])?!=0)
+    }
+
+    // Kept separate from chat history, search, quotes, previews, backups and exports.
+    // Only live inbound photos can create a ticket. Never recreate it on history replay.
+    pub(crate) fn pending_photo(&self,id:&str,path:&str,key:&[u8],hash:&[u8],expires:i64)->rusqlite::Result<()>{
+        if key.len()==32 && hash.len()==32 && path.starts_with('/') && path.len()<=4096{
+            self.conn.execute("INSERT OR IGNORE INTO pending_photos SELECT id,?2,?3,?4,?5 FROM messages
+                WHERE id=?1 AND from_me=0 AND view_once=1 AND deleted=0 AND chat_id<>'status@broadcast'",
+                params![id,path,key,hash,expires])?;
+        }
+        Ok(())
+    }
+    pub(crate) fn photo_ticket(&self,chat:&str,id:&str,now:i64)->rusqlite::Result<(String,Vec<u8>,Vec<u8>)>{
+        self.conn.query_row("SELECT p.path,p.media_key,p.digest FROM pending_photos p JOIN messages m ON p.id=m.id
+            WHERE p.id=?1 AND m.chat_id=?2 AND p.expires>?3 AND m.view_once=1 AND m.deleted=0 AND m.from_me=0",
+            params![id,chat,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
+    }
+    pub(crate) fn consume_photo(&self,chat:&str,id:&str,now:i64)->rusqlite::Result<bool>{
+        let tx=self.conn.unchecked_transaction()?;
+        if tx.execute("DELETE FROM pending_photos WHERE id=?1 AND expires>?2",params![id,now])?!=1{return Ok(false)}
+        if tx.execute("UPDATE messages SET meta='{\"opened\":true}' WHERE id=?1 AND chat_id=?2 AND view_once=1 AND deleted=0 AND from_me=0",params![id,chat])?!=1{return Ok(false)}
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn submitting(&mut self,id:&str) {
@@ -380,6 +445,8 @@ impl Store {
                  (messages.status='delivered' AND ?9='sent') THEN messages.status ELSE ?9 END,
                meta = ?10, sender = ?11, edited = ?12, reactions = ?13
              WHERE messages.deleted = 0 AND messages.chat_id = excluded.chat_id
+               AND (messages.edited=0 OR excluded.edited=1 OR excluded.deleted=1)
+               AND (messages.view_once=0 OR excluded.deleted=1)
                AND (excluded.body <> '' OR excluded.kind <> 'text' OR messages.body = '')",
             params![
                 m.id,
@@ -565,6 +632,16 @@ impl Store {
         self.conn.query_row("SELECT coalesce(max(cast(substr(k,8) AS integer)),0)+1
             FROM prefs WHERE k GLOB 'prekey:[0-9]*'",[],|row| row.get(0))
             .map_err(|_| "Prekey cursor".to_string())
+    }
+
+    pub(crate) fn peer_links(&self,id:&str)->(String,String) {
+        if id.ends_with("@lid"){
+            (id.into(),self.load_pref(&format!("number:{id}")).unwrap_or_default())
+        }else{
+            let lid=self.conn.query_row("SELECT substr(k,8) FROM prefs WHERE k LIKE 'number:%@lid' AND v=?1
+                GROUP BY v HAVING count(*)=1",params![id],|r|r.get::<_,String>(0)).unwrap_or_default();
+            (lid,id.into())
+        }
     }
 
     pub fn existing_thread(&self, jid: &str) -> String {
@@ -862,4 +939,43 @@ fn only_due_timed_messages_expire(){
     assert_eq!(db.expire(86401000).unwrap().len(),1);
     assert!(db.message_by_id("ordinary").unwrap().is_some());
     assert!(db.message_by_id("timed").unwrap().is_none());
+}
+
+#[test]
+fn edit_history_deduplicates_and_follows_the_message(){
+    let db=Store::open(":memory:").unwrap();
+    let row=MessageRow{id:"i".into(),chat_id:"1@lid".into(),from_me:false,ts:1,body:"first".into(),
+        kind:"text".into(),deleted:false,view_once:false,status:"read".into(),meta:"{}".into(),sender:"".into(),edited:false,reactions:"".into()};
+    db.insert_message(&row).unwrap();
+    for value in ["second","second","third"] {assert!(db.set_message_body("i",value,true).unwrap());}
+    db.insert_message(&row).unwrap();
+    let texts=||db.conn.query_row("SELECT coalesce(group_concat(body,'/'),'') FROM
+        (SELECT body FROM edit_history WHERE mid='i' ORDER BY seq)",[],|r|r.get::<_,String>(0)).unwrap();
+    assert_eq!(texts(),"first/second");
+    assert_eq!(db.message_by_id("i").unwrap().unwrap().body,"third");
+    db.revoke_message("1@lid","i",true).unwrap();
+    assert_eq!(texts(),"");
+    db.delete_message("i").unwrap();
+    db.insert_message(&row).unwrap();
+    db.set_message_body("i","last",true).unwrap();
+    db.clear_chat("1@lid").unwrap();
+    assert_eq!(texts(),"");
+}
+
+#[test]
+fn photo_ticket_is_scoped_single_use_and_expires(){
+    let db=Store::open(":memory:").unwrap();
+    let row=MessageRow{id:"p".into(),chat_id:"42@lid".into(),from_me:false,ts:1,body:"".into(),
+        kind:"view_once".into(),deleted:false,view_once:true,status:"sent".into(),meta:"{}".into(),sender:"".into(),edited:false,reactions:"".into()};
+    db.insert_message(&row).unwrap();
+    db.pending_photo("p","/photo",&[1;32],&[2;32],400).unwrap();
+    assert!(db.photo_ticket("42@lid","p",100).is_ok());
+    assert!(db.photo_ticket("43@lid","p",100).is_err());
+    assert!(db.photo_ticket("42@lid","p",400).is_err());
+    assert!(!db.consume_photo("43@lid","p",100).unwrap());
+    assert!(db.consume_photo("42@lid","p",100).unwrap());
+    assert!(!db.consume_photo("42@lid","p",100).unwrap());
+    db.insert_message(&row).unwrap();
+    assert!(db.photo_ticket("42@lid","p",100).is_err());
+    assert!(db.message_by_id("p").unwrap().unwrap().meta.contains("opened"));
 }

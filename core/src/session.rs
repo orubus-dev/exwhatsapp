@@ -2045,7 +2045,7 @@ pub async fn send_voice(shared: &Arc<Shared>, to: &str, seconds: u32, bytes: Vec
     if !bytes.starts_with(b"OggS") || !bytes.windows(8).take(128).any(|w| w == b"OpusHead") {
         return Err("Expected Opus audio".into());
     }
-    send_upload(shared,to,std::io::Cursor::new(bytes),"voice","audio/ogg; codecs=opus".into(),seconds,"".into(),"".into(),false,None,0,String::new()).await
+    send_upload(shared,to,std::io::Cursor::new(bytes),"voice","audio/ogg; codecs=opus".into(),seconds,"".into(),"".into(),false,None,0,String::new(),VideoInfo::default()).await
 }
 
 pub async fn status_check(shared:&Arc<Shared>,params:&serde_json::Value)->Result<serde_json::Value,String>{
@@ -2094,7 +2094,7 @@ pub async fn compose(shared:&Arc<Shared>, params:&serde_json::Value, story:bool)
     };
     if !valid || mime.len()>100 || mime.contains(['\r','\n']) {return Err("Unsupported file".into());}
     let ack=send_upload(shared,to,source,kind,mime.into(),params["seconds"].as_u64().unwrap_or(0).min(86400) as u32,
-        text.into(),val("name").chars().take(128).collect(),once,audience,params["expiration"].as_u64().unwrap_or(0) as u32,val("stagedHash").to_string()).await?;
+        text.into(),val("name").chars().take(128).collect(),once,audience,params["expiration"].as_u64().unwrap_or(0) as u32,val("stagedHash").to_string(),VideoInfo::parse(params,once)).await?;
     // The outbox will delete its staging file on success. Keep the exact sent
     // file for normal chat playback without downloading a second copy.
     if !once && !story && matches!(kind,"image"|"video"|"document") {
@@ -2155,8 +2155,19 @@ fn sent_media_uses_acknowledged_file_only_for_ordinary_chats(){
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[derive(Default)]
+struct VideoInfo {width:Option<u32>,height:Option<u32>,preview:Option<Vec<u8>>}
+impl VideoInfo {
+    fn parse(p:&serde_json::Value,once:bool)->Self{
+        let dim=|key:&str|p[key].as_u64().filter(|v|(1..=65535).contains(v)).map(|v|v as u32);
+        let preview=p["thumbnail"].as_str().filter(|v|!once && v.len()<=44000)
+            .and_then(|v|decode_base64(v).ok()).filter(|b|b.len()<=32768 && b.starts_with(&[255,216,255]));
+        Self{width:dim("width"),height:dim("height"),preview}
+    }
+}
+
 async fn send_upload(shared:&Arc<Shared>,to:&str,source:impl std::io::Read+Send+'static,kind:&str,mime:String,seconds:u32,
-    caption:String,name:String,once:bool,audience:Option<Vec<String>>,expiration:u32,expected_hash:String) -> Result<serde_json::Value,String>{
+    caption:String,name:String,once:bool,audience:Option<Vec<String>>,expiration:u32,expected_hash:String,video:VideoInfo) -> Result<serde_json::Value,String>{
     if !identity_ready(&load_creds(shared)) {return Err("Repair link".into());}
     if audience.is_none() && !group::valid_member(to) && (!to.ends_with("@g.us") || db_of(shared).list_chat_row(to).is_none()){
         return Err("Unknown chat".into());
@@ -2214,7 +2225,7 @@ async fn send_upload(shared:&Arc<Shared>,to:&str,source:impl std::io::Read+Send+
         }};}
         match kind{
             "image"=>msg.image_message=Some(proto::ImageMessage{caption:Some(caption),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(ImageMessage)}),
-            "video"=>msg.video_message=Some(proto::VideoMessage{caption:Some(caption),seconds:Some(seconds),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(VideoMessage)}),
+            "video"=>msg.video_message=Some(proto::VideoMessage{width:video.width,height:video.height,jpeg_thumbnail:video.preview,caption:Some(caption),seconds:Some(seconds),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(VideoMessage)}),
             "document"=>msg.document_message=Some(proto::DocumentMessage{file_name:Some(name),..file!(DocumentMessage)}),
             "sticker"=>msg.sticker_message=Some(file!(StickerMessage)),
             _=>msg.audio_message=Some(proto::AudioMessage{ptt:Some(kind=="voice"),mimetype:Some(mime),..audio}),
@@ -2994,8 +3005,12 @@ async fn process_decrypted(
         let target = ext.meta.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
         if !target.is_empty() {
             let db = db_of(shared);
-            if !db.message_by_id(target).ok().flatten().is_some_and(|row|
-                row.chat_id==chat_id && !row.deleted && !row.view_once) { return Ok(()); }
+            let Some(row)=db.message_by_id(target).ok().flatten() else{return Ok(())};
+            let story_like=ext.meta["targetChat"]=="status@broadcast" && row.chat_id=="status@broadcast"
+                && row.from_me && !from_me && group::valid_member(&crate::pipeline::strip_device(&author))
+                && (0..86400000).contains(&crate::pipeline::now_millis().saturating_sub(row.ts));
+            if row.deleted || row.view_once || (row.chat_id!=chat_id && !story_like){return Ok(())}
+            let chat_id=&row.chat_id;
             db.add_reaction(target, &crate::pipeline::strip_device(&author), &ext.body).ok();
             let reactions = db.message_by_id(&target).ok().flatten().map(|m| m.reactions).unwrap_or_default();
             shared.emit("message.update", json!({
@@ -3044,6 +3059,13 @@ async fn process_decrypted(
         let duplicate = db.message_by_id(&msg_id).ok().flatten().is_some();
         if !duplicate {
             db.insert_message(&row).map_err(|_| "Failed to save message".to_string())?;
+            if row.view_once && !from_me && !mref.is_status{
+                if let Some((pic,lifetime))=crate::pipeline::one_time_image(&inner){
+                    if let (Some(path),Some(key),Some(digest))=(pic.direct_path,pic.media_key,pic.file_sha256){
+                        db.pending_photo(&row.id,&path,&key,&digest,row.ts.saturating_add(lifetime)).ok();
+                    }
+                }
+            }
             if !from_me && !mref.is_status {
                 db.bump_unread(&chat_id).ok();
             }
@@ -3234,6 +3256,7 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                     };
                     let db = db_of(&shared);
                     db.insert_message(&row).ok();
+                    if is_status_chat && fm {sync_views(&db,&id,&w,crate::pipeline::now_millis()).ok();}
                     msg_count += 1;
                 }
             }
@@ -3264,8 +3287,58 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
     }
 }
 
+fn status_views(db:&crate::store::Store,node:&proto::Node,now:i64)->rusqlite::Result<bool>{
+    if !matches!(node.attr("type"),Some("read"|"played")) {return Ok(false)}
+    let mut changed=false;
+    let mut record=|id:&str,who:&str,t:Option<&str>|->rusqlite::Result<()>{
+        if !id.is_empty() && id.len()<=256 {
+            if let Some(time)=t.and_then(|v|v.parse().ok()){
+                changed|=db.record_view(id,who,time,now)?;
+            }
+        }
+        Ok(())
+    };
+    if node.attr("from")==Some("status@broadcast") {
+        for batch in node.children().iter().filter(|n|n.tag=="participants").take(1024){
+            if let Some(id)=batch.attr("key"){
+                for person in batch.children().iter().filter(|n|n.tag=="user").take(4096){
+                    record(id,person.attr("jid").unwrap_or(""),person.attr("t"))?;
+                }
+            }
+        }
+    }
+    let who=match node.attr("from"){
+        Some("status@broadcast")=>node.attr("participant"),
+        Some(peer) if node.attr("class")==Some("status")=>Some(peer),
+        _=>None
+    };
+    if let Some(who)=who{
+        record(node.attr("id").unwrap_or(""),who,node.attr("t"))?;
+        for item in node.child("list").into_iter().flat_map(|n|n.children()).filter(|n|n.tag=="item").take(1024){
+            record(item.attr("id").unwrap_or(""),who,item.attr("t").or_else(||node.attr("t")))?;
+        }
+    }
+    Ok(changed)
+}
+
+fn sync_views(db:&crate::store::Store,id:&str,w:&proto::WebMessageInfo,now:i64)->rusqlite::Result<()>{
+    for v in &w.user_receipt{
+        if let (Some(peer),Some(time))=(&v.user_jid,v.read_ts.filter(|v|*v>0).or(v.played_ts)){
+            db.record_view(id,peer,time,now)?;
+        }
+    }
+    Ok(())
+}
+
 /// Inbound receipts → our outgoing message statuses.
 fn handle_receipt(shared: &Arc<Shared>, node: &proto::Node) {
+    // A Status has multiple independent viewers. The aggregate read state
+    // cannot short circuit processing, even when a batch has no top-level ID.
+    if node.attr("from")==Some("status@broadcast") || node.attr("class")==Some("status"){
+        if status_views(&db_of(shared),node,crate::pipeline::now_millis()).unwrap_or(false){
+            shared.emit("status.activity",json!({}));
+        }
+    }
     let id = node.attr("id").unwrap_or("").to_string();
     if id.is_empty() { return; }
     let rtype = node.attr("type").unwrap_or("");
@@ -3551,8 +3624,12 @@ fn import_status_history(db:&crate::store::Store, sync:&proto::HistorySync, now:
         let direct=crate::pipeline::strip_device(remote);
         if !remote.is_empty() && remote!="status@broadcast" && !group::valid_member(&direct){continue;}
         let Some(ts)=seconds.checked_mul(1000).and_then(|t| i64::try_from(t).ok()) else {continue};
-        if ts<=now-86_400_000 || ts>now+60_000 || db.message_by_id(id)?.is_some(){continue;}
+        if ts<=now-86_400_000 || ts>now+60_000 {continue;}
         let from_me=key.from_me.unwrap_or(false);
+        if db.message_by_id(id)?.is_some(){
+            if from_me{sync_views(db,id,row,now)?;}
+            continue;
+        }
         // Some statusV3 history items identify the poster in the direct JID.
         // Accept this only inside the dedicated status collection.
         let author=key.participant.as_deref().filter(|s| !s.is_empty())
@@ -3568,6 +3645,7 @@ fn import_status_history(db:&crate::store::Store, sync:&proto::HistorySync, now:
             kind:"status".into(),deleted:false,view_once:false,status:"delivered".into(),
             meta:data.meta.to_string(),sender,edited:false,reactions:String::new()
         })?;
+        if from_me{sync_views(db,id,row,now)?;}
         count+=1;
     }
     Ok(count)
@@ -3593,3 +3671,44 @@ fn transferred_statuses_keep_distinct_people_and_expire(){
     assert_eq!(rows[0].sender,"12025550122@s.whatsapp.net");
     assert_ne!(rows[0].sender,rows[1].sender);
 }
+
+#[test]
+fn separate_status_views_and_linked_history(){
+    use prost::Message;
+    use proto::Node;
+    let db=crate::store::Store::open(":memory:").unwrap();
+    let now=120_000_000;
+    let mut row=crate::store::MessageRow{id:"post".into(),chat_id:"status@broadcast".into(),kind:"status".into(),
+        from_me:true,ts:now-100_000,deleted:false,view_once:false,edited:false,body:"hello".into(),
+        sender:String::new(),reactions:String::new(),status:"read".into(),meta:"{}".into()};
+    db.insert_message(&row).unwrap();
+    let receipt=Node::new("receipt",vec![("type","read"),("id","post"),("from","status@broadcast"),("participant","23:2@lid"),("t","119970")]);
+    assert!(status_views(&db,&receipt,now).unwrap());
+    assert!(!status_views(&db,&receipt,now).unwrap());
+    let mut batch=Node::new("receipt",vec![("type","read"),("from","status@broadcast")]);
+    let mut users=Node::new("participants",vec![("key","post")]);
+    users.content=proto::NodeContent::Children(vec![Node::new("user",vec![("jid","24@lid"),("t","119980")])]);
+    batch.content=proto::NodeContent::Children(vec![users]);
+    assert!(status_views(&db,&batch,now).unwrap());
+    assert!(!db.record_view("post","24@lid",119981,now).unwrap());
+    assert!(!db.record_view("post","25@lid",119981,now+86400000).unwrap());
+    assert!(!db.record_view("post","bad@g.us",119981,now).unwrap());
+    let v=proto::UserReceipt::decode(&[10u8,6,50,54,64,108,105,100,24,192,169,7,42,1,49][..]).unwrap();
+    assert_eq!(v.read_ts,Some(120000));
+    let w=proto::WebMessageInfo{user_receipt:vec![v],..Default::default()};
+    sync_views(&db,"post",&w,now).unwrap();
+    assert!(!db.record_view("post","26@lid",120000,now).unwrap());
+    row.id="other".into();row.from_me=false;db.insert_message(&row).unwrap();
+    assert!(!db.record_view("other","24@lid",119981,now).unwrap());
+}
+#[test]
+fn video_metadata_does_not_expose_once(){
+    let data=json!({"width":720,"height":1280,"thumbnail":crate::pipeline::b64(&[255,216,255,0])});
+    let info=VideoInfo::parse(&data,false);
+    assert_eq!((info.width,info.height),(Some(720),Some(1280)));
+    assert!(info.preview.is_some());
+    assert!(VideoInfo::parse(&data,true).preview.is_none());
+}
+
+mod blocks;
+pub(crate) use blocks::blocklist;
