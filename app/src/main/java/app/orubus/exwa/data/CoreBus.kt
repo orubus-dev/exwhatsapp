@@ -1,5 +1,9 @@
 package app.orubus.exwa.data
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import app.orubus.exwa.Accounts
 
 import android.content.Context
@@ -86,10 +90,16 @@ object CoreBus {
      * port file the engine keeps fresh and attach when it is new. Cheap,
      * idempotent, safe to call every status cycle.
      */
+    private val portRefresh=Mutex()
+
     suspend fun ensureEngineSocket() {
         val ctx = appCtx ?: return
-        val (port, key) = withContext(Dispatchers.IO) { readEnginePort(ctx) }
-        useEnginePort(port, key)
+        // Serialize the read and adoption together. An older startup read
+        // must never detach a socket already opened by a later request.
+        portRefresh.withLock {
+            val (port, key) = withContext(Dispatchers.IO) { readEnginePort(ctx) }
+            useEnginePort(port, key)
+        }
     }
 
     @Synchronized
@@ -106,7 +116,10 @@ object CoreBus {
         attach(ExwaSocket(port,key))
     }
 
-    suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {
+    suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject =
+        withPingRecovery(method) { requestOnce(method,params) }
+
+    private suspend fun requestOnce(method:String,params:JSONObject):JSONObject {
         // The engine runs in a separate process and publishes its port only
         // after the native server is listening. Wait for both that port and
         // the WebSocket handshake instead of failing the first UI request.
@@ -148,4 +161,16 @@ object CoreBus {
             }
         }
     }
+}
+
+// Only a read-only health probe can be replayed. A cancelled write may have
+// reached the engine even if the former socket never returned its response.
+internal suspend fun <T> withPingRecovery(method:String, attempt:suspend ()->T):T {
+    try {
+        return attempt()
+    } catch (stopped:SocketStopped) {
+        if (method!="ping") throw stopped
+        currentCoroutineContext().ensureActive()
+    }
+    return attempt()
 }

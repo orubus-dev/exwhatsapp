@@ -26,11 +26,29 @@ internal fun Modifier.behindControls(top:Dp,bottom:Dp)=layout{child,limits->
 }
 
 @Composable
-internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp):Modifier{
+internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackground:Color?=null):Modifier{
     if(top==0.dp && bottom==0.dp)return this
     val motion=LocalMotion.current
     val moving by animateFloatAsState(if(motion && state.isScrollInProgress)1f else 0f,
         animationSpec=tween(if(state.isScrollInProgress)110 else 210),label="Scroll softness")
+    // On Android 8–11 a flat inbox can be faded with two short gradients.
+    // This avoids compositing a full-screen texture on every scroll frame.
+    // Photos, patterned wallpapers and real blur still use the layered mask.
+    if (Build.VERSION.SDK_INT < 31 && flatBackground != null && flatBackground.alpha == 1f) {
+        return drawWithCache {
+            val h = size.height
+            val extra = (11f+moving*7f).dp.toPx()
+            val upper = if(top>0.dp) minOf(top.toPx()+extra,h*.46f) else 0f
+            val lower = if(bottom>0.dp) minOf(bottom.toPx()+extra,h*.46f) else 0f
+            val head = if (upper>=1f) fadeBrush(0f,upper,false,flatBackground) else null
+            val foot = if (lower>=1f) fadeBrush(h,h-lower,false,flatBackground) else null
+            onDrawWithContent {
+                drawContent()
+                if(head!=null) clipRect(0f,0f,size.width,upper) { drawRect(head) }
+                if(foot!=null) clipRect(0f,h-lower,size.width,h) { drawRect(foot) }
+            }
+        }
+    }
     val list=rememberGraphicsLayer()
     val upper=rememberGraphicsLayer()
     val lower=rememberGraphicsLayer()
@@ -56,11 +74,7 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp):Modifier{
                 val end=start+length
                 val y0=if(flip)end else start
                 val y1=if(flip)start else end
-                val alpha=Brush.verticalGradient(
-                    0f to Color.Transparent,.40f to Color.Black.copy(if(blur==null).025f else .07f),
-                    .63f to Color.Black.copy(if(blur==null).075f else .17f),.78f to Color.Black.copy(.3f),
-                    .89f to Color.Black.copy(.76f),1f to Color.Black,
-                    startY=y0,endY=y1)
+                val alpha=fadeBrush(y0,y1,blur!=null,null)
                 clipRect(0f,start,w,end){
                     if(blur!=null){
                         val layer=if(flip)lower else upper
@@ -81,3 +95,18 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp):Modifier{
         }
     }
 }
+
+// For an opaque background, covering content with (1 - opacity) gives the
+// same result as masking it with opacity and compositing it over that surface.
+internal fun fadeColor(opacity:Float, surface:Color?):Color =
+    surface?.copy(alpha=1f-opacity) ?: Color.Black.copy(alpha=opacity)
+
+private fun fadeBrush(from:Float,to:Float,blur:Boolean,surface:Color?) =
+    Brush.verticalGradient(
+        0f to fadeColor(0f,surface),
+        .40f to fadeColor(if(blur).07f else .025f,surface),
+        .63f to fadeColor(if(blur).17f else .075f,surface),
+        .78f to fadeColor(.30f,surface),
+        .89f to fadeColor(.76f,surface),
+        1f to fadeColor(1f,surface),
+        startY=from,endY=to)

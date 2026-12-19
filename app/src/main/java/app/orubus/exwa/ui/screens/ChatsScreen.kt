@@ -419,7 +419,8 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize().chatFade(listState,if(ios && listState.canScrollBackward)10.dp else 0.dp,
-                    if(ios || collection!=null)74.dp else 0.dp),state=listState,contentPadding=PaddingValues(bottom=96.dp)) {
+                    if(ios || collection!=null)74.dp else 0.dp,
+                    flatBackground=if(collection==null || !compactHeight)p.bg else null),state=listState,contentPadding=PaddingValues(bottom=96.dp)) {
                     items(shown, key = { it.id }) { chat ->
                         val fl = (locals[chat.id] ?: ChatLocal.Flags()).copy(
                             pinned = chat.pinned, muted = options.muteUntil(chat.id,chat.muted || locals[chat.id]?.muted==true)>muteNow, archived = chat.archived, favorite = chat.favorite)

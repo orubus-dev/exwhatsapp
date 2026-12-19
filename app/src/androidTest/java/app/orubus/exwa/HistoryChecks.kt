@@ -1,5 +1,8 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.data.withPingRecovery
+import app.orubus.exwa.data.SocketStopped
+import app.orubus.exwa.ui.screens.fadeColor
 import app.orubus.exwa.ui.screens.compactForwardSearch
 import app.orubus.exwa.ui.screens.ForwardTarget
 import app.orubus.exwa.ui.screens.forwardTargets
@@ -206,6 +209,34 @@ class HistoryChecks : Instrumentation() {
             }
             check(receiptBlue(false,true)!=receiptBlue(false,false))
             out.putString("mediaContrast","passed")
+            for (surface in listOf(androidx.compose.ui.graphics.Color(0xff190e21),androidx.compose.ui.graphics.Color(0xffeef7fa))) {
+                val ink=androidx.compose.ui.graphics.Color(0xff8077bb)
+                for (opacity in listOf(0f,.025f,.075f,.3f,.76f,1f)) {
+                    val direct=fadeColor(opacity,surface).compositeOver(ink)
+                    val masked=ink.copy(alpha=fadeColor(opacity,null).alpha).compositeOver(surface)
+                    check(kotlin.math.abs(direct.red-masked.red)<.01f &&
+                        kotlin.math.abs(direct.green-masked.green)<.01f &&
+                        kotlin.math.abs(direct.blue-masked.blue)<.01f)
+                }
+            }
+            out.putString("flatInboxFade","passed")
+            runBlocking {
+                var attempts=0
+                val response=withPingRecovery("ping"){if(++attempts==1) throw SocketStopped() else "ready"}
+                check(response=="ready" && attempts==2)
+                attempts=0
+                check(runCatching { withPingRecovery<Unit>("ping"){attempts++; throw SocketStopped()} }.isFailure && attempts==2)
+                for (method in listOf("messages.send","status.post","messages.media")) {
+                    attempts=0
+                    check(runCatching {withPingRecovery<Unit>(method){attempts++; throw SocketStopped()} }.isFailure)
+                    check(attempts==1)
+                }
+                attempts=0
+                check(runCatching {withPingRecovery<Unit>("ping"){
+                    attempts++; throw kotlinx.coroutines.CancellationException("Caller cancelled")
+                }}.isFailure && attempts==1)
+            }
+            out.putString("pingRecovery","passed")
         }
         run {
             val pkg = "app.orubus.exwa"

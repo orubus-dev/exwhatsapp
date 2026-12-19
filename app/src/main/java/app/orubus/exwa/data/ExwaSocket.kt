@@ -63,7 +63,7 @@ class ExwaSocket(val port: Int, internal val ipcKey: String) {
     fun stop() {
         shouldRun = false
         runCatching { ws?.close(1000, "client stopping") }
-        pending.values.forEach { it.cancel() }
+        pending.values.forEach { it.cancel(SocketStopped()) }
         pending.clear()
         ws = null
         scope.cancel()
@@ -164,3 +164,5 @@ class ExwaSocket(val port: Int, internal val ipcKey: String) {
         }
     }
 }
+
+internal class SocketStopped : kotlinx.coroutines.CancellationException("Engine socket stopped")
