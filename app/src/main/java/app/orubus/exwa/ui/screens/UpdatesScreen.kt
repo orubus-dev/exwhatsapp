@@ -120,6 +120,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         }
     }
     var viewing by remember {mutableStateOf<String?>(null)}
+    var playlist by remember {mutableStateOf(StoryOrder(emptyList(),false))}
     var query by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
     val options=prefs?.options?.collectAsStateWithLifecycle(initialValue=null)?.value ?: return
     var now by remember {mutableLongStateOf(System.currentTimeMillis())}
@@ -172,16 +173,20 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     }
     val seen=androidx.compose.runtime.saveable.rememberSaveable(saver=androidx.compose.runtime.saveable.listSaver<androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>, String>(
         save={it.keys.toList()},restore={keys->mutableStateMapOf<String,Boolean>().apply{keys.forEach{put(it,true)}}})){mutableStateMapOf<String,Boolean>()}
-    val current=viewing?.let {id->(feed+retained).firstOrNull{it.storyKey()==id}}
+    val queue=if(viewing==null) emptyList() else remember(playlist,feed,retained){
+        playlist.resolve(if(playlist.retained)retained else feed)
+    }
+    val current=viewing?.let {id->queue.firstOrNull{it.storyKey()==id}}
     if(current!=null) {
         DisposableEffect(Unit){
             fullScreen(true)
             onDispose{fullScreen(false)}
         }
-        val queue=if(current.deleted)listOf(current) else groups.flatten()
-        val stories=if(current.deleted)listOf(current) else groups.first{it.first().ownerKey()==current.ownerKey()}
+        val stories=remember(queue,current.ownerKey()){queue.filter{it.ownerKey()==current.ownerKey()}}
         val index=queue.indexOf(current)
-        val move:(Int)->Unit={delta->viewing=queue.getOrNull(index+delta)?.storyKey()}
+        val move:(Int)->Unit={delta->
+            if(viewing==current.storyKey())viewing=queue.getOrNull(index+delta)?.storyKey()
+        }
         StoryViewport(options.on("statusHoldSpeed",default=true),move){gestures->
         key(current.storyKey()){
             StoryPage(gestures,current,stories.indexOf(current),stories.size,options,addressBook[current.ownerKey()],
@@ -241,7 +246,11 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     val others=visible.filterNot{it.first().fromMe}.sortedBy{batch->batch.all{seen[it.storyKey()]==true}}
     val matches=retained.filter{it.displayName().contains(query.trim(),true) && mutedOnly==options.on("mutedStatus",it.ownerKey())}
     val channels=contacts.filter{it.id.endsWith("@newsletter") && it.id !in excluded.orEmpty() && it.name.contains(query.trim(),true)}
-    fun open(batch:List<Message>){viewing=(batch.firstOrNull{seen[it.storyKey()]!=true}?:batch.first()).storyKey()}
+    fun open(batch:List<Message>){
+        val start=batch.firstOrNull{seen[it.storyKey()]!=true}?:batch.first()
+        playlist=storyOrder(start,visible,seen)
+        viewing=start.storyKey()
+    }
     fun back(){mutedOnly=false;listOpen=false}
     val expanded=listOpen || mutedOnly
     androidx.activity.compose.BackHandler(enabled=expanded && current==null && !privacy){back()}
@@ -444,6 +453,30 @@ internal fun Message.storyKey()=ownerKey()+":"+id
 internal fun Message.displayName()=if(fromMe)"My status" else if(sender.isBlank())"Unknown contact" else HistoryReader.title(ownerKey(),senderName)
 internal fun storyGroups(rows:List<Message>)=rows.distinctBy{it.storyKey()}.groupBy{it.ownerKey()}.values
     .map{it.sortedBy{m->m.ts}}.sortedByDescending {it.last().ts}
+// Capture only the order selected in Updates. Refresh the actual items from
+// the permitted feed so a revoked, expired or hidden post cannot play later.
+internal data class StoryOrder(val keys:List<String>,val retained:Boolean) {
+    fun resolve(feed:List<Message>):List<Message>{
+        val available=feed.filter{it.deleted==retained}.associateBy{it.storyKey()}
+        return keys.mapNotNull(available::get)
+    }
+}
+
+internal fun storyOrder(start:Message, visible:List<List<Message>>, seen:Map<String,Boolean>):StoryOrder {
+    if(start.deleted)return StoryOrder(listOf(start.storyKey()),true)
+    fun viewed(batch:List<Message>)=batch.all{seen[it.storyKey()]==true}
+    val selected=visible.firstOrNull{it.first().ownerKey()==start.ownerKey()}
+        ?:return StoryOrder(emptyList(),false)
+    val replay=viewed(selected)
+    val keys=visible.asSequence()
+        .filter{it.first().fromMe==start.fromMe && viewed(it)==replay}
+        .flatMap{batch->
+            if(replay || batch===selected)batch.asSequence()
+            else batch.asSequence().filterNot{seen[it.storyKey()]==true}
+        }.map{it.storyKey()}.toList()
+    return StoryOrder(keys,false)
+}
+
 internal fun storyColor(m:Message)=listOf(Color(0xFF214E52),Color(0xFF55407A),Color(0xFF883E4B),
     Color(0xFF305178),Color(0xFF165744))[Math.floorMod(m.ownerKey().hashCode(),5)]
 

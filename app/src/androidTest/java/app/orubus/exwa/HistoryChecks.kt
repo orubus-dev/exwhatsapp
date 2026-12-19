@@ -74,6 +74,8 @@ class HistoryChecks : Instrumentation() {
         val middle=first.copy(id="two",ts=now-500,sender="102@s.whatsapp.net",body="B1")
         val latest=first.copy(id="three",ts=now,sender="101@s.whatsapp.net",body="A2")
         val byPerson=storyGroups(listOf(latest,first,middle,latest))
+        checkStoryOrder(first,latest,middle)
+        out.putString("statusPlaybackOrder","passed")
         check(byPerson.size==2 && byPerson[0]==listOf(first,latest) && byPerson[1]==listOf(middle))
         check(storyGroups(listOf(latest.copy(fromMe=true),middle.copy(fromMe=true))).size==1)
         check(storyGroups(listOf(first.copy(sender=""),middle.copy(sender=""))).size==2)
@@ -1094,4 +1096,26 @@ class HistoryChecks : Instrumentation() {
             finish(Activity.RESULT_CANCELED,out)
         }
     }
+}
+
+private fun checkStoryOrder(a:Message,b:Message,c:Message){
+    val own=b.copy(fromMe=true)
+    val more=c.copy(id="another",ts=b.ts+10)
+    val all=listOf(a,b,c,own)
+    val batches=storyGroups(all)
+    val seen=mutableMapOf<String,Boolean>()
+    val session=storyOrder(a,batches,seen)
+    seen[a.storyKey()]=true
+    seen[b.storyKey()]=true
+    val updated=c.copy(senderName="New name")
+    check(session.resolve(listOf(more,updated,b,own,a))==listOf(a,b,updated))
+    check(session.resolve(listOf(c,b.copy(deleted=true)))==listOf(c))
+    check(storyOrder(a,listOf(listOf(a,b)),emptyMap()).resolve(all)==listOf(a,b))
+    check(storyOrder(own,batches,seen).resolve(all)==listOf(own))
+    check(storyOrder(c,batches,seen).resolve(all)==listOf(c))
+    check(storyOrder(a,batches,seen).resolve(all)==listOf(a,b))
+    val removed=b.copy(deleted=true)
+    check(storyOrder(removed,batches,seen).resolve(all+removed)==listOf(removed))
+    check(storyOrder(a,listOf(listOf(a,b),listOf(c,more)),mapOf(c.storyKey() to true))
+        .resolve(all+more)==listOf(a,b,more))
 }
