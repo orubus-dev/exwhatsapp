@@ -152,6 +152,11 @@ class HistoryChecks : Instrumentation() {
             }
         }
         out.putString("assistantDropBounds","passed")
+        check(showDockLabels(1f, 138, 138))
+        check(!showDockLabels(1.3f, 138, 139))
+        check(!showDockLabels(1.8f, 240, 140))
+        check(!showDockLabels(1f, 200, 0))
+        out.putString("adaptiveDockLabels","passed")
         run {
             val pkg = "app.orubus.exwa"
             val second = "app.orubus.whatsapp"

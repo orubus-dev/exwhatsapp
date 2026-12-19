@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.IntOffset
 import app.orubus.exwa.ui.screens.pageEntrance
@@ -767,7 +768,7 @@ private fun FloatingTabBar(
                 }.coerceIn(0,scroll.maxValue)
                 if(motion)scroll.animateScrollTo(to) else scroll.scrollTo(to)
             }
-            val labels = showLabels && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.45f
+            val labels = showLabels && labelsFit(tabs, itemW, if(itemW<62.dp)10.sp else 11.sp)
             val tabH = if(labels) 58.dp else 52.dp
             val blobX = animateDpAsState(
                 targetValue = itemW * selected,
@@ -849,15 +850,35 @@ private data class TabSpec(
     val outlined: ImageVector
 )
 
+internal fun showDockLabels(scale:Float, availablePx:Int, requiredPx:Int):Boolean =
+    scale <= 1.45f && availablePx >= requiredPx && requiredPx > 0
+
+// A mix of readable and ellipsized labels looks broken. Measure the selected
+// weight once per configuration so changing tabs won't resize the dock.
 @Composable
-private fun ClassicTabs(tabs:List<TabSpec>,current:Int,count:Int,labels:Boolean,modifier:Modifier,choose:(Int)->Unit){
+private fun labelsFit(tabs:List<TabSpec>, width:androidx.compose.ui.unit.Dp,
+                      size:androidx.compose.ui.unit.TextUnit):Boolean {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    if (density.fontScale > 1.45f) return false
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val style = androidx.compose.material3.LocalTextStyle.current.copy(fontSize=size,fontWeight=FontWeight.SemiBold)
+    val required = remember(measurer,tabs,style,density) {
+        tabs.maxOfOrNull { measurer.measure(it.label, style, softWrap=false,maxLines=1).size.width } ?: 0
+    }
+    return showDockLabels(density.fontScale, with(density) { (width - 4.dp).roundToPx() }, required)
+}
+
+@Composable
+private fun ClassicTabs(tabs:List<TabSpec>,current:Int,count:Int,showLabels:Boolean,modifier:Modifier,choose:(Int)->Unit){
     val p=app.orubus.exwa.ui.theme.LocalPal.current
-    Row(modifier.background(p.bg).padding(vertical=8.dp)){
+    BoxWithConstraints(modifier.background(p.bg).padding(vertical=8.dp)){
+    val labels=showLabels && labelsFit(tabs,maxWidth/tabs.size.coerceAtLeast(1),11.sp)
+    Row(Modifier.fillMaxWidth().selectableGroup()){
         tabs.forEachIndexed{i,t->
             val active=i==current
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+            Column(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(18.dp))
                 .selectable(selected=active,role=Role.Tab,onClick={choose(i)}).padding(vertical=3.dp),
-                horizontalAlignment=Alignment.CenterHorizontally){
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                 Box(contentAlignment=Alignment.Center){
                     Box(Modifier.width(58.dp).height(32.dp).background(if(active)MaterialTheme.colorScheme.primary.copy(alpha=.19f)
                         else Color.Transparent,RoundedCornerShape(20.dp)),contentAlignment=Alignment.Center){
@@ -869,6 +890,7 @@ private fun ClassicTabs(tabs:List<TabSpec>,current:Int,count:Int,labels:Boolean,
                     fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
+    }
     }
 }
 
