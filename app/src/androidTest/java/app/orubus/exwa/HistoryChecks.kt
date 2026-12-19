@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.*
 import app.orubus.exwa.ui.screens.storyKey
 import app.orubus.exwa.data.ConversationAuthors
 import app.orubus.exwa.ui.screens.storyReplyLines
@@ -1112,6 +1113,36 @@ class HistoryChecks : Instrumentation() {
             check(activityRows.peer==testSender && activityRows.seen==clock-21000 && activityRows.replied==answer.ts)
             check(reader.activity(listOf(story),emptySet(),policy,clock+86400000L).isEmpty())
             out.putString("statusActivity","passed")
+            check(activityRows.replies.single().preview=="Nice")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
+                val meta=org.json.JSONObject().put("quoted",org.json.JSONObject().put("status",true).put("stanzaId",story.id))
+                for((i,flags) in listOf("0,0","0,1","1,0").withIndex()){
+                    db.execSQL("INSERT INTO messages VALUES(?,?,0,?,'Another','text',$flags,'read',?,'',0,'')",
+                        arrayOf("more$i",testSender,clock-3000,meta.toString()))
+                }
+            }
+            val sameViewer=reader.activity(listOf(story),setOf("2345@lid"),policy,clock)[story.id]!!.single()
+            check(sameViewer.replies.map{it.preview}==listOf("Another","Nice") && sameViewer.seen==clock-21000)
+            val hidden=reader.activity(listOf(story),setOf(testSender),policy,clock)[story.id].orEmpty()
+            check(hidden.none{it.peer==testSender})
+            out.putString("statusReplyRows","passed")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
+                val refOnly=org.json.JSONObject().put("quoted",org.json.JSONObject().put("stanzaId",story.id))
+                db.execSQL("INSERT INTO messages VALUES('stickerReply',?,0,?,'','sticker',0,0,'read',?,'',0,'')",
+                    arrayOf(testSender,clock-2500,refOnly.toString()))
+            }
+            val unmarked=reader.activity(listOf(story),setOf("2345@lid"),policy,clock)[story.id]!!.single()
+            check(unmarked.replies.first().preview=="Sticker" && unmarked.replies.size==3)
+            check(reader.statusQuote(answer.copy(ts=clock-86400000L),story.id,clock)==null)
+            out.putString("unmarkedStatusReply","passed")
+            val ref=org.json.JSONObject().put("status",true).put("card",org.json.JSONObject()
+                .put("kind","video").put("text","Hello").put("mediaKey","private"))
+            val card=app.orubus.exwa.ui.screens.replyCard(answer,ref)!!
+            check(card.body=="Hello" && card.fromMe && !card.meta.contains("private"))
+            check(app.orubus.exwa.ui.screens.replyCard(answer.copy(viewOnce=true),ref)==null)
+            check(app.orubus.exwa.ui.screens.replyCard(answer.copy(deleted=true),ref)==null)
+            check(app.orubus.exwa.ui.screens.replyCard(answer,ref.put("status",false))==null)
+            out.putString("statusReplyPreview","passed")
             val progressPrefs=app.orubus.exwa.ui.screens.StoryProgress(targetContext)
             val videoPost=story.copy(id="progress-"+clock,fromMe=false,sender="123@lid")
             val nextPost=videoPost.copy(id=videoPost.id+"2")
@@ -1122,6 +1153,13 @@ class HistoryChecks : Instrumentation() {
             check(app.orubus.exwa.ui.screens.statusGroups(ownAndFriends,partial).second.isEmpty())
             val groups=app.orubus.exwa.ui.screens.statusGroups(ownAndFriends,complete)
             check(groups.first.single().single()==contact && groups.second.single().last()==nextPost)
+            val later=story.copy(id="later",ts=clock-5000)
+            check(app.orubus.exwa.ui.screens.storyStart(listOf(later,story),mapOf(story.storyKey() to true)){100L}==story)
+            check(app.orubus.exwa.ui.screens.storyStart(listOf(videoPost,nextPost),partial){0L}==nextPost)
+            check(app.orubus.exwa.ui.screens.storyStart(listOf(videoPost,nextPost),partial){if(it==videoPost)1300L else 0L}==videoPost)
+            progressPrefs.audience(story,"except")
+            check(progressPrefs.audience(story)=="except" && progressPrefs.audience(later)==null)
+            out.putString("statusOldestFirst","passed")
             progressPrefs.viewed(videoPost)
             progressPrefs.save(videoPost,13000,17000)
             val back=app.orubus.exwa.ui.screens.StoryProgress(targetContext)
@@ -1165,6 +1203,76 @@ class HistoryChecks : Instrumentation() {
                 helper.prepare(targetContext,resized,hidden,false)
                 check(!hidden.has("thumbnail") && hidden.optString("stagedHash")==staged.optString("stagedHash"))
                 out.putString("videoCompatibility","passed")
+                val sample=android.graphics.Bitmap.createBitmap(320,160,android.graphics.Bitmap.Config.ARGB_8888)
+                sample.eraseColor(android.graphics.Color.BLUE)
+                val edits=UploadEdit(cut=Cut(.25f,0f,.75f,1f),turns=1,muted=true,
+                    ink=listOf(LineInk(listOf(0f to .5f,1f to .5f),android.graphics.Color.RED,.12f)),
+                    layers=listOf(Decal("Happy",y=.25f)))
+                val art=applyPhoto(sample,edits)
+                check(art.width==160 && art.height==160 && art.getPixel(80,80)==android.graphics.Color.RED)
+                check(sample.getPixel(80,80)==android.graphics.Color.BLUE)
+                out.putString("editedPhoto","passed")
+                val original=tempExport(targetContext,".mp4")
+                val clip=tempExport(targetContext,".mp4")
+                try{
+                    source.copyTo(original,true)
+                    kotlinx.coroutines.withTimeout(55000){
+                        renderMovie(targetContext,exportUri(targetContext,original),true,edits.copy(cut=Cut(0f,.25f,1f,.75f),start=100,end=750),clip,false)
+                    }
+                    val retriever=android.media.MediaMetadataRetriever()
+                    try{
+                        retriever.setDataSource(clip.path)
+                        val frame=checkNotNull(retriever.frameAtTime)
+                        check(frame.height>frame.width)
+                        val color=frame.getPixel(frame.width/2,frame.height/2)
+                        check(android.graphics.Color.red(color)>180 && android.graphics.Color.green(color)<80)
+                        check(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong() in 300..850)
+                        check(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)!="yes")
+                    }finally{retriever.release()}
+                    out.putString("editedVideo","passed")
+                    val sound=tempExport(targetContext,".wav")
+                    val still=tempExport(targetContext,".png")
+                    val music=tempExport(targetContext,".mp4")
+                    try{
+                        val wave=java.nio.ByteBuffer.allocate(32044).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        wave.put("RIFF".toByteArray()).putInt(32036).put("WAVEfmt ".toByteArray()).putInt(16)
+                            .putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
+                            .put("data".toByteArray()).putInt(32000)
+                        repeat(16000){wave.putShort((kotlin.math.sin(it*.12)*10000).toInt().toShort())}
+                        sound.writeBytes(wave.array())
+                        still.outputStream().use{art.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}
+                        val other=tempExport(targetContext,".png")
+                        try{
+                            still.copyTo(other,true)
+                            val a=exportUri(targetContext,still)
+                            val b=exportUri(targetContext,other)
+                            val batch=mapOf(a to UploadEdit(cut=Cut(0f,0f,.5f,1f)),b to UploadEdit(cut=Cut(0f,0f,1f,.5f)))
+                            val notes=mapOf(a to "First",b to "Second")
+                            for((index,u) in listOf(b,a).withIndex()){
+                                val stagedPhoto=stageEdited(targetContext,u,batch[u],notes.getValue(u))
+                                val renderedFile=requireNotNull(app.orubus.exwa.data.Outbox.file(targetContext,stagedPhoto))
+                                try{
+                                    val pic=android.graphics.BitmapFactory.decodeFile(renderedFile.path)
+                                    check(stagedPhoto.getString("text")==if(index==0)"Second" else "First")
+                                    check(if(index==0)pic.width==2*pic.height else pic.height==2*pic.width)
+                                    pic.recycle()
+                                }finally{renderedFile.delete()}
+                            }
+                            check(still.readBytes().contentEquals(other.readBytes()))
+                            out.putString("mediaEditBatch","passed")
+                        }finally{other.delete()}
+                        val song=TrackPick(exportUri(targetContext,sound),"Tone","","",1000)
+                        kotlinx.coroutines.withTimeout(60000){
+                            renderMovie(targetContext,exportUri(targetContext,still),false,UploadEdit(track=song,photoMs=1500),music,false)
+                        }
+                        val result=android.media.MediaMetadataRetriever()
+                        try{
+                            result.setDataSource(music.path)
+                            check(result.frameAtTime!=null && result.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="yes")
+                        }finally{result.release()}
+                        out.putString("photoSoundtrack","passed")
+                    }finally{sound.delete();still.delete();music.delete()}
+                }finally{original.delete();clip.delete()}
                 // Append a valid sparse free atom to exercise the exact upload size
                 // reported in the field without bundling the original recording.
                 val largeClip=java.io.File.createTempFile("send-",".tmp",targetContext.cacheDir)

@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StatusPrivacySheet(prefs:ExwaPrefs, close:()->Unit) {
+internal fun StatusPrivacySheet(prefs:ExwaPrefs,friends:Boolean=false, close:()->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var directory by remember{mutableStateOf<StatusDirectory?>(null)}
@@ -28,7 +28,7 @@ internal fun StatusPrivacySheet(prefs:ExwaPrefs, close:()->Unit) {
     var saving by remember{mutableStateOf(false)}
     LaunchedEffect(prefs){
         try{
-            val loaded=prefs.statusDirectory(context)
+            val loaded=prefs.statusDirectory(context,friends)
             choice=loaded.privacy
             directory=loaded
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
@@ -39,21 +39,21 @@ internal fun StatusPrivacySheet(prefs:ExwaPrefs, close:()->Unit) {
     ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal=16.dp).padding(bottom=20.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
-                Text("Status privacy",Modifier.weight(1f),fontSize=22.sp,fontWeight=FontWeight.Bold)
+                Text(if(friends)"Close friends" else "Status privacy",Modifier.weight(1f),fontSize=22.sp,fontWeight=FontWeight.Bold)
                 TextButton(enabled=!saving && directory!=null && (count>0 || choice.mode=="contacts"),onClick={
                     saving=true
                     scope.launch{
-                        try{prefs.saveOption("statusAudience",choice.encode());close()}
+                        try{prefs.saveOption(if(friends)"statusCloseFriends" else "statusAudience",choice.encode());close()}
                         catch(e:kotlinx.coroutines.CancellationException){throw e}
                         catch(_:Exception){error=true;saving=false}
                     }
                 }){Text("Done")}
             }
-            Text("Who can see new updates from EXWA?",color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(friends)"Only these people will see posts you share with Close friends." else "Who can see new updates from EXWA?",color=MaterialTheme.colorScheme.onSurfaceVariant)
             if(error)Text("Couldn’t access status privacy. Try again.",color=MaterialTheme.colorScheme.error)
             if(directory==null && !error)LinearProgressIndicator(Modifier.fillMaxWidth())
             LazyColumn(Modifier.weight(1f,fill=false)){
-                items(listOf("contacts","except","only")){mode->
+                if(!friends)items(listOf("contacts","except","only")){mode->
                     Row(Modifier.fillMaxWidth().clickable(enabled=!saving && directory!=null){
                         if(choice.mode!=mode)choice=if(directory?.privacy?.mode==mode)requireNotNull(directory).privacy else StatusPrivacy(mode)
                         query=""

@@ -1,6 +1,7 @@
 package app.orubus.exwa.ui.screens
 
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.border
+import app.orubus.exwa.data.StatusPrivacy
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
@@ -85,9 +86,15 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     var selection by remember{mutableStateOf(listOfNotNull(seed.uri))}
     var index by remember{mutableIntStateOf(0)}
     var editing by remember{mutableStateOf(seed.uri!=null)}
+    val edits=remember{mutableStateMapOf<android.net.Uri,UploadEdit>()}
+    var tools by remember{mutableStateOf(false)}
+    var friends by remember{mutableStateOf(false)}
+    var editFriends by remember{mutableStateOf(false)}
+    var mention by remember{mutableStateOf(false)}
     val captions=remember{mutableStateMapOf<android.net.Uri,String>().apply{seed.uri?.let{put(it,seed.source?.body.orEmpty())}}}
     fun start(items:List<android.net.Uri>){
         if(items.isEmpty())return
+        edits.keys.retainAll(items.toSet())
         selection=items.distinct()
         index=0
         editing=true
@@ -156,12 +163,29 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     var directory by remember{mutableStateOf<StatusDirectory?>(null)}
     var unavailable by remember{mutableStateOf(false)}
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME){refresh++}
-    LaunchedEffect(refresh,options?.get("statusAudience")){
+    LaunchedEffect(refresh,friends,options?.get("statusAudience"),options?.get("statusCloseFriends")){
         directory=null
         unavailable=false
-        try{directory=prefs.statusDirectory(context)}
+        try{directory=prefs.statusDirectory(context,friends)}
         catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:Exception){unavailable=true}
+    }
+    if(editFriends)StatusPrivacySheet(prefs,true){editFriends=false;directory=null;refresh++}
+    if(mention && attachment!=null){
+        var query by remember{mutableStateOf("")}
+        AlertDialog(onDismissRequest={mention=false},title={Text("Add a name to the caption")},text={
+            Column{
+                Text("This adds text only. It won’t notify the contact.")
+                OutlinedTextField(query,{query=it},placeholder={Text("Search")},singleLine=true)
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=310.dp)){
+                    val people=directory?.people.orEmpty().filter{it.name.contains(query,true)}
+                    items(people.size){i->Text(people[i].name,Modifier.fillMaxWidth().clickable{
+                        captions[attachment]=(text.trimEnd()+" @"+people[i].name+" ").trimStart().take(4096)
+                        mention=false
+                    }.padding(12.dp))}
+                }
+            }
+        },confirmButton={TextButton(onClick={mention=false}){Text("Close")}})
     }
     if(privacy)StatusPrivacySheet(prefs){privacy=false;refresh++}
     val media=mode=="media"
@@ -176,13 +200,13 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     fun publish(){
         if(!valid || handedOff || slot!=Accounts.slot)return
         val preview=directory ?: return
-        if(preview.targets.isEmpty()){privacy=true;return}
+        if(preview.targets.isEmpty()){if(friends)editFriends=true else privacy=true;return}
         val account=app.orubus.exwa.data.statusOwner(owner)
         if(account.length !in 7..15){result="Waiting for your linked account.";return}
         val batch:List<android.net.Uri?> = if(media)selection.toList() else listOf(null)
         val card=if(design!=null)picture else null
         val data=PendingDraft(account,seed,preview.privacy,preview.targets.toList(),batch,captions.toMap(),
-            hd,card,voice,content,if(mode=="text" && seed.source==null && chunks.size==1)draft else null)
+            hd,card,voice,content,if(mode=="text" && seed.source==null && chunks.size==1)draft else null,edits.toMap(),friends)
         if(!StatusStaging.submit(context.applicationContext,data)){
             result="Couldn’t prepare the queue. Please try again."
             return
@@ -208,7 +232,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     }
     fun returnToGrid(){
         if(seed.source!=null || attachment==null){onDismiss();return}
-        if(selection.size==1)selection=emptyList()
+        if(selection.size==1){edits.clear();selection=emptyList()}
         editing=false
         result=null
     }
@@ -259,11 +283,11 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
         }
         return
     }
-    Box(Modifier.fillMaxSize().background(background).windowInsetsPadding(WindowInsets.safeDrawing)
+    Box(Modifier.fillMaxSize().background(background).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
         .padding(bottom=8.dp)){
-    Column(Modifier.fillMaxSize().padding(bottom=62.dp),
+    Column(Modifier.fillMaxSize().padding(bottom=if(tools)0.dp else 56.dp),
         horizontalAlignment=Alignment.CenterHorizontally){
-        Row(Modifier.fillMaxWidth().height(54.dp),verticalAlignment=Alignment.CenterVertically){
+        if(attachment==null)Row(Modifier.fillMaxWidth().height(54.dp),verticalAlignment=Alignment.CenterVertically){
             StatusTool(Icons.Default.Close,if(attachment!=null && seed.source==null)"Back to gallery" else "Close"){returnToGrid()}
             Spacer(Modifier.weight(1f))
             if(!recording && text.isNotBlank() && !audioMode && options?.on("calendar",default=true)==true)
@@ -273,15 +297,6 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
                 StatusTool(Icons.Default.Palette,"Change background"){style=if(style==cardColors.lastIndex)-1 else style+1}
             }
             if(seed.source!=null)Text("Reshare",color=Color.White,fontWeight=FontWeight.SemiBold)
-            if(attachment!=null && seed.source==null){
-                StatusTool(Icons.Default.PhotoLibrary,"Change selection"){editing=false}
-                StatusTool(Icons.Default.Delete,"Remove media"){
-                    captions.remove(attachment)
-                    selection=selection-attachment
-                    index=index.coerceAtMost(selection.lastIndex.coerceAtLeast(0))
-                    if(selection.isEmpty())editing=false
-                }
-            }
             if(voice!=null && seed.source==null)StatusTool(Icons.Default.Delete,"Remove recording"){voice=null}
         }
         Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
@@ -289,8 +304,25 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
                 media->{
                     val uri=requireNotNull(attachment)
                     val video=remember(uri){runCatching{context.contentResolver.getType(uri)?.startsWith("video")==true}.getOrDefault(false)}
-                    if(video)key(uri){StatusVideo(uri)}
-                    else coil.compose.AsyncImage(uri,"Status preview",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    key(uri){
+                        UploadStudio(uri,video,edits[uri]?:UploadEdit(),{edits[uri]=it},{tools=it},::returnToGrid){
+                            var menu by remember{mutableStateOf(false)}
+                            Box{
+                                IconButton(onClick={menu=true},modifier=Modifier.size(40.dp)){
+                                    Icon(Icons.Default.MoreHoriz,"Media options",tint=Color.White)
+                                }
+                                DropdownMenu(menu,{menu=false}){
+                                    DropdownMenuItem(text={Text(if(hd)"Use standard quality" else "Use HD quality")},onClick={hd=!hd;menu=false})
+                                    if(options?.on("calendar",default=true)==true)DropdownMenuItem(text={Text("Remind me to post")},onClick={menu=false;calendar(context,"Publish status · "+text)})
+                                    if(seed.source==null)DropdownMenuItem(text={Text("Remove media")},onClick={
+                                        menu=false;captions.remove(uri);edits.remove(uri);selection=selection-uri
+                                        index=index.coerceAtMost(selection.lastIndex.coerceAtLeast(0))
+                                        if(selection.isEmpty())editing=false
+                                    })
+                                }
+                            }
+                        }
+                    }
                 }
                 audioMode->Column(horizontalAlignment=Alignment.CenterHorizontally){
                     if(voice==null && !recording)Text("Hold to record · up to 60 seconds",color=Color.White,modifier=Modifier.padding(bottom=16.dp))
@@ -306,7 +338,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
                 else->StatusEntry(text,false){draft=it;result=null}
             }
         }
-        if(media && attachment!=null && selection.size>1)Row(
+        if(!tools && media && attachment!=null && selection.size>1)Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             selection.forEachIndexed{i,uri->
                 Box(Modifier.size(46.dp).clip(RoundedCornerShape(11.dp)).background(if(index==i)green else Color(0xff303033))
@@ -315,8 +347,12 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
                 }
             }
         }
-        if(media && attachment!=null)Box(Modifier.padding(horizontal=12.dp,vertical=4.dp)){
-            key(attachment){StatusEntry(text,true){captions[attachment]=it.take(4096);result=null}}
+        if(!tools && media && attachment!=null)Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=3.dp)
+            .background(Color(0xff101011),CircleShape).border(.7.dp,Color.White.copy(.35f),CircleShape),
+            verticalAlignment=Alignment.CenterVertically){
+            if(seed.source==null)StatusTool(Icons.Default.AddPhotoAlternate,"Change selection"){editing=false}
+            Box(Modifier.weight(1f)){key(attachment){StatusEntry(text,true){captions[attachment]=it.take(4096);result=null}}}
+            StatusTool(Icons.Default.AlternateEmail,"Add contact name"){mention=true}
         }
         if(!audioMode && chunks.size>1){
             Row(verticalAlignment=Alignment.CenterVertically){
@@ -340,16 +376,37 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
         }
     }
         val book=directory
-        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(62.dp).padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-            Row(Modifier.weight(1f,fill=false).clip(CircleShape).background(if(media)Color(0xff252527) else Color.Black.copy(.48f))
-                .clickable(enabled=!recording){if(unavailable)refresh++ else privacy=true}.padding(horizontal=12.dp,vertical=10.dp),
+        val compact=androidx.compose.ui.platform.LocalDensity.current.fontScale>1.1f || androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp<380
+        if(!tools)Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(56.dp).padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.weight(1f,fill=false).clip(CircleShape).background(if(media && !friends)Color(0xff0c392c) else Color.Black.copy(.48f))
+                .clickable(enabled=!recording){if(unavailable)refresh++ else if(friends){directory=null;friends=false}else privacy=true}.padding(horizontal=if(compact)7.dp else 10.dp,vertical=10.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Icon(Icons.Default.People,"Status privacy",Modifier.size(19.dp),tint=Color.White)
-                Text(when{unavailable->"Retry contacts";book==null->"Loading…";book.targets.isEmpty()->"Choose recipients";else->book.privacy.label+" · "+book.targets.size},
-                    Modifier.padding(horizontal=7.dp).weight(1f,false),fontSize=14.sp,color=Color.White,maxLines=1)
+                Text(when{
+                    friends->"Status"
+                    unavailable->"Retry"
+                    book==null->"Loading…"
+                    book.targets.isEmpty()->"Choose"
+                    media && book.privacy.mode=="except"->if(compact)"Except "+book.privacy.ids.size else "Status ("+book.privacy.ids.size+" excluded)"
+                    media && book.privacy.mode=="only"->"Only "+book.targets.size
+                    media->"Status"
+                    else->book.privacy.label+" · "+book.targets.size
+                },
+                    Modifier.padding(horizontal=5.dp).weight(1f,false),fontSize=if(compact)12.sp else 14.sp,color=Color.White,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Icon(Icons.Default.KeyboardArrowDown,null,Modifier.size(18.dp),tint=Color.White)
             }
             Spacer(Modifier.width(8.dp))
+            if(media){
+                Text("💜 Close friends",Modifier.clip(CircleShape).background(if(friends)Color(0xff0c392c) else Color(0xff1b1b1b))
+                    .clickable{
+                        if(friends)editFriends=true
+                        else{
+                            directory=null;friends=true
+                            if(StatusPrivacy.parse(options?.get("statusCloseFriends").orEmpty()).ids.isEmpty())editFriends=true
+                        }
+                    }.padding(horizontal=if(compact)6.dp else 8.dp,vertical=10.dp),fontSize=if(compact)11.sp else 12.sp,color=Color.White,maxLines=1)
+                Spacer(Modifier.width(6.dp))
+            }
             val active=valid && book!=null && book.targets.isNotEmpty()
             IconButton(onClick={publish()},enabled=active,modifier=Modifier.size(48.dp)
                 .background(if(active)green else Color.White.copy(.18f),CircleShape)){
@@ -371,7 +428,7 @@ private fun StatusEntry(text:String,caption:Boolean,change:(String)->Unit){
         color=Color.White,fontWeight=if(caption)FontWeight.Normal else FontWeight.SemiBold)
     BasicTextField(text,{change(it.take(20000))},textStyle=style,cursorBrush=SolidColor(Color.White),
         maxLines=if(caption)4 else 12,modifier=Modifier.fillMaxWidth().heightIn(max=if(caption)112.dp else 430.dp)
-            .background(if(caption)Color(0xff252527) else Color.Transparent,RoundedCornerShape(24.dp)).padding(12.dp),
+            .background(if(caption)Color.Transparent else Color.Transparent,RoundedCornerShape(24.dp)).padding(12.dp),
         decorationBox={inner->
             Box(contentAlignment=if(caption)Alignment.CenterStart else Alignment.Center){
                 if(text.isEmpty())Text(if(caption)"Add a caption…" else "Type a status",style=style,color=Color.White.copy(.72f))
@@ -383,127 +440,6 @@ private fun StatusEntry(text:String,caption:Boolean,change:(String)->Unit){
 @Composable
 private fun StatusTool(icon:ImageVector,label:String,act:()->Unit){
     IconButton(onClick=act){Icon(icon,label,Modifier.size(36.dp).background(Color.White.copy(.14f),CircleShape).padding(7.dp),tint=Color.White)}
-}
-
-@Composable
-private fun StatusVideo(uri:android.net.Uri){
-    val ctx=androidx.compose.ui.platform.LocalContext.current
-    val player=remember(uri){androidx.media3.exoplayer.ExoPlayer.Builder(ctx).build()}
-    DisposableEffect(player){
-        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(uri))
-        player.prepare()
-        onDispose{player.release()}
-    }
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE){player.pause()}
-    var playing by remember(uri){mutableStateOf(false)}
-    var position by remember(uri){mutableLongStateOf(0L)}
-    var length by remember(uri){mutableLongStateOf(0L)}
-    var failed by remember(uri){mutableStateOf(false)}
-    LaunchedEffect(player){
-        while(true){
-            position=player.currentPosition
-            length=player.duration.coerceAtLeast(0L)
-            playing=player.isPlaying
-            failed=player.playerError!=null
-            kotlinx.coroutines.delay(200)
-        }
-    }
-    fun play(){
-        if(player.isPlaying)player.pause() else{
-            if(player.playbackState==androidx.media3.common.Player.STATE_ENDED)player.seekTo(0)
-            player.play()
-        }
-    }
-    Box(Modifier.fillMaxSize().clipToBounds().clickable{play()},contentAlignment=Alignment.Center){
-        androidx.compose.ui.viewinterop.AndroidView(factory={androidx.media3.ui.PlayerView(it).also{v->
-            v.useController=false
-            v.player=player
-        }},modifier=Modifier.fillMaxSize())
-        if(failed)Text("Video preview unavailable",color=Color.White)
-        else if(!playing)IconButton(onClick={play()},modifier=Modifier.size(60.dp).background(Color.Black.copy(.45f),CircleShape)){
-            Icon(Icons.Default.PlayArrow,"Play preview",Modifier.size(42.dp),tint=Color.White)
-        }
-        val ios=LocalIos.current
-        val fileBytes by produceState(0L,uri) {
-            value=withContext(Dispatchers.IO){runCatching{
-                ctx.contentResolver.openAssetFileDescriptor(uri,"r")?.use{it.length}?:0L
-            }.getOrDefault(0L)}
-        }
-        val frames=remember(uri){mutableStateListOf<android.graphics.Bitmap>()}
-        LaunchedEffect(uri,ios,length){
-            if(!ios || length<=0 || frames.isNotEmpty())return@LaunchedEffect
-            withContext(Dispatchers.IO){
-                val decoder=android.media.MediaMetadataRetriever()
-                try{
-                    decoder.setDataSource(ctx,uri)
-                    fun dimension(key:Int)=decoder.extractMetadata(key)?.toLongOrNull()?:0L
-                    val pixels=dimension(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)*
-                        dimension(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                    val useOriginal=android.os.Build.VERSION.SDK_INT<=29 && pixels in 1..2500000
-                    // Older software codecs sometimes return solid green buffers
-                    // for downscaled, nonzero seeks. Use one decoded bitmap at a time.
-                    fun sample(at:Long,option:Int):android.graphics.Bitmap?{
-                        val frame=try {
-                            if(useOriginal)decoder.getFrameAtTime(at,option)
-                            else decoder.getScaledFrameAtTime(at,option,104,92)
-                        }catch(_:RuntimeException){null}?:return null
-                        val scale=minOf(104f/frame.width,92f/frame.height,1f)
-                        val small=android.graphics.Bitmap.createScaledBitmap(frame,
-                            (frame.width*scale).toInt().coerceAtLeast(1),(frame.height*scale).toInt().coerceAtLeast(1),true)
-                        if(small!==frame)frame.recycle()
-                        if(codecPlaceholder(small)){
-                            small.recycle()
-                            return null
-                        }
-                        return small
-                    }
-                    val samples=mutableListOf<android.graphics.Bitmap?>()
-                    for(i in 0 until 10){
-                        kotlinx.coroutines.yield()
-                        val us=length*1000L*(i*2+1)/20
-                        val still=sample(us,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            ?:sample(us,android.media.MediaMetadataRetriever.OPTION_PREVIOUS_SYNC)
-                        samples.add(still)
-                        if(still!=null)withContext(Dispatchers.Main){
-                            for(j in 0 until 10){
-                                val closest=samples.indices.filter{samples[it]!=null}.minByOrNull{kotlin.math.abs(j-it)}
-                                val best=samples[closest?:i]?:still
-                                if(j<frames.size)frames[j]=best else frames.add(best)
-                            }
-                        }
-                    }
-                }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                 catch(_:Exception){/* The player and scrubber work without thumbnails. */}
-                 finally{decoder.release()}
-            }
-        }
-        Box(Modifier.align(if(ios)Alignment.TopCenter else Alignment.BottomCenter).fillMaxWidth()){
-        if(ios && frames.isNotEmpty()){
-            Row(Modifier.fillMaxWidth().align(Alignment.Center).padding(start=54.dp,end=12.dp).height(30.dp)
-                .clip(RoundedCornerShape(7.dp))){
-                for(i in 0 until 10)androidx.compose.foundation.Image(frames[i.coerceAtMost(frames.lastIndex)].asImageBitmap(),
-                    null,Modifier.weight(1f).fillMaxHeight(),contentScale=ContentScale.Crop)
-            }
-        }
-        Row(Modifier.fillMaxWidth().background(Color.Black.copy(if(ios).15f else .5f)).padding(horizontal=12.dp),
-            verticalAlignment=Alignment.CenterVertically){
-            IconButton(onClick={play()}){
-                Icon(if(playing)Icons.Default.Pause else Icons.Default.PlayArrow,if(playing)"Pause" else "Play",
-                    Modifier.size(34.dp).background(Color.Black.copy(.52f),CircleShape).padding(6.dp),tint=Color.White)
-            }
-            Slider(value=if(length==0L)0f else (position.toFloat()/length).coerceIn(0f,1f),
-                onValueChange={player.seekTo((length*it).toLong())},modifier=Modifier.weight(1f),
-                colors=SliderDefaults.colors(thumbColor=Color.White,
-                    activeTrackColor=if(ios && frames.isNotEmpty()) Color.Transparent else Color.White,
-                    inactiveTrackColor=if(ios && frames.isNotEmpty()) Color.Transparent else Color.White.copy(.28f)))
-            if(!ios)Text("%d:%02d".format(length/60000,length/1000%60),Modifier.padding(start=6.dp),fontSize=13.sp,color=Color.White)
-        }
-        }
-        if(ios)Text("%d:%02d".format(length/60000,length/1000%60)+
-            if(fileBytes>0)" · "+android.text.format.Formatter.formatShortFileSize(ctx,fileBytes) else "",
-            Modifier.align(Alignment.TopStart).padding(start=14.dp,top=50.dp).background(Color.Black.copy(.6f),CircleShape)
-                .padding(horizontal=10.dp,vertical=4.dp),fontSize=13.sp,color=Color.White)
-    }
 }
 
 internal fun statusConfirmation(skipped:Int)=when(skipped){

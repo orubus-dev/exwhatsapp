@@ -1,3 +1,19 @@
+# exwa 0.3.24.5 — Prism
+
+## Status
+
+- Open My status to play your active posts from the first upload. Tap the eye to see replies, views and likes for the current post. Swipe or tap another card to select it. Tap the selected card to play it.
+- Replies include a preview. Views are counted from shared read or playback receipts only. A dash means the count is unavailable. The phone can’t recover receipts a previous build discarded.
+- Chat replies show the sender, a Status label and the caption or thumbnail when available. A small embedded quote can remain in a reply after the original expires. Opening the post still requires a live, permitted original.
+- Choose Close friends to maintain a separate audience for a post. New local posts remember their audience mode. Older posts show the current privacy setting.
+
+## Editing
+
+- Open a photo or video in Status or chat preview. Trim and mute video, crop, rotate, draw, style text, place stickers, add a photo, or choose a soundtrack from your phone. Drag an overlay to move it, pinch to resize and twist to rotate.
+- The music library uses songs you select. Star songs, group them by genre or assign a mood. Photos with music become videos. Edited videos are re-encoded. Send an unedited original as a document for byte preservation.
+- Location, question, reaction and Add yours labels are visual overlays. Caption names are plain text. They do not create interactive WhatsApp posts, send mention notifications or access a licensed music catalog.
+- Android 10 devices with the affected software encoder use a CPU fallback for short compatible clips. This uses JCodec 0.2.5 from Maven Central.
+
 # exwa 0.3.24.4 — Afterglow
 
 ## Status and conversations

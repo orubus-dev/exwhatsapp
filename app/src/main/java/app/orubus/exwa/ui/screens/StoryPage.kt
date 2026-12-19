@@ -333,11 +333,9 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                 }
                 if(!replying){
                     if(m.fromMe && activity!=null){
-                        Row(Modifier.align(Alignment.CenterHorizontally).clip(CircleShape).background(Color.Black.copy(.45f))
-                            .clickable{activity()}.padding(horizontal=20.dp,vertical=12.dp),
-                            horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                            Icon(Icons.Filled.Visibility,null,tint=Color.White,modifier=Modifier.size(20.dp))
-                            Text("Activity",color=Color.White,fontWeight=FontWeight.Medium)
+                        IconButton(onClick=activity,modifier=Modifier.align(Alignment.CenterHorizontally)
+                            .background(Color.Black.copy(.32f),CircleShape)){
+                            Icon(Icons.Filled.Visibility,"Views and replies",tint=Color.White,modifier=Modifier.size(24.dp))
                         }
                     }else if(canReply || eligible){
                         HorizontalDivider(color=Color.White.copy(.38f),thickness=.6.dp)

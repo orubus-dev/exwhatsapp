@@ -25,7 +25,7 @@ import java.io.File
 
 internal data class PendingDraft(val owner:String,val seed:StatusSeed,val privacy:StatusPrivacy,
     val targets:List<String>,val items:List<Uri?>,val captions:Map<Uri,String>,val hd:Boolean,
-    val card:Bitmap?,val audio:OpusNote.Clip?,val content:String,val draft:String?)
+    val card:Bitmap?,val audio:OpusNote.Clip?,val content:String,val draft:String?,val edits:Map<Uri,UploadEdit> = emptyMap(),val closeFriends:Boolean=false)
 
 // Hold only application context while Android grants are being copied. One
 // reader preserves tap order across albums, camera shots and individual sends.
@@ -69,11 +69,12 @@ internal object StatusStaging{
                         file=out
                         out.writeBytes(b.audio.data)
                     }
-                uri!=null->Uploads.stage(ctx,uri,b.captions[uri].orEmpty(),hd=b.hd)
+                uri!=null->stageEdited(ctx,uri,b.edits[uri],b.captions[uri].orEmpty(),hd=b.hd)
                 else->JSONObject().put("kind","text").put("text",b.content)
             }
             file=Outbox.file(ctx,post)
             post.put("audience",JSONArray(b.targets)).put("_privacy",b.privacy.encode())
+            if(b.closeFriends)post.put("_closeFriends",true)
             b.seed.source?.let{post.put("_source",it.storyKey())}
             check(statusOwner(prefs.phone.first())==b.owner && prefs.linked.first())
             StatusQueue(ctx).use{it.enqueue(b.owner,post)}

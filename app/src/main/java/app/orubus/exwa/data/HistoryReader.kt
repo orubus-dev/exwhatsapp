@@ -413,14 +413,17 @@ class HistoryReader(private val context: Context, private val file: File = Accou
     internal suspend fun statusQuote(reply:Message,id:String,now:Long):Message? {
         if(reply.deleted || reply.viewOnce || !CallWire.direct(reply.chatId))return null
         val story=quoted("status@broadcast",id) ?:return null
-        if(story.kind!="status" || story.deleted || story.viewOnce || now-story.ts !in 0 until 86400000L)return null
+        if(story.kind!="status" || story.deleted || story.viewOnce || now-story.ts !in 0 until 86400000L ||
+            reply.ts-story.ts !in -60000L until 86400000L)return null
         if(reply.fromMe){
             if(story.fromMe || base(story.sender)!=base(reply.chatId))return null
         }else if(!story.fromMe)return null
         return story
     }
 
-    internal data class Interaction(val peer:String,val thread:String,val seen:Long=0,val replied:Long=0,val reaction:String="")
+    internal data class StatusAnswer(val id:String,val time:Long,val preview:String)
+    internal data class Interaction(val peer:String,val thread:String,val seen:Long=0,val replied:Long=0,
+        val reaction:String="",val replies:List<StatusAnswer> = emptyList())
     internal suspend fun activity(posts:List<Message>,excluded:Set<String>,options:ExwaPrefs.Options,now:Long):Map<String,List<Interaction>> = read{db->
         val live=posts.filter{it.fromMe && it.chatId=="status@broadcast" && it.kind=="status" &&
             !it.deleted && !it.viewOnce && now-it.ts in 0 until 86400000L}.associateBy{it.id}
@@ -433,14 +436,20 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         db.rawQuery("SELECT post,viewer,seen FROM status_views WHERE seen>=?",arrayOf(start.toString())).use{c->
             while(c.moveToNext())add(c.getString(0),Interaction(base(c.getString(1)),c.getString(1),seen=c.getLong(2)))
         }
-        db.rawQuery("""SELECT chat_id,ts,meta FROM messages WHERE ts>=? AND from_me=0 AND deleted=0
-            AND view_once=0 AND chat_id<>'status@broadcast' AND meta LIKE '%"quoted"%' AND meta LIKE '%"status"%'""",
+        db.rawQuery("""SELECT chat_id,ts,meta,id,kind,substr(body,1,300) FROM messages WHERE ts>=? AND from_me=0 AND deleted=0
+            AND view_once=0 AND chat_id<>'status@broadcast' AND meta LIKE '%"quoted"%'""",
             arrayOf(start.toString())).use{c->
             while(c.moveToNext()){
                 val q=runCatching{JSONObject(c.getString(2)).getJSONObject("quoted")}.getOrNull()?:continue
                 val id=q.optString("stanzaId")
-                if(!q.optBoolean("status") || c.getLong(1)<(live[id]?.ts?:continue)-60000L)continue
-                add(id,Interaction(base(c.getString(0)),c.getString(0),replied=c.getLong(1)))
+                if(c.getLong(1)-(live[id]?.ts?:continue) !in -60000L until 86400000L)continue
+                val thread=c.getString(0)
+                if(options.on("previews",thread)) {
+                    add(id,Interaction(base(thread),thread,replied=c.getLong(1),replies=listOf(StatusAnswer(c.getString(3),c.getLong(1),"Reply"))))
+                    continue
+                }
+                val answer=StatusAnswer(c.getString(3),c.getLong(1),preview(c.getString(4),c.getString(5).orEmpty(),false,false))
+                add(id,Interaction(base(thread),thread,replied=answer.time,replies=listOf(answer)))
             }
         }
         for((id,post) in live)for(line in post.reactions.lineSequence()){
@@ -458,7 +467,8 @@ class HistoryReader(private val context: Context, private val file: File = Accou
                 if(privatePeer(id) || items.any{privatePeer(it.peer)})return@mapNotNull null
                 val recent=items.maxBy{it.replied}
                 Interaction(id,recent.thread,items.map{it.seen}.filter{it>0L}.minOrNull()?:0L,recent.replied,
-                    items.firstOrNull{it.reaction.isNotEmpty()}?.reaction.orEmpty())
+                    items.firstOrNull{it.reaction.isNotEmpty()}?.reaction.orEmpty(),
+                    items.flatMap{it.replies}.distinctBy{it.id}.sortedByDescending{it.time})
             }.sortedByDescending{maxOf(it.replied,it.seen)}
         }
     }

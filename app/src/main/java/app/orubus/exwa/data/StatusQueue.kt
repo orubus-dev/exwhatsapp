@@ -79,15 +79,18 @@ internal class StatusQueue(private val ctx:Context,dbName:String=Accounts.scoped
             val p=JSONObject(item.payload)
             val problem=if(System.currentTimeMillis()-item.created !in 0L until 86400000L)"Expired" else review(p)
             if(problem!=null){change(sending,"failed",problem);return}
+            val audience=if(p.optBoolean("_closeFriends"))"friends" else StatusPrivacy.parse(p.optString("_privacy")).mode
+            p.remove("_closeFriends")
             p.remove("_privacy");p.remove("_source")
             submitted=true
             val reply=send(p)
             val ack=reply.optJSONObject("result")
             if(reply.optBoolean("ok") && ack!=null && ack.optString("id").isNotBlank()){
                 // A successful post is never resubmitted, even if poster decoding fails.
+                val m=Message(ack.getString("id"),"status@broadcast",true,ack.optLong("ts"),"","status")
+                runCatching{app.orubus.exwa.ui.screens.StoryProgress(ctx).audience(m,audience)}
                 val file=Outbox.file(ctx,p)
                 if(file!=null)runCatching{
-                    val m=Message(ack.getString("id"),"status@broadcast",true,ack.optLong("ts"),"","status")
                     StoryArtwork.save(m,file,p.optString("kind"))?.let{StoryArtwork.publish(ctx,m,it)}
                 }
                 remove(sending)
@@ -123,7 +126,7 @@ internal class StatusQueue(private val ctx:Context,dbName:String=Accounts.scoped
                             val next=list(owner,true).firstOrNull()
                             if(next!=null){
                                 dispatch(next,{p->
-                                    val current=prefs.statusDirectory(ctx)
+                                    val current=prefs.statusDirectory(ctx,p.optBoolean("_closeFriends"))
                                     val source=p.optString("_source")
                                     val list=p.getJSONArray("audience")
                                     val targets=current.targets.toHashSet()

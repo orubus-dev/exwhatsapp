@@ -804,31 +804,34 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         }
                         val quoteId=ref?.optString("stanzaId")
                         val statusRef=ref?.optBoolean("status")==true
-                        val original=if(statusRef)null else quoteId?.let{indexed[it]}
+                        val card=remember(msg.id,ref,msg.viewOnce,msg.deleted){if(statusRef)replyCard(msg,ref) else null}
+                        val original=if(statusRef)card else quoteId?.let{indexed[it]}
                         val quoted by key(chatId,msg.id,quoteId,statusRef,msg.deleted,msg.viewOnce){
                             produceState(original,original){
                                 value=original
-                                if(original==null && !quoteId.isNullOrBlank() && !msg.deleted && !msg.viewOnce){
+                                if((statusRef || original==null) && !quoteId.isNullOrBlank() && !msg.deleted && !msg.viewOnce){
                                     value=try{if(statusRef)history.statusQuote(msg,quoteId,System.currentTimeMillis())
-                                        else history.quoted(chatId,quoteId)}
+                                        else history.quoted(chatId,quoteId) ?: history.statusQuote(msg,quoteId,System.currentTimeMillis())}
                                     catch(e:kotlinx.coroutines.CancellationException){throw e}
                                     catch(_:Exception){null}
-                                    if(statusRef)value?.let{
+                                    if(value?.chatId=="status@broadcast")value?.let{
                                         kotlinx.coroutines.delay((it.ts+86400000L-System.currentTimeMillis()).coerceAtLeast(0))
-                                        value=null
+                                        value=card
                                     }
+                                    if(statusRef && value==null)value=card
                                 }
                             }
                         }
-                        val quotedBy=if(statusRef){
-                            if(msg.fromMe)(chat?.name?:"Contact")+" · Status" else "You · Status"
+                        val isStory=statusRef || quoted?.chatId=="status@broadcast"
+                        val quotedBy=if(isStory){
+                            if(msg.fromMe)(chat?.name?:"Contact")+" • Status" else "You • Status"
                         }else quoted?.let(names::label)?:"Quoted message"
                         Box(Modifier.fillMaxWidth().background(if(msg.id==hit?.id || msg.id==highlight || msg.id in basket)accent.copy(alpha=.23f) else Color.Transparent,RoundedCornerShape(12.dp))){
                             SwipeReply(msg, enabled = job==null && editing == null && !sending && !recording, onReply = { startReply(msg) }) {
                                 MessageBubble(chat,LocalOwnPortrait.current,
                                     msg = pendingReactions[msg.id]?.let{msg.copy(reactions=msg.reactions+"\nlocal:"+it+" ◷")}?:msg, options=o, end=end, author = author, quote = quoted,quoteName=quotedBy,
                                     hasQuote = !quoteId.isNullOrEmpty(), share={forwarding=msg}, present={m,f->viewingMedia=m to f}, jumpToQuote={
-                                        if(statusRef && quoteId!=null)scope.launch{
+                                        if(isStory && quoteId!=null)scope.launch{
                                             storyPreview=runCatching{history.statusQuote(msg,quoteId,System.currentTimeMillis())}.getOrNull()
                                             if(storyPreview==null)ctx.notice("Status no longer available")
                                         }else{if(finding)closeFind();jump=quoteId}
@@ -1327,6 +1330,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
 
     val onOut = if (LocalPal.current.dark) Color.White else Color(0xFF0F1F16)
     val local=if(options.on("local",default=true) && !msg.deleted && !msg.viewOnce) options.get("local:"+msg.id,msg.chatId) else ""
+    val statusQuote=hasQuote && (quote?.chatId=="status@broadcast" || quoteName.endsWith(" • Status"))
     val iosBubble=LocalIos.current || LocalCollection.current!=null
     val mediaBubble=iosBubble && msg.kind in setOf("image","video") && !msg.viewOnce && !msg.deleted && options.on("gallery",default=true)
     val config=LocalConfiguration.current
@@ -1436,10 +1440,12 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                         else Modifier.background(cp.bubbleIn, bubbleShape)
                     )
                     .combinedClickable(onClick={},onDoubleClick=held,onLongClick=held)
-                    .padding(horizontal = if(mediaBubble)0.dp else if(msg.kind in setOf("image","video"))3.dp else 10.dp, vertical = if(mediaBubble)0.dp else 5.dp)
+                    .padding(horizontal = if(mediaBubble)0.dp else if(statusQuote || msg.kind in setOf("image","video"))3.dp else 10.dp, vertical = if(mediaBubble)0.dp else 5.dp)
             ) {
-                Column {
+                var textWidth by remember(msg.id,msg.body,maxBubble){mutableIntStateOf(0)}
+                Column(if(statusQuote)Modifier.onGloballyPositioned{textWidth=it.size.width} else Modifier) {
                     var quoteWidth by remember(msg.id){mutableIntStateOf(0)}
+                    val minCard=if(statusQuote)maxOf(164.dp,with(androidx.compose.ui.platform.LocalDensity.current){textWidth.toDp()}) else 118.dp
                     // Keep the actual sender above quoted content, inset from the
                     // rounded media corners without shrinking the photo itself.
                     if(author!=null){
@@ -1454,7 +1460,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                     }
                     if (hasQuote && !msg.deleted && !msg.viewOnce) {
                         QuoteCard(quote,quoteName,if(mine)onOut else cp.text,
-                            Modifier.widthIn(min=118.dp).onGloballyPositioned{quoteWidth=it.size.width},jumpToQuote,held)
+                            Modifier.widthIn(min=minCard).onGloballyPositioned{quoteWidth=it.size.width},jumpToQuote,held)
                         Spacer(Modifier.height(4.dp))
                     }
                     if (retained) Text("Deleted by sender · Kept on this device", fontSize = 11.sp,
@@ -1463,7 +1469,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                         !msg.edited && local.isBlank() && msg.reactions.isBlank()
                     if(inline) {
                         // Measure the two independent elements. Wrap metadata only if it will not fit.
-                        androidx.compose.ui.layout.Layout(content={
+                        androidx.compose.ui.layout.Layout(modifier=if(statusQuote)Modifier.padding(horizontal=7.dp) else Modifier,content={
                             Text(remember(msg.body){styledText(msg.body)},color=if(mine)onOut else cp.text,fontSize=size,
                                 lineHeight=(size.value+5).sp,
                                 fontFamily=if(options.on("serif"))androidx.compose.ui.text.font.FontFamily.Serif else null)
@@ -1473,7 +1479,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                             val stamp=children[1].measure(limits.copy(minWidth=0,minHeight=0))
                             val total=body.width+stamp.width+7.dp.roundToPx()
                             val single=total<=limits.maxWidth && body.height<=27.sp.roundToPx()
-                            val w=maxOf(if(hasQuote)quoteWidth.coerceAtMost(limits.maxWidth) else 0,if(single)total else maxOf(body.width,stamp.width))
+                            val w=maxOf(if(hasQuote)(quoteWidth-if(statusQuote)14.dp.roundToPx() else 0).coerceIn(0,limits.maxWidth) else 0,if(single)total else maxOf(body.width,stamp.width))
                             val h=if(single)maxOf(body.height,stamp.height) else body.height+stamp.height
                             layout(w,h){body.placeRelative(0,0);stamp.placeRelative(w-stamp.width,h-stamp.height)}
                         }

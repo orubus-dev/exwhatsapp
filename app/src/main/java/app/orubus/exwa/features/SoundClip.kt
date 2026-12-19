@@ -179,3 +179,27 @@ internal fun SoundClip(image:Uri) {
     TextButton(enabled=!working,onClick={audio.launch(arrayOf("audio/*"))}){Text(if(song==null)"Choose audio" else "Change audio")}
     if(song!=null)Button(enabled=!working,onClick={save.launch("exwa-sound.mp4")}){Text(if(working)"Creating…" else "Save sound clip")}
 }
+
+internal suspend fun stillMovie(bitmap:Bitmap,file:File,w:Int,h:Int,ms:Long){
+    val scaled=Bitmap.createScaledBitmap(bitmap,w,h,true)
+    val pixels=IntArray(w*h)
+    scaled.getPixels(pixels,0,w,0,0,w,h)
+    if(scaled!==bitmap)scaled.recycle()
+    val yuv=ByteArray(w*h*3/2)
+    toYuv(pixels,yuv,w,h)
+    val format=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,w,h).apply{
+        setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar)
+        setInteger(MediaFormat.KEY_BIT_RATE,1600000)
+        setInteger(MediaFormat.KEY_FRAME_RATE,5)
+        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,3)
+    }
+    val mux=MediaMuxer(file.path,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    try{
+        val video=PlanarMovie(w,h,format)
+        for(t in 0L until ms step 200L){
+            currentCoroutineContext().ensureActive()
+            video.frame(mux,yuv,t*1000)
+        }
+        mux.stop()
+    }finally{mux.release()}
+}

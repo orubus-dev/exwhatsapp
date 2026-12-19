@@ -119,6 +119,8 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
     var caption by remember {mutableStateOf(draft)}
     var busy by remember {mutableStateOf(false)}
     val batch=remember{mutableStateOf(emptyList<Uri>())}
+    val edits=remember{mutableStateMapOf<Uri,UploadEdit>()}
+    var tools by remember{mutableStateOf(false)}
     val captions=remember{mutableStateMapOf<Uri,String>()}
     fun changeBatch(next:List<Uri>){
         if(next.isNotEmpty() && batch.value.isEmpty() && caption.isNotEmpty()){
@@ -126,6 +128,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
             caption=""
         }
         captions.keys.retainAll(next.toHashSet())
+        edits.keys.retainAll(next.toHashSet())
         batch.value=next
     }
     fun cancel(){file?.delete();close()}
@@ -182,10 +185,11 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
             try {
                 while(selected.isNotEmpty()){
                     copied=0L
-                    val item=Uploads.stage(ctx,selected.first(),if(visual && !original)captions[selected.first()] ?: caption else "",
+                    val item=stageEdited(ctx,selected.first(),edits[selected.first()],if(visual && !original)captions[selected.first()] ?: caption else "",
                         once && visual && !original,if(document || original)"document" else "",hd=hd){copied=it}
                     if(item.optBoolean("converted"))ctx.notice("Video converted for playback. Send as a document to keep the original.")
                     Uploads.queue(ctx,to,item)
+                    edits.remove(selected.first());captions.remove(selected.first())
                     selected=selected.drop(1);index=0
                     caption=""
                 }
@@ -199,7 +203,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
     }
     val current=selected.getOrNull(index)
     val typeNow=remember(current){current?.let{runCatching{ctx.contentResolver.getType(it)}.getOrNull()}.orEmpty()}
-    if((ios || browse) && !document && current!=null && (typeNow.startsWith("image/") || typeNow.startsWith("video/"))){
+    if(!document && current!=null && (typeNow.startsWith("image/") || typeNow.startsWith("video/"))){
         fun leave(){
             if(!busy)returnToGallery()
         }
@@ -208,7 +212,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
             val note=captions[current]?:if(index==0)caption else ""
             val short=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<480
             Column(Modifier.fillMaxSize().background(Color(0xff141920)).safeDrawingPadding().imePadding()){
-                Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
+                if(!tools)Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
                     IconButton(enabled=!busy,onClick={leave()}){Icon(Icons.Filled.Close,"Back",tint=Color.White)}
                     Text(if(selected.size==1)if(typeNow.startsWith("image"))"Photo" else "Video" else (index+1).toString()+" of "+selected.size,
                         Modifier.weight(1f),color=Color.White,fontSize=14.sp,maxLines=1)
@@ -216,7 +220,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
                         Icon(Icons.Filled.Hd,"HD photos and videos",tint=if(hd)MaterialTheme.colorScheme.primary else Color.White)
                     }
                     if(selected.size>1)IconButton(enabled=!busy,onClick={
-                        captions.remove(current);selected=selected.filterNot{it==current};index=index.coerceAtMost(selected.lastIndex)
+                        edits.remove(current);captions.remove(current);selected=selected.filterNot{it==current};index=index.coerceAtMost(selected.lastIndex)
                     }){Icon(Icons.Filled.DeleteOutline,"Remove from selection",tint=Color.White)}
                     Box{
                         var more by remember{mutableStateOf(false)}
@@ -231,14 +235,17 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                    if(typeNow.startsWith("image/"))coil.compose.AsyncImage(current,"Photo preview",Modifier.fillMaxSize(),
+                    if(!original && !busy)key(current){UploadStudio(current,typeNow.startsWith("video/"),edits[current]?:UploadEdit(),
+                        {edits[current]=it},{tools=it})}
+                    else if(busy)CircularProgressIndicator()
+                    else if(typeNow.startsWith("image/"))coil.compose.AsyncImage(current,"Photo preview",Modifier.fillMaxSize(),
                         contentScale=androidx.compose.ui.layout.ContentScale.Fit)
                     else key(current){PickedVideo(current,Modifier.fillMaxSize())}
                 }
                 if(busy){
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("Preparing · "+android.text.format.Formatter.formatFileSize(ctx,copied),Modifier.padding(16.dp),color=Color.White)
-                }else{
+                }else if(!tools){
                     if(selected.size>1)LazyRow(Modifier.fillMaxWidth().padding(6.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                         items(selected.size){n->
                             Box(Modifier.size(if(short)34.dp else 54.dp).clip(RoundedCornerShape(7.dp))

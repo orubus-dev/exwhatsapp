@@ -222,6 +222,43 @@ fn status_thumbnail_is_bounded_and_private() {
     assert!(extract_status(&msg).meta["thumbnail"].is_null());
 }
 
+// Only render the small card delivered with the reply. Never copy a media
+// URL, key, nested context or a view-once/ephemeral payload into chat history.
+fn status_reply_card(m:&proto::Message)->Option<serde_json::Value>{
+    if m.view_once_message.is_some() || m.view_once_message_v2.is_some() || m.ephemeral_message.is_some()
+        || m.image_message.as_ref().and_then(|i|i.view_once)==Some(true)
+        || m.video_message.as_ref().and_then(|v|v.view_once)==Some(true) {return None}
+    let (kind,caption,thumb)=if let Some(i)=&m.image_message {
+        ("image",i.caption.as_deref(),i.jpeg_thumbnail.as_deref())
+    } else if let Some(v)=&m.video_message {
+        ("video",v.caption.as_deref(),v.jpeg_thumbnail.as_deref())
+    } else {
+        ("text",m.conversation.as_deref().or_else(||m.extended_text_message.as_ref()?.text.as_deref()),None)
+    };
+    let text:String=caption.unwrap_or("").chars().take(256).collect();
+    if text.is_empty() && kind=="text" {return None}
+    let mut card=json!({"kind":kind,"text":text});
+    if let Some(jpeg)=thumb.filter(|b|b.len()<=32768 && b.starts_with(&[255,216,255])){
+        card["thumbnail"]=json!(b64(jpeg));
+    }
+    Some(card)
+}
+
+#[test]
+fn status_replies_keep_only_the_supplied_card(){
+    let mut src=proto::Message{video_message:Some(proto::VideoMessage{
+        caption:Some("Sunrise".into()),direct_path:Some("/private".into()),
+        jpeg_thumbnail:Some(vec![255,216,255,217]),..Default::default()
+    }),..Default::default()};
+    let card=status_reply_card(&src).unwrap();
+    assert_eq!(card["text"],"Sunrise");
+    assert!(card["thumbnail"].is_string() && !card.to_string().contains("private"));
+    src.video_message.as_mut().unwrap().jpeg_thumbnail=Some(vec![0;40000]);
+    assert!(status_reply_card(&src).unwrap()["thumbnail"].is_null());
+    src.video_message.as_mut().unwrap().view_once=Some(true);
+    assert!(status_reply_card(&src).is_none());
+}
+
 pub fn extract_message(m: &proto::Message) -> Extracted {
     let mut view_once = false;
     let m = unwrap_message(m, 0, &mut view_once);
@@ -251,7 +288,12 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     if let Some(ctx)=context {
         if let Some(id)=ctx.stanza_id.as_deref().filter(|id|!id.is_empty()){
             let mut quote=json!({"stanzaId":id,"participant":ctx.participant.as_deref().unwrap_or("")});
-            if ctx.remote_jid.as_deref()==Some("status@broadcast"){quote["status"]=json!(true);}
+            if ctx.remote_jid.as_deref()==Some("status@broadcast"){
+                quote["status"]=json!(true);
+                if let Some(card)=ctx.quoted_message.as_deref().and_then(status_reply_card) {
+                    quote["card"]=card;
+                }
+            }
             e.meta["quoted"]=quote;
         }
     }

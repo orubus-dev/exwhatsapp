@@ -9,6 +9,7 @@ data class StatusContact(val id:String,val name:String,val saved:Boolean)
 
 data class StatusPrivacy(val mode:String="contacts",val ids:Set<String> = emptySet()){
     val label get()=when(mode){
+        "friends" -> "Close friends"
         "contacts" -> "My contacts"
         "except" -> "My contacts except…"
         "only" -> "Only share with…"
@@ -41,8 +42,10 @@ internal data class StatusDirectory(val privacy:StatusPrivacy,val people:List<St
     val targets=privacy.targets(people)
 }
 
-internal suspend fun ExwaPrefs.statusDirectory(context:Context):StatusDirectory {
+internal suspend fun ExwaPrefs.statusDirectory(context:Context,friends:Boolean=false):StatusDirectory {
     val opts=options.first()
-    return StatusDirectory(StatusPrivacy.parse(opts.get("statusAudience")),
+    val privacy=if(friends)StatusPrivacy.parse(opts.get("statusCloseFriends")).takeIf{it.mode=="only"}?:StatusPrivacy("only")
+        else StatusPrivacy.parse(opts.get("statusAudience"))
+    return StatusDirectory(privacy,
         HistoryReader(context).statusContacts(opts,vaultChats.first(),phone.first()))
 }

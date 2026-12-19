@@ -40,7 +40,7 @@ internal suspend fun convertVideo(ctx:Context,source:Uri,output:File,hd:Boolean,
     val bitrate=if(hd)2_500_000 else 1_100_000
     if(android.os.Build.VERSION.SDK_INT==29 &&
         EncoderSelector.DEFAULT.selectEncoderInfos(MimeTypes.VIDEO_H264).firstOrNull()?.name=="c2.android.avc.encoder") {
-        withTimeout(15*60_000L){softwareVideo(ctx,source,output,width,height,bitrate,progress)}
+        withTimeout(15*60_000L){softwareVideo(ctx,source,output,width,height,bitrate,progress=progress)}
         return@withContext
     }
     val encoder=DefaultEncoderFactory.Builder(ctx)

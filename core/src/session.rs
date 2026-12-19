@@ -728,7 +728,8 @@ async fn handle_node(
             Ok(())
         }
         "receipt" => {
-            handle_receipt(shared, node);
+            let own = creds.me.as_ref().map(|v| [crate::pipeline::strip_device(&v.id), crate::pipeline::strip_device(&v.lid)]).unwrap_or_default();
+            handle_receipt(shared, node, &own);
             Ok(())
         }
         "ib" => Ok(()),
@@ -3287,11 +3288,11 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
     }
 }
 
-fn status_views(db:&crate::store::Store,node:&proto::Node,now:i64)->rusqlite::Result<bool>{
+fn status_views(db:&crate::store::Store,node:&proto::Node,now:i64,own:&[String])->rusqlite::Result<bool>{
     if !matches!(node.attr("type"),Some("read"|"played")) {return Ok(false)}
     let mut changed=false;
     let mut record=|id:&str,who:&str,t:Option<&str>|->rusqlite::Result<()>{
-        if !id.is_empty() && id.len()<=256 {
+        if !id.is_empty() && id.len()<=256 && !own.contains(&crate::pipeline::strip_device(who)) {
             if let Some(time)=t.and_then(|v|v.parse().ok()){
                 changed|=db.record_view(id,who,time,now)?;
             }
@@ -3302,14 +3303,18 @@ fn status_views(db:&crate::store::Store,node:&proto::Node,now:i64)->rusqlite::Re
         for batch in node.children().iter().filter(|n|n.tag=="participants").take(1024){
             if let Some(id)=batch.attr("key"){
                 for person in batch.children().iter().filter(|n|n.tag=="user").take(4096){
-                    record(id,person.attr("jid").unwrap_or(""),person.attr("t"))?;
+                    record(id,person.attr("jid").unwrap_or(""),person.attr("t").or_else(||node.attr("t")))?;
                 }
             }
         }
     }
     let who=match node.attr("from"){
         Some("status@broadcast")=>node.attr("participant"),
-        Some(peer) if node.attr("class")==Some("status")=>Some(peer),
+        // Direct reads sometimes omit class. record_view only accepts a matching,
+        // unexpired, own status ID and a valid, independent viewer address.
+        Some(peer) if node.attr("participant").is_none() &&
+            matches!(node.attr("recipient"), None | Some("status@broadcast")) &&
+            presence_address(&crate::pipeline::strip_device(peer)) => Some(peer),
         _=>None
     };
     if let Some(who)=who{
@@ -3331,11 +3336,11 @@ fn sync_views(db:&crate::store::Store,id:&str,w:&proto::WebMessageInfo,now:i64)-
 }
 
 /// Inbound receipts → our outgoing message statuses.
-fn handle_receipt(shared: &Arc<Shared>, node: &proto::Node) {
+fn handle_receipt(shared: &Arc<Shared>, node: &proto::Node, own:&[String]) {
     // A Status has multiple independent viewers. The aggregate read state
     // cannot short circuit processing, even when a batch has no top-level ID.
-    if node.attr("from")==Some("status@broadcast") || node.attr("class")==Some("status"){
-        if status_views(&db_of(shared),node,crate::pipeline::now_millis()).unwrap_or(false){
+    if matches!(node.attr("type"),Some("read"|"played")){
+        if status_views(&db_of(shared),node,crate::pipeline::now_millis(),own).unwrap_or(false){
             shared.emit("status.activity",json!({}));
         }
     }
@@ -3683,13 +3688,19 @@ fn separate_status_views_and_linked_history(){
         sender:String::new(),reactions:String::new(),status:"read".into(),meta:"{}".into()};
     db.insert_message(&row).unwrap();
     let receipt=Node::new("receipt",vec![("type","read"),("id","post"),("from","status@broadcast"),("participant","23:2@lid"),("t","119970")]);
-    assert!(status_views(&db,&receipt,now).unwrap());
-    assert!(!status_views(&db,&receipt,now).unwrap());
+    assert!(status_views(&db,&receipt,now,&[]).unwrap());
+    assert!(!status_views(&db,&receipt,now,&[]).unwrap());
+    let direct=|id,kind|Node::new("receipt",vec![("type",kind),("id",id),("from","30:1@lid"),("t","119975")]);
+    assert!(!status_views(&db,&direct("post","delivery"),now,&[]).unwrap());
+    assert!(!status_views(&db,&direct("post","read"),now,&["30@lid".to_string()]).unwrap());
+    assert!(!status_views(&db,&direct("unknown","read"),now,&[]).unwrap());
+    assert!(status_views(&db,&direct("post","read"),now,&[]).unwrap());
+    assert!(!status_views(&db,&direct("post","played"),now,&[]).unwrap());
     let mut batch=Node::new("receipt",vec![("type","read"),("from","status@broadcast")]);
     let mut users=Node::new("participants",vec![("key","post")]);
     users.content=proto::NodeContent::Children(vec![Node::new("user",vec![("jid","24@lid"),("t","119980")])]);
     batch.content=proto::NodeContent::Children(vec![users]);
-    assert!(status_views(&db,&batch,now).unwrap());
+    assert!(status_views(&db,&batch,now,&[]).unwrap());
     assert!(!db.record_view("post","24@lid",119981,now).unwrap());
     assert!(!db.record_view("post","25@lid",119981,now+86400000).unwrap());
     assert!(!db.record_view("post","bad@g.us",119981,now).unwrap());

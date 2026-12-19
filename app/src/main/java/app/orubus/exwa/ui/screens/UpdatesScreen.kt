@@ -199,6 +199,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     }
     val current=viewing?.let {id->queue.firstOrNull{it.storyKey()==id}}
     if(current!=null) {
+        if(current.fromMe && activityPost!=null)LaunchedEffect(current.id){activityPost=current.id}
         DisposableEffect(Unit){
             fullScreen(true)
             onDispose{fullScreen(false)}
@@ -211,7 +212,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         StoryViewport(options.on("statusHoldSpeed",default=true),move){gestures->
         key(current.storyKey()){
             StoryPage(gestures,current,stories.indexOf(current),stories.size,options,addressBook[current.ownerKey()],
-                reshare={seed->viewing=null;launchComposer(seed)},
+                reshare={seed->activityPost=null;viewing=null;launchComposer(seed)},
                 mute={
                     val owner=current.ownerKey()
                     val next=!options.on("mutedStatus",owner)
@@ -297,14 +298,15 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
             anchor=stripKeys.getOrNull(anchorIndex)
             restoreStrip=true
         }
-        val start=batch.lastOrNull{progressStore.position(it)>0L}?:batch.firstOrNull{seen[it.storyKey()]!=true}?:batch.first()
+        val start=storyStart(batch,seen,progressStore::position)
         val order=storyOrder(start,visible,seen)
         playlist=if(start.storyKey() in order.keys)order else StoryOrder(listOf(start.storyKey())+order.keys,order.retained)
         viewing=start.storyKey()
     }
     val own=live.filter{it.fromMe}.sortedBy{it.ts}
     val activityId=activityPost
-    if(activityId!=null && own.isNotEmpty() && excluded!=null){
+    if(activityId!=null && own.isEmpty() && !loading && !failed && excluded!=null)LaunchedEffect(activityId){activityPost=null}
+    if(activityId!=null && current==null && own.isNotEmpty() && excluded!=null){
         DisposableEffect(Unit){
             fullScreen(true)
             onDispose{fullScreen(false)}
@@ -313,7 +315,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         StatusActivityPage(own,activityId,reader,options,excluded,prefs,contacts,ownPhoto,request,
             close={activityPost=null},add={activityPost=null;composeStatus("media")},
             privacy={privacy=true},chat={activityPost=null;openChat(it)},play={post->
-                activityPost=null;playlist=StoryOrder(own.map{it.storyKey()},false);viewing=post.storyKey()
+                activityPost=post.id;playlist=StoryOrder(own.map{it.storyKey()},false);viewing=post.storyKey()
             })
         if(privacy)StatusPrivacySheet(prefs){privacy=false}
         return
@@ -332,7 +334,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                             Icon(Icons.Default.MoreHoriz,"Updates menu",Modifier.size(32.dp).background(p.pill,CircleShape).padding(5.dp))
                         }
                         DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                            if(own.isNotEmpty())DropdownMenuItem(text={Text("Status activity")},onClick={menu=false;activityPost=own.last().id})
+                            if(own.isNotEmpty())DropdownMenuItem(leadingIcon={Icon(Icons.Filled.Visibility,null)},text={Text("Views and replies")},onClick={menu=false;activityPost=own.first().id})
                             DropdownMenuItem(text={Text("See all updates")},onClick={menu=false;listOpen=true})
                             DropdownMenuItem(text={Text("Status privacy")},onClick={menu=false;privacy=true})
                             DropdownMenuItem(text={Text("Check status connection")},onClick={menu=false;checking=true})
@@ -370,7 +372,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                     PendingStatuses(prefs){request++}
                     LazyRow(state=strip,contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         if(query.isBlank() || mine!=null)item("self"){
-                            StatusTile(mine?.last(),null,ownPhoto,true,false,request,{if(mine==null)composeStatus("media") else activityPost=mine.last().id}){composeStatus("media")}
+                            StatusTile(mine?.first(),null,ownPhoto,true,false,request,{if(mine==null)composeStatus("media") else open(mine)}){composeStatus("media")}
                         }
                         items(fresh,key={it.last().ownerKey()}){batch->
                             val m=batch.last()

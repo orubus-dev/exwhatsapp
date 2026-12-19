@@ -12,6 +12,11 @@ internal class StoryProgress(context:Context){
         val bytes=java.security.MessageDigest.getInstance("SHA-256").digest(m.storyKey().toByteArray())
         return m.ts.toString()+"."+android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP)
     }
+    fun audience(m:Message):String?=prefs.getString(key(m)+".audience",null)
+    fun audience(m:Message,mode:String){
+        if(m.fromMe && m.ts>0 && mode in setOf("contacts","except","only","friends"))
+            prefs.edit().putString(key(m)+".audience",mode).apply()
+    }
     fun viewed(m:Message){prefs.edit().putBoolean(key(m),true).apply()}
     fun position(m:Message)=prefs.getLong(key(m)+".position",0L)
     fun save(m:Message,position:Long,duration:Long){
@@ -38,3 +43,10 @@ internal fun resumePosition(position:Long,duration:Long)=
 
 internal fun statusGroups(visible:List<List<Message>>,seen:Map<String,Boolean>)=
     visible.filter{it.isNotEmpty() && !it.first().fromMe}.partition{batch->batch.any{seen[it.storyKey()]!=true}}
+
+// A fresh visit to My status starts at the oldest active post. Returning to
+// an open player is handled by its own saved key and playback position.
+internal fun storyStart(batch:List<Message>,seen:Map<String,Boolean>,position:(Message)->Long):Message {
+    if(batch.first().fromMe)return batch.minBy{it.ts}
+    return batch.lastOrNull{position(it)>0L}?:batch.firstOrNull{seen[it.storyKey()]!=true}?:batch.first()
+}
