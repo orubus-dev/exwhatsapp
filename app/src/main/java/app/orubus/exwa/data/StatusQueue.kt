@@ -12,6 +12,13 @@ import org.json.JSONObject
 
 internal fun statusOwner(phone:String)=phone.substringBefore('@').substringBefore(':').substringBefore('.').filter{it in '0'..'9'}
 
+// The payload is immutable. Retrying a missing file or a rejected audience
+// cannot change the bytes or the recipients that would be submitted.
+internal fun retryableStatus(state:String,error:String)=state=="unconfirmed" ||
+    (state=="failed" && error !in setOf("Expired","Source unavailable","Privacy changed",
+        "File changed","Invalid file","Missing file","File unavailable","Check file size",
+        "Unsupported file","Unsupported media","Caption too long","Check audience","No recipients","Confirm audience"))
+
 // Independent of chat delivery. A single worker in each account's engine drains
 // local files in Send order. Only the worker may own an in-flight row.
 internal class StatusQueue(private val ctx:Context,dbName:String=Accounts.scoped("status_delivery.db")):
@@ -37,20 +44,29 @@ internal class StatusQueue(private val ctx:Context,dbName:String=Accounts.scoped
             buildList{while(c.moveToNext())add(Item(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getString(5)))}
         }
     }
-    private fun match(item:Item)=arrayOf(item.id.toString(),item.owner,item.state)
-    private val where="id=? AND owner=? AND state=?"
+    // Poll only delivery metadata. A payload can include thousands of contacts.
+    data class Row(val id:Long,val owner:String,val state:String,val error:String)
+    fun overview(owner:String):List<Row> = readableDatabase.rawQuery(
+        "SELECT id,state,error FROM posts WHERE owner=? ORDER BY id",arrayOf(owner)
+    ).use{c->buildList{while(c.moveToNext())add(Row(c.getLong(0),owner,c.getString(1),c.getString(2)))}}
+    fun lookup(row:Row):Item? = readableDatabase.rawQuery(
+        "SELECT payload,created FROM posts WHERE "+where,
+        arrayOf(row.id.toString(),row.owner,row.state,row.error)
+    ).use{c->if(c.moveToFirst())Item(row.id,row.owner,c.getString(0),row.state,c.getLong(1),row.error) else null}
+    private fun match(item:Item)=arrayOf(item.id.toString(),item.owner,item.state,item.error)
+    private val where="id=? AND owner=? AND state=? AND error=?"
     private fun change(item:Item,state:String,error:String="")=writableDatabase.update("posts",ContentValues().apply{
         put("state",state);put("error",error.take(96))
     },where,match(item))==1
     fun retry(item:Item):Boolean{
-        if(item.state !in listOf("failed","unconfirmed") || !change(item,"queued"))return false
+        if(!retryableStatus(item.state,item.error) || !change(item,"queued"))return false
         QueueSignal.STATUS.notifyReady(ctx)
         return true
     }
     fun cancel(item:Item)=item.state!="sending" && remove(item)
     private fun remove(item:Item):Boolean{
         if(writableDatabase.delete("posts",where,match(item))!=1)return false
-        Outbox.file(ctx,JSONObject(item.payload))?.delete()
+        runCatching{Outbox.file(ctx,JSONObject(item.payload))?.delete()}
         return true
     }
     fun clear(){writableDatabase.delete("posts",null,null)}

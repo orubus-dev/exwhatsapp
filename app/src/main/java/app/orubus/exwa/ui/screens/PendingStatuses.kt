@@ -92,40 +92,51 @@ internal fun PendingStatuses(prefs:ExwaPrefs,refresh:()->Unit){
     val phone by prefs.phone.collectAsStateWithLifecycle(initialValue="")
     val owner=statusOwner(phone)
     val staging by StatusStaging.preparing.collectAsStateWithLifecycle()
-    var rows by remember(owner){mutableStateOf(emptyList<StatusQueue.Item>())}
+    var rows by remember(owner){mutableStateOf(emptyList<StatusQueue.Row>())}
     val scope=rememberCoroutineScope()
-    var expanded by remember{mutableStateOf(false)}
-    var confirm by remember{mutableStateOf<StatusQueue.Item?>(null)}
+    var expanded by remember(owner){mutableStateOf(false)}
+    var confirm by remember(owner){mutableStateOf<StatusQueue.Row?>(null)}
     val notify by rememberUpdatedState(refresh)
     LaunchedEffect(owner,staging){
         if(owner.isEmpty())return@LaunchedEffect
         while(isActive){
             try{
-                val fresh=withContext(Dispatchers.IO){StatusQueue(ctx).use{it.list(owner)}}
-                if(rows.any{old->fresh.none{it.id==old.id}})notify()
+                val fresh=withContext(Dispatchers.IO){StatusQueue(ctx).use{it.overview(owner)}}
+                if(fresh!=rows){
+                    val remaining=fresh.mapTo(hashSetOf()){it.id}
+                    if(rows.any{it.id !in remaining})notify()
+                    if(confirm?.let{it !in fresh}==true)confirm=null
+                }
                 rows=fresh
                 if(fresh.isEmpty())expanded=false
             }catch(e:CancellationException){throw e}
             catch(_:Exception){delay(1000)}
-            delay(if(rows.isEmpty() && staging==0)2500L else 350L)
+            delay(when{
+                staging>0 || rows.any{it.state=="sending"} -> 350L
+                rows.isEmpty() -> 2500L
+                else -> 1000L
+            })
         }
     }
     if(rows.isEmpty() && staging==0)return
     val failed=rows.count{it.state=="failed" || it.state=="unconfirmed"}
     val sending=rows.any{it.state=="sending"}
-    fun act(item:StatusQueue.Item,retry:Boolean){
+    fun act(row:StatusQueue.Row,retry:Boolean){
         scope.launch{
             val ok=withContext(Dispatchers.IO){runCatching{StatusQueue(ctx).use{db->
+                if(statusOwner(prefs.phone.first())!=row.owner)return@use false
+                val item=db.lookup(row)?:return@use false
                 if(retry)db.retry(item) else db.cancel(item)
             }}.getOrDefault(false)}
             if(!ok)ctx.notice("This post has already changed.")
         }
     }
     Row(Modifier.fillMaxWidth().clickable(enabled=rows.isNotEmpty()){expanded=true}
-        .padding(horizontal=16.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+        .heightIn(min=48.dp).padding(horizontal=16.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
         if(sending || staging>0)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
         Text(when{
-            failed>0->"Status queue · "+failed+" need attention"
+            failed==1->"1 status needs attention"
+            failed>1->"$failed statuses need attention"
             sending->"Sending status · "+(rows.size+staging)+" pending"
             staging>0->"Preparing · "+(rows.size+staging)+" pending"
             else->"Waiting to send · "+rows.size
@@ -135,26 +146,35 @@ internal fun PendingStatuses(prefs:ExwaPrefs,refresh:()->Unit){
     if(expanded)AlertDialog(onDismissRequest={expanded=false},title={Text("Status queue")},text={
         LazyColumn(Modifier.heightIn(max=400.dp)){
             itemsIndexed(rows,key={_,item->item.id}){i,item->
-                val data=remember(item.id){JSONObject(item.payload)}
-                val title=when(data.optString("kind")){"image"->"Photo";"video"->"Video";"voice"->"Voice";else->"Text"}
+                val title by produceState("Status",item){
+                    value=withContext(Dispatchers.IO){
+                        try{
+                            val data=StatusQueue(ctx).use{it.lookup(item)}?.payload
+                            when(data?.let{JSONObject(it).optString("kind")}){
+                                "image"->"Photo";"video"->"Video";"voice"->"Voice";"text"->"Text";else->"Status"
+                            }
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){"Status"}
+                    }
+                }
                 Column(Modifier.fillMaxWidth().padding(vertical=8.dp)){
                     Text((i+1).toString()+". "+title+" · "+when(item.state){
                         "sending"->"Sending"
                         "queued"->"Waiting"
                         "failed"->"Failed"
                         else->"Check My status"
-                    })
+                    },style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.onSurface)
                     if(item.error.isNotBlank())Text(when(item.error){
                         "Privacy changed"->"Your audience changed. Remove this post and choose who can see it."
                         "Source unavailable","Expired"->"This status is no longer available."
                         "Review failed"->"Couldn’t check privacy. Try again."
-                        "File changed","Invalid file","Missing file","File unavailable","Check file size"->"Select this file again."
+                        "File changed","Invalid file","Missing file","File unavailable","Check file size"->"Remove this post and select the file again."
                         else->statusFailure(item.error)
                     },fontSize=13.sp)
                     if(item.state!="sending")Row{
                         TextButton(onClick={act(item,false)}){Text(if(item.state=="queued")"Cancel" else "Remove")}
                         if(item.state=="unconfirmed")TextButton(onClick={confirm=item}){Text("Retry…")}
-                        if(item.state=="failed" && item.error !in listOf("Expired","Source unavailable","Privacy changed"))
+                        if(item.state=="failed" && retryableStatus(item.state,item.error))
                             TextButton(onClick={act(item,true)}){Text("Retry")}
                     }
                     HorizontalDivider()

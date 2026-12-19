@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.data.retryableStatus
 import app.orubus.exwa.ui.screens.canPresentStory
 import app.orubus.exwa.ui.screens.singleSearchHeader
 import app.orubus.exwa.ui.screens.inlineInbox
@@ -416,8 +417,28 @@ class HistoryChecks : Instrumentation() {
                 check(q.list(number).single().state=="queued")
                 q.dispatch(second,{"Privacy changed"}){error("audience changed")}
                 check(q.list(number).single().error=="Privacy changed")
-                check(q.retry(q.list(number).single()))
-                q.dispatch(second,{null}){JSONObject().put("error","Send unconfirmed")}
+                check(!q.retry(q.list(number).single()))
+                check(q.cancel(q.list(number).single()))
+                q.enqueue(number,story)
+                val queued=q.overview(number).single()
+                check(q.overview("12025550127").isEmpty())
+                check(q.lookup(queued.copy(owner="12025550127"))==null)
+                q.dispatch(requireNotNull(q.lookup(queued)),{null}){JSONObject().put("error","Media upload failed")}
+                check(q.lookup(queued)==null)
+                val failed=q.overview(number).single()
+                check(failed.error=="Media upload failed" && failed.state=="failed")
+                check(q.lookup(failed.copy(error="Missing file"))==null)
+                check(q.retry(requireNotNull(q.lookup(failed))))
+                check(q.lookup(failed)==null)
+                q.dispatch(requireNotNull(q.lookup(queued)),{null}){JSONObject().put("error","Missing file")}
+                check(!q.retry(q.list(number).single()) && q.lookup(failed)==null)
+                check(q.cancel(q.list(number).single()))
+                check(listOf("Caption too long","Unsupported media","Privacy changed","Expired","File changed")
+                    .none{retryableStatus("failed",it)})
+                check(!retryableStatus("sending","") && retryableStatus("unconfirmed","Send unconfirmed"))
+                q.enqueue(number,story)
+                out.putString("statusRetryIsolation","passed")
+                q.dispatch(q.list(number).single(),{null}){JSONObject().put("error","Send unconfirmed")}
                 check(q.list(number,true).isEmpty() && q.list(number).single().state=="unconfirmed")
                 check(q.retry(q.list(number).single()))
                 q.writableDatabase.execSQL("UPDATE posts SET state='sending'")

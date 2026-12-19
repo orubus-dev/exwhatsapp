@@ -78,6 +78,7 @@ private val LightScheme = lightColorScheme(
     onBackground = Color(0xFF131714),
     surface = app.orubus.exwa.ui.theme.palFor(false).surface,
     onSurface = Color(0xFF131714),
+    surfaceContainerHigh = LightSurface,
     surfaceVariant = Color(0xFFE6EAF1),
     onSurfaceVariant = Color(0xFF4A5450),
     outline = LightOutline
@@ -135,6 +136,9 @@ fun ExwaTheme(
         surfaceVariant=styled?.pill ?: scheme.surfaceVariant,
         onSurfaceVariant=styled?.textDim ?: scheme.onSurfaceVariant,
         surfaceContainer=styled?.surface ?: scheme.surfaceContainer,
+        // Dialogs use the high container role, including retry confirmations.
+        surfaceContainerHigh=styled?.surface ?: scheme.surfaceContainerHigh,
+        surfaceTint=readable,
         outlineVariant=styled?.outline ?: scheme.outlineVariant,
         primary = readable,
         onPrimary = if (readable.luminance() > .179f) Color.Black else Color.White,
