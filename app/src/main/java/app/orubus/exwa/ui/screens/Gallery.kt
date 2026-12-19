@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.ui.theme.LocalPal
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
@@ -100,8 +101,10 @@ private suspend fun albumList(ctx:Context)=withContext(Dispatchers.IO){
 }
 
 @Composable
-internal fun AlbumBrowser(state:GalleryState,modifier:Modifier){
+internal fun AlbumBrowser(state:GalleryState,modifier:Modifier,themed:Boolean=false){
     val ctx=LocalContext.current
+    val pal=LocalPal.current
+    val secondary=if(themed)pal.textDim else Color.LightGray
     var failed by remember{mutableStateOf(false)}
     LaunchedEffect(failed){
         if(!failed && state.directory==null)try{state.directory=albumList(ctx)}
@@ -111,14 +114,14 @@ internal fun AlbumBrowser(state:GalleryState,modifier:Modifier){
         item{
             if(failed)TextButton(onClick={failed=false}){Text("Retry albums")}
             else if(state.directory==null)LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if(state.directory.isNullOrEmpty())Text("No albums available",color=Color.LightGray)
+            else if(state.directory.isNullOrEmpty())Text("No albums available",color=secondary)
         }
         items(state.directory.orEmpty(),key={it.key}){entry->
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xff242426))
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if(themed)pal.pill else Color(0xff242426))
                 .clickable{state.folder=PhotoPage(entry)}.padding(10.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Box(Modifier.size(54.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xff373739)),contentAlignment=Alignment.Center){
-                    Icon(Icons.Default.PhotoLibrary,null,tint=Color.LightGray)
+                    Icon(Icons.Default.PhotoLibrary,null,tint=secondary)
                     val image by produceState<Any?>(null,entry.cover){
                         value=withContext(Dispatchers.IO){
                             if(android.os.Build.VERSION.SDK_INT>=29)runCatching{
@@ -129,10 +132,10 @@ internal fun AlbumBrowser(state:GalleryState,modifier:Modifier){
                     if(image!=null)coil.compose.AsyncImage(image,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
                 }
                 Column(Modifier.weight(1f).padding(horizontal=12.dp)){
-                    Text(entry.name,color=Color.White,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                    Text(entry.count.toString(),color=Color.LightGray,fontSize=13.sp)
+                    Text(entry.name,color=if(themed)pal.text else Color.White,fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(entry.count.toString(),color=secondary,fontSize=13.sp)
                 }
-                Icon(Icons.Default.ChevronRight,null,tint=Color.LightGray)
+                Icon(Icons.Default.ChevronRight,null,tint=secondary)
             }
             Spacer(Modifier.height(3.dp))
         }

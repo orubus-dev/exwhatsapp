@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.mediaOrder
 import androidx.media3.common.PlaybackException
 import app.orubus.exwa.ui.components.avatarInitials
 import app.orubus.exwa.data.retryableStatus
@@ -914,6 +915,9 @@ class HistoryChecks : Instrumentation() {
                 check(!active("call"))
                 out.putString("alerts","passed")
                 val selection=listOf("video","photo","clip")
+                check(mediaOrder(toggleMedia(selection,"photo"))==mapOf("video" to 1,"clip" to 2))
+                check(mediaOrder(toggleMedia(toggleMedia(selection,"video"),"video"))["video"]==3)
+                check(mediaOrder((1..320).toList())[320]==320)
                 check(toggleMedia(selection,"photo")==listOf("video","clip"))
                 check(toggleMedia(toggleMedia(selection,"video"),"video")==listOf("photo","clip","video"))
                 out.putString("orderedSelection","passed")
