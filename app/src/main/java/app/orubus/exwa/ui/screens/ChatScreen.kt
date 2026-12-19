@@ -1275,6 +1275,11 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
     val local=if(options.on("local",default=true) && !msg.deleted && !msg.viewOnce) options.get("local:"+msg.id,msg.chatId) else ""
     val iosBubble=LocalIos.current || LocalCollection.current!=null
     val mediaBubble=iosBubble && msg.kind in setOf("image","video") && !msg.viewOnce && !msg.deleted && options.on("gallery",default=true)
+    val config=LocalConfiguration.current
+    val tileLimit=if(msg.kind=="image" || msg.kind=="video")
+        tileHeightLimit(config.screenWidthDp,config.screenHeightDp,config.fontScale,msg.body.isNotBlank()) else null
+    val bubbleWidth=minOf(390.dp,config.screenWidthDp.dp*(if(mediaBubble).67f else if(iosBubble).75f else .79f))
+    val maxBubble=if(tileLimit==null)bubbleWidth else minOf(bubbleWidth,maxOf(220.dp,config.screenHeightDp.dp*.66f,150.dp*config.fontScale.coerceAtMost(2f)))
     val size=when(options.get("bubbleScale")){"Small"->14.sp;"Large"->19.sp;"Standard"->16.sp;else->if(options.on("compact"))13.sp else if(iosBubble)14.sp else 16.sp}
     val shape=options.get("shape").ifBlank{if(LocalIos.current || options.on("round"))"" else "Classic"}
     val customCorner=LocalCollection.current?.corner
@@ -1353,7 +1358,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
         ) {
             Box(
                 Modifier
-                    .widthIn(max = minOf(390.dp,LocalConfiguration.current.screenWidthDp.dp*(if(mediaBubble).67f else if(iosBubble).75f else .79f)))
+                    .widthIn(max = maxBubble)
                     .drawBehind {
                         if(end && shape !in setOf("Round","Square","Classic") && !(shape.isBlank() && options.on("round"))){
                             val x=if(mine)this.size.width else 0f
@@ -1432,7 +1437,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
 
                     } else if(msg.kind in setOf("image","video","document") && !display.deleted && !msg.viewOnce && options.on("gallery",default=true)) {
                         Box{
-                            MediaItem(display,options,held,present)
+                            MediaItem(display,options,held,present,tileLimit)
                             if(mediaBubble && msg.body.isBlank())Box(Modifier.align(Alignment.BottomEnd)
                                 .padding(5.dp).background(mediaControlSurface(true),CircleShape).padding(horizontal=6.dp,vertical=2.dp)){
                                 Stamp(msg,Color.White,cp,onMedia=true)

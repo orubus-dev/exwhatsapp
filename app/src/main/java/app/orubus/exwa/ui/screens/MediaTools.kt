@@ -1,5 +1,8 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.constrainHeight
+import kotlin.math.roundToInt
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.text.BasicTextField
@@ -128,7 +131,7 @@ internal fun mayFetchPreview(m:Message,meta:JSONObject):Boolean =
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null,present:((Message,File)->Unit)?=null) {
+internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null,present:((Message,File)->Unit)?=null,heightLimit:Int?=null) {
     if(!eligibleMedia(m))return
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -193,7 +196,13 @@ internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null
         val h=meta.optInt("height")
         var ratio by remember(identity){mutableFloatStateOf(if(w>0 && h>0)w.toFloat()/h else if(video)1.45f else 1f)}
         val preview:Any?=(if(video)poster else f)?:thumbnail
-        Box(Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(if(LocalIos.current).65f else .86f,1.91f))
+        val tileRatio=ratio.coerceIn(if(LocalIos.current).65f else .86f,1.91f)
+        val tile=if(heightLimit==null)Modifier.aspectRatio(tileRatio) else Modifier.layout{child,limits->
+            val height=limits.constrainHeight(minOf(heightLimit.dp.roundToPx(),(limits.maxWidth/tileRatio).roundToInt()))
+            val placeable=child.measure(limits.copy(minHeight=height,maxHeight=height))
+            layout(placeable.width,placeable.height){placeable.placeRelative(0,0)}
+        }
+        Box(Modifier.fillMaxWidth().then(tile)
             .clip(RoundedCornerShape(11.dp)).background(Color(0xff222729)).then(tap),contentAlignment=Alignment.Center){
             if(preview!=null)coil.compose.AsyncImage(preview,action,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
                 onSuccess={state->
@@ -282,9 +291,12 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
             BoxWithConstraints(Modifier.fillMaxSize().then(if(video)Modifier else viewerEntrance()).windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))){
             val typing=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
             val compact=maxHeight<215.dp
-            var imageRatio by remember(f){mutableFloatStateOf(0f)}
-            val side=controls && !video && useSideViewer(maxWidth.value,maxHeight.value,imageRatio,typing)
-            val rail=if(side)(maxWidth*.38f).coerceIn(286.dp,356.dp) else 0.dp
+            var imageRatio by remember(f){mutableFloatStateOf(
+                if(video)clipRatio(meta.optInt("width"),meta.optInt("height"),1f) else 0f)}
+            val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val side=controls && useSideViewer(maxWidth.value,maxHeight.value,imageRatio,typing,scale)
+            val captionLimit=if(side)minOf(126.dp,(maxHeight-152.dp).coerceAtLeast(32.dp)) else 86.dp
+            val rail=if(side)viewerRailWidth(maxWidth.value,scale).dp else 0.dp
             // Measure the controls first. The media gets the entire remaining rectangle.
             // Keep one composition for the field so a keyboard change cannot lose its focus.
             androidx.compose.ui.layout.Layout(content={
@@ -306,7 +318,7 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
                 }
                 }
                 Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                    if(video)InlineClip(f,null,!sticker && !forward)
+                    if(video)InlineClip(f,null,!sticker && !forward){imageRatio=it}
                     else {
                         var zoom by remember(f) {mutableFloatStateOf(1f)}
                         var offset by remember(f) {mutableStateOf(Offset.Zero)}
@@ -354,7 +366,7 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
                 }
                 Column{
                 if(controls){
-                if(!typing && !compact && m.body.isNotBlank())Text(m.body,Modifier.fillMaxWidth().heightIn(max=if(side)126.dp else 86.dp)
+                if(!typing && !compact && m.body.isNotBlank())Text(m.body,Modifier.fillMaxWidth().heightIn(max=captionLimit)
                     .verticalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=6.dp),
                     color=Color.White,fontSize=15.sp,lineHeight=20.sp)
 
@@ -392,7 +404,7 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
                 val h=limits.maxHeight
                 val controlsWidth=if(side)rail.roundToPx().coerceAtMost(w) else w
                 val available=limits.copy(minWidth=controlsWidth,maxWidth=controlsWidth,minHeight=0)
-                val footer=children[2].measure(available.copy(maxHeight=if(side)h else minOf(h,maxOf(62.dp.roundToPx(),h/2))))
+                val footer=children[2].measure(available.copy(maxHeight=if(side || typing)h else minOf(h,maxOf(62.dp.roundToPx(),h/2))))
                 val header=children[0].measure(available.copy(maxHeight=(h-footer.height).coerceAtLeast(0)))
                 val mw=if(side)w-controlsWidth else w
                 val mh=if(side)h else (h-header.height-footer.height).coerceAtLeast(0)
@@ -412,7 +424,7 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun InlineClip(file:File?,bytes:ByteArray?,active:Boolean){
+private fun InlineClip(file:File?,bytes:ByteArray?,active:Boolean,onRatio:(Float)->Unit){
     val ctx=LocalContext.current
     val player=remember(file,bytes){
         ExoPlayer.Builder(ctx).build().apply{
@@ -423,7 +435,19 @@ private fun InlineClip(file:File?,bytes:ByteArray?,active:Boolean){
             prepare();play()
         }
     }
-    DisposableEffect(player){onDispose{player.release()}}
+    // Keep the same player and playback position as the controls switch sides.
+    val updateRatio by rememberUpdatedState(onRatio)
+    DisposableEffect(player){
+        val observer=object:Player.Listener{
+            override fun onVideoSizeChanged(videoSize:VideoSize){
+                val ratio=clipRatio(videoSize.width,videoSize.height,videoSize.pixelWidthHeightRatio)
+                if(ratio>0f)updateRatio(ratio)
+            }
+        }
+        player.addListener(observer)
+        observer.onVideoSizeChanged(player.videoSize)
+        onDispose{player.removeListener(observer);player.release()}
+    }
     LaunchedEffect(active){if(!active)player.pause()}
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP){player.pause()}
     androidx.compose.ui.viewinterop.AndroidView(factory={PlayerView(it).also{v->v.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT);v.player=player}},modifier=Modifier.fillMaxSize())
@@ -564,12 +588,30 @@ internal fun StoryMedia(m:Message,canSave:Boolean,speed:Boolean) {
     }
 }
 
-// Bound panning to the displayed picture instead of the entire dialog.
-internal fun useSideViewer(width:Float,height:Float,ratio:Float,typing:Boolean):Boolean{
-    if(width<620f || width<=height*1.28f || height<=0f)return false
+// Only crop the inline tile. Reserve space for the header, composer, time
+// and caption on a short display, so the center play target stays reachable.
+internal fun tileHeightLimit(width:Int,height:Int,fontScale:Float,caption:Boolean):Int?{
+    if(height>=480 || width<=height)return null
+    val reserve=if(caption)(38*fontScale.coerceIn(1f,2f)).roundToInt() else 0
+    return (height-152-reserve).coerceAtLeast(112)
+}
+
+internal fun clipRatio(width:Int,height:Int,pixelRatio:Float):Float{
+    if(width<=0 || height<=0 || !pixelRatio.isFinite() || pixelRatio<=0f)return 0f
+    return (width.toFloat()/height*pixelRatio).takeIf{it.isFinite()} ?: 0f
+}
+
+internal fun viewerRailWidth(width:Float,fontScale:Float):Float{
+    // Leave room for a full time label alongside the four actions.
+    val minimum=286f+50f*(fontScale-1f).coerceIn(0f,1f)
+    return minOf((width-200f).coerceAtLeast(0f),(width*.38f).coerceIn(minimum,356f))
+}
+
+internal fun useSideViewer(width:Float,height:Float,ratio:Float,typing:Boolean,fontScale:Float=1f):Boolean{
+    if(width<500f || width<=height*1.28f || height<=0f)return false
     if(typing)return true
-    val available=width-(width*.38f).coerceIn(286f,356f)
-    // Choose the layout that shows the larger uncropped photo.
+    val available=width-viewerRailWidth(width,fontScale)
+    // Choose the layout that shows the larger uncropped photo or video.
     return ratio>0f && minOf(available,height*ratio)>minOf(width,(height-110f)*ratio)
 }
 
