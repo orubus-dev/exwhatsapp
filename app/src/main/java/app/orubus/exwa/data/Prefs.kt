@@ -168,6 +168,31 @@ class ExwaPrefs(private val context: Context) {
         }
         fun rightComposer(ios:Boolean=get("interface")=="ios")=on(composerKey(ios))
         fun concealed(chat:String) = on("locked",chat) || on("hidden",chat)
+        // A linked device may report a different ID for the same person in
+        // a message, group, Status and notification. Only use known pairings.
+        fun privateAuthors(vault:String?,links:Map<String,String>):Set<String>? =
+            privateAuthors(vault){links}
+
+        internal inline fun privateAuthors(vault:String?,loadLinks:()->Map<String,String>):Set<String>?{
+            val entries=runCatching{org.json.JSONArray(requireNotNull(vault))}.getOrNull() ?: return null
+            val ids=hashSetOf<String>()
+            for(i in 0 until entries.length())ids+=HistoryReader.base(entries.optString(i))
+            for(key in data.keys()){
+                if(!key.endsWith("|locked") && !key.endsWith("|hidden"))continue
+                val chat=key.substringBeforeLast('|')
+                if(chat.isNotBlank() && concealed(chat))ids+=HistoryReader.base(chat)
+            }
+            ids.remove("")
+            if(ids.isEmpty())return emptySet()
+            val links=loadLinks()
+            // Include all LIDs paired with a hidden phone, including a second
+            // linked ID encountered earlier in the iteration.
+            for((lid,phone) in links)if(HistoryReader.base(lid) in ids && HistoryReader.number(phone)!=null)
+                ids+=HistoryReader.base(phone)
+            for((lid,phone) in links)if(HistoryReader.base(phone) in ids && lid.endsWith("@lid"))
+                ids+=HistoryReader.base(lid)
+            return ids
+        }
         fun quiet(chat:String) = on("ghost") || on("private",chat) || concealed(chat)
         fun receiptMode(chat:String)=get("receipt",chat).ifBlank{get("everyone").ifBlank{"inactive"}}
         fun receiptChats(vault:String):Map<String,String> {

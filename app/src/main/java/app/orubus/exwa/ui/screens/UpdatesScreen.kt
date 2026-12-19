@@ -63,7 +63,7 @@ import org.json.JSONObject
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
-internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit, openChat:(String)->Unit, contacts:List<Chat>,ownPhoto:String,fullScreen:(Boolean)->Unit,launchComposer:(StatusSeed)->Unit) {
+internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit, openChat:(String)->Unit, contacts:List<Chat>,ownPhoto:String,excluded:Set<String>?,fullScreen:(Boolean)->Unit,launchComposer:(StatusSeed)->Unit) {
     var loading by remember { mutableStateOf(true) }
     var statuses by remember { mutableStateOf(listOf<Message>()) }
 
@@ -139,11 +139,6 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         now=System.currentTimeMillis()
         request++
     }
-    val vault=prefs.vaultChats.collectAsStateWithLifecycle(initialValue=null).value
-    val excluded=remember(vault){runCatching {
-        val ids=org.json.JSONArray(requireNotNull(vault))
-        (0 until ids.length()).mapTo(hashSetOf()){HistoryReader.base(ids.optString(it))}
-    }.getOrNull()}
     val active=statuses.filter { excluded!=null && it.visibleStory(now,options,excluded) }
     val addressBook=remember(contacts){contacts.associateBy { HistoryReader.base(it.id) }}
     val ids=remember(active){active.filterNot{it.fromMe}.mapTo(hashSetOf()){it.ownerKey()}}

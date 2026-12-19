@@ -30,11 +30,12 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         fun formatted(phone: String): String =
             PhoneNumberUtils.formatNumber(phone, Locale.getDefault().country) ?: phone
 
+        private val numericLabel=Regex("[+()0-9 .-]+")
         fun usefulName(s:String):Boolean {
             val value=s.trim()
             return value.isNotEmpty() && value!="null" && !value.endsWith("@lid") &&
                 !value.endsWith("@s.whatsapp.net") && !value.endsWith("@c.us") &&
-                !value.startsWith("Contact · ") && !value.matches(Regex("[+()0-9 .-]+"))
+                !value.startsWith("Contact · ") && !value.matches(numericLabel)
         }
 
         fun title(jid: String, name: String, phone: String? = number(jid)): String {

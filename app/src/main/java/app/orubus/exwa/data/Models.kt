@@ -50,6 +50,37 @@ data class Message(
     val senderName: String = ""
 )
 
+// Resolve the same label at every entry point, including a media item
+// whose bubble is in the middle of a run and has no visible author row.
+internal class ConversationAuthors(
+    private val chat:String,
+    private val title:String,
+    private val senders:Map<String,String>,
+    private val contacts:Map<String,String>,
+    private val aliases:Map<String,String>,
+    private val hidden:Set<String>?,
+    private val options:ExwaPrefs.Options
+){
+    fun label(message:Message):String{
+        if(message.fromMe)return "You"
+        if(!chat.endsWith("@g.us"))return title
+        val id=HistoryReader.base(message.sender)
+        val linked=aliases[id]?.let(HistoryReader::base)
+        if(id.isBlank() || id==chat || id.endsWith("@g.us") || hidden==null ||
+            id in hidden || options.concealed(id) ||
+            (linked!=null && (linked in hidden || options.concealed(linked))))return "Participant"
+        val saved=senders[id]
+        val contact=contacts[id] ?: linked?.let(contacts::get)
+        val name=when{
+            saved!=null && HistoryReader.usefulName(saved) -> saved
+            contact!=null && HistoryReader.usefulName(contact) -> contact
+            HistoryReader.usefulName(message.senderName) && !message.senderName.endsWith("@g.us") -> message.senderName
+            else -> saved ?: HistoryReader.title(id,"")
+        }
+        return name.substringBefore('\n').trim().take(120).ifBlank{"Participant"}
+    }
+}
+
 data class CallLog(
     val id: String,
     val name: String,

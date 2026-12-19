@@ -326,7 +326,7 @@ internal fun calendar(ctx:Context,text:String) {
 }
 
 @Composable
-internal fun Library(chat:String,mode:String,history:HistoryReader,o:ExwaPrefs.Options,close:()->Unit) {
+internal fun Library(chat:String,mode:String,history:HistoryReader,o:ExwaPrefs.Options,names:ConversationAuthors,close:()->Unit) {
     var rows by remember {mutableStateOf<List<Message>?>(null)}
     var failure by remember {mutableStateOf(false)}
     LaunchedEffect(chat,mode,o) {
@@ -351,7 +351,7 @@ internal fun Library(chat:String,mode:String,history:HistoryReader,o:ExwaPrefs.O
                         if(o.on("transcribe",default=true)) TranscriptButton(m)
                     }
                     else -> {
-                        if(m.kind=="image" || m.kind=="video" || m.kind=="document") MediaItem(m,o)
+                        if(m.kind=="image" || m.kind=="video" || m.kind=="document") MediaItem(m.copy(senderName=names.label(m)),o)
                         SelectionContainer {Text(m.body.ifBlank {HistoryReader.preview(m.kind,"",false,false)})}
                     }
                 }

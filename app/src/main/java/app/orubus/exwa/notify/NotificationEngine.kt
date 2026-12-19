@@ -142,14 +142,12 @@ object NotificationEngine {
                     }.getOrNull()
                     val holdAll = inDnd || inFocus || (profile?.dnd == true)
                     // per-contact overrides + vault-hidden chats stay silent
-                    val hiddenChats = runCatching {
-                        val arr = JSONArray(flags.vaultChats)
-                        (0 until arr.length()).map { arr.optString(it) }
-                    }.getOrDefault(emptyList())
-                    val vaultChat = chatId in hiddenChats
-
-                    val author = app.orubus.exwa.data.HistoryReader.base(sender.ifBlank { chatId })
                     val options=prefs.options.first()
+                    val hiddenChats=options.privateAuthors(flags.vaultChats){
+                        prefs.localMatches.first()+prefs.phoneAliases.first()
+                    } ?: return
+                    val vaultChat=HistoryReader.base(chatId) in hiddenChats
+                    val author=HistoryReader.base(sender.ifBlank{chatId})
                     val legacy=data.optBoolean("muted") || app.orubus.exwa.data.ChatLocal(prefs).flags(if(status)author else chatId).muted
                     if (holdAll || vaultChat || author in hiddenChats || (!status && !call && options.silenced(chatId,legacy))) {
                         // held: no system notification at all

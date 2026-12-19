@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.data.ConversationAuthors
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -173,7 +174,7 @@ private val reactionRow = listOf("👍", "❤️", "😂", "😮", "😢", "🙏
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
-               memberNames: Map<String,String>, aliases: Map<String,String>, prefs: ExwaPrefs, o:ExwaPrefs.Options, globalWallpaper:String, onBack: () -> Unit, askAi: (String) -> Unit, messageTarget:String?, targetConsumed:()->Unit) {
+               memberNames: Map<String,String>, aliases: Map<String,String>, hiddenAuthors:Set<String>?, prefs: ExwaPrefs, o:ExwaPrefs.Options, globalWallpaper:String, onBack: () -> Unit, askAi: (String) -> Unit, messageTarget:String?, targetConsumed:()->Unit) {
     val scope = rememberCoroutineScope()
     val style=LocalCollection.current
     val iosThread=LocalIos.current || style!=null
@@ -334,12 +335,6 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val keyboard = LocalSoftwareKeyboardController.current
     val indexed = remember(messages) { messages.associateBy { it.id } }
     var viewingMedia by remember(chatId){mutableStateOf<Pair<Message,java.io.File>?>(null)}
-    viewingMedia?.let{(opened,file)->
-        val row=indexed[opened.id]
-        if(row==null || row.viewOnce || row.deleted && !permanentEligible(row)){
-            LaunchedEffect(opened.id){viewingMedia=null}
-        }else key(opened.id){ConversationMedia(opened,file,o){viewingMedia=null}}
-    }
     fun startReply(target: Message) {
         if(finding)closeFind()
         if (target.deleted || target.viewOnce || sending || editing != null || recording) return
@@ -364,14 +359,18 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     var rename by remember(chatId) { mutableStateOf(false) }
     var picking by remember(chatId) { mutableStateOf(false) }
     var authors by remember(chatId) { mutableStateOf(emptyMap<String,String>()) }
-    val vaultIds by prefs.vaultChats.collectAsStateWithLifecycle(initialValue=null)
+    val names=remember(chatId,chatTitle,authors,memberNames,aliases,hiddenAuthors,o){
+        ConversationAuthors(chatId,chatTitle,authors,memberNames,aliases,hiddenAuthors,o)
+    }
+    viewingMedia?.let{(opened,file)->
+        val row=indexed[opened.id]
+        if(row==null || row.viewOnce || row.deleted && !permanentEligible(row)){
+            LaunchedEffect(opened.id){viewingMedia=null}
+        }else key(opened.id){ConversationMedia(opened.copy(senderName=names.label(row)),file,o){viewingMedia=null}}
+    }
     if(info) PersonPage(chat,chatTitle,subtitle,o.on("calls",default=true),o,
-        remember(authors,vaultIds){
-            runCatching{
-                val blocked=org.json.JSONArray(requireNotNull(vaultIds))
-                val excluded=(0 until blocked.length()).mapTo(hashSetOf()){HistoryReader.base(blocked.optString(it))}
-                authors.filterKeys{it !in excluded}
-            }.getOrDefault(emptyMap())
+        remember(authors,hiddenAuthors){
+            if(hiddenAuthors==null)emptyMap() else authors.filterKeys{it !in hiddenAuthors}
         },
         {info=false;rename=true},{info=false;library=it},{info=false})
     var pack by remember{mutableStateOf(false)}
@@ -540,7 +539,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             startReply(message)
         }
     }
-    if(library.isNotBlank()) Library(chatId,library,history,o) {library=""}
+    if(library.isNotBlank()) Library(chatId,library,history,o,names) {library=""}
     action?.let { (name,m) ->
         val initial=when(name) {
             "React" -> ""
@@ -572,7 +571,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     when{
                         editing!=null->"Editing"
                         q.fromMe->"Reply to you"
-                        else->"Reply to "+(authors[HistoryReader.base(q.sender)] ?: chatTitle)
+                        else->"Reply to "+names.label(q)
                     }
                 }
                 TypingHeader(chatTitle,quoteLabel,{keyboard?.hide()},{
@@ -775,12 +774,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             Text(dayStamp(msg.ts),Modifier.clip(RoundedCornerShape(10.dp)).background(cp.header)
                                 .padding(horizontal=10.dp,vertical=4.dp),color=cp.text,fontSize=12.sp,fontWeight=FontWeight.Medium)
                         } else if(start) Spacer(Modifier.height(4.dp))
-                        val author = if (chatId.endsWith("@g.us") && !msg.fromMe) {
-                            val id = HistoryReader.base(msg.sender)
-                            if (id.isEmpty()) "Sender unavailable" else authors[id] ?: HistoryReader.number(id)?.let {
-                                HistoryReader.formatted(it)
-                            } ?: memberNames[id] ?: HistoryReader.title(id,msg.senderName)
-                        } else null
+                        val author=if(start && chatId.endsWith("@g.us") && !msg.fromMe)names.label(msg) else null
                         val quoteId = remember(msg.meta) {
                             if ("quoted" in msg.meta) runCatching {
                                 JSONObject(msg.meta).optJSONObject("quoted")?.optString("stanzaId")
@@ -795,15 +789,11 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                 catch(_:Exception){null}
                             }
                         }
-                        val quotedBy=quoted?.let{q->
-                            if(q.fromMe)"You" else if(chatId.endsWith("@g.us"))authors[HistoryReader.base(q.sender)]
-                                ?: memberNames[HistoryReader.base(q.sender)] ?: q.senderName.ifBlank{"Participant"}
-                            else chatTitle
-                        }?:"Quoted message"
+                        val quotedBy=quoted?.let(names::label)?:"Quoted message"
                         Box(Modifier.fillMaxWidth().background(if(msg.id==hit?.id || msg.id==highlight || msg.id in basket)accent.copy(alpha=.23f) else Color.Transparent,RoundedCornerShape(12.dp))){
                             SwipeReply(msg, enabled = job==null && editing == null && !sending && !recording, onReply = { startReply(msg) }) {
                                 MessageBubble(chat,LocalOwnPortrait.current,
-                                    msg = pendingReactions[msg.id]?.let{msg.copy(reactions=msg.reactions+"\nlocal:"+it+" ◷")}?:msg, options=o, end=end, author = if(start)author else null, quote = quoted,quoteName=quotedBy,
+                                    msg = pendingReactions[msg.id]?.let{msg.copy(reactions=msg.reactions+"\nlocal:"+it+" ◷")}?:msg, options=o, end=end, author = author, quote = quoted,quoteName=quotedBy,
                                     hasQuote = !quoteId.isNullOrEmpty(), share={forwarding=msg}, present={m,f->viewingMedia=m to f}, jumpToQuote={if(finding)closeFind();jump=quoteId}, onLongPress = { y ->
                                         if(job!=null)cancelVisible=!cancelVisible
                                         else{if(finding)closeFind();pressY=y;selected = msg;keyboard?.hide()}
@@ -894,7 +884,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     if(!tightTyping)(editing ?: replyTo)?.let { q ->
                         Row(Modifier.padding(top=6.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             val label=if(editing!=null)"Editing message" else if(q.fromMe)"You"
-                                else authors[HistoryReader.base(q.sender)] ?: chatTitle
+                                else names.label(q)
                             QuoteCard(q,label,cp.text,Modifier.weight(1f))
                             Icon(
                                 Icons.Filled.Close, "Cancel reply or edit",

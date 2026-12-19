@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.data.ConversationAuthors
 import app.orubus.exwa.ui.screens.storyReplyLines
 import app.orubus.exwa.ui.screens.composerLines
 import app.orubus.exwa.ui.screens.controlBand
@@ -750,6 +751,27 @@ class HistoryChecks : Instrumentation() {
             check(mapped[studio]=="Studio team")
             check(reader.groupSenders(chat,emptyMap(),emptyMap(),emptyMap())[sampleId]=="Casey")
             out.putString("groupSubjectAndAddress","passed")
+            val incomingVideo=app.orubus.exwa.data.Message("media",studio,false,1L,"","video",
+                sender="2345678999:4@lid",senderName="Profile")
+            val senderTable=reader.groupSenders(chat,emptyMap(),emptyMap(),emptyMap())
+            fun viewerLabels(blocked:Set<String>?,group:String=studio)=ConversationAuthors(
+                group,"Studio",senderTable,emptyMap(),mapOf(sampleId to friend),blocked,ExwaPrefs.Options())
+            check(viewerLabels(emptySet()).label(incomingVideo)=="Casey")
+            check(viewerLabels(emptySet()).label(incomingVideo.copy(fromMe=true))=="You")
+            check(viewerLabels(emptySet(),friend).label(incomingVideo)=="Studio")
+            check(viewerLabels(emptySet()).label(incomingVideo.copy(sender=studio))=="Participant")
+            for(blocked in listOf(null,setOf(friend),setOf(sampleId)))check(viewerLabels(blocked).label(incomingVideo)=="Participant")
+            out.putString("senderAcrossMediaAndReplies","passed")
+            val protectedIds=ExwaPrefs.Options(JSONObject().put("$sampleId|locked","true").toString())
+            val secondAlias="101010@lid"
+            val pairedIds=mapOf(secondAlias to friend,sampleId to friend)
+            val hiddenSet=setOf(friend,sampleId,secondAlias)
+            check(protectedIds.privateAuthors("[]",pairedIds)==hiddenSet)
+            check(ExwaPrefs.Options().privateAuthors(org.json.JSONArray().put(incomingVideo.sender).toString(),pairedIds)==hiddenSet)
+            check(ExwaPrefs.Options().privateAuthors("[]",pairedIds)==emptySet<String>())
+            check(ExwaPrefs.Options().privateAuthors("[]"){error("No alias read needed")}==emptySet<String>())
+            check(protectedIds.privateAuthors("invalid",pairedIds)==null)
+            out.putString("protectedSenderAliases","passed")
             SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
                 db.execSQL("INSERT INTO messages VALUES('group-preview',?,0,1,'Workshop','text',0,0,'read','','2345678999:4@lid',0,'')",arrayOf(studio))
                 val author=requireNotNull(reader.chats().single{it.id==studio}.previewAuthor)

@@ -526,13 +526,15 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
         if(privatePage) { privateList=false; openChatId=null; aiDraft=null }
     }
-    val allRows = remember(chats, labels, vault,opts) {
+    val authorLinks=remember(matches,aliases){matches+aliases}
+    val privateAuthors=remember(vault,opts,authorLinks){opts.privateAuthors(vault,authorLinks)}
+    val allRows = remember(chats, labels, vault,opts,privateAuthors) {
         val array = runCatching { JSONArray(vault ?: return@remember emptyList<Chat>()) }.getOrNull()
             ?: return@remember emptyList<Chat>()
         val hidden = (0 until array.length()).mapTo(hashSetOf()) { array.optString(it) }
         chats.orEmpty().filterNot { it.id in hidden }.map { chat ->
             val photo=opts.get("photo",chat.id).ifBlank {null}
-            val author=chat.previewAuthor?.label(chat.id,opts,hidden,labels)
+            val author=privateAuthors?.let{chat.previewAuthor?.label(chat.id,opts,it,labels)}
             chat.copy(name=labels[chat.id] ?: chat.name,photoUri=photo ?: chat.photoUri,customPhoto=photo!=null,
                 lastMessage=if(author==null)chat.lastMessage else "$author: "+chat.lastMessage,previewAuthor=null)
         }
@@ -632,7 +634,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             }
             inChat -> androidx.compose.runtime.key(openChatId) { androidx.compose.runtime.CompositionLocalProvider(
                 app.orubus.exwa.ui.screens.LocalPosters provides remember{app.orubus.exwa.ui.screens.ConversationPosters()},
-                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, opts, globalWallpaper, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null}) } }
+                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, authorLinks, privateAuthors, prefs, opts, globalWallpaper, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null}) } }
             else -> {
                 val sectionMotion=sectionEntrance(current)
                 stash.SaveableStateProvider(current) {
@@ -642,7 +644,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                         0 -> ChatsScreen(opts,rows, chats == null && !unavailable, unavailable, chatListState,
                             chatFilter, { chatFilter = it }, chatQuery, { chatQuery = it },
                             { refreshTick++ }, ::navigateTo, openSettings, drag, ::openResult)
-                        1 -> UpdatesScreen(prefs, openSettings, ::navigateTo,rows.filterNot {opts.concealed(it.id)},accountPhoto,{focusPage=it}){seed->
+                        1 -> UpdatesScreen(prefs, openSettings, ::navigateTo,rows.filterNot {opts.concealed(it.id)},accountPhoto,privateAuthors,{focusPage=it}){seed->
                             statusMode=seed
                         }
                         2 -> CommunitiesScreen(rows, ::navigateTo, openSettings)
