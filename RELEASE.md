@@ -1,3 +1,27 @@
+# exwa 0.3.24.3 — Daybreak
+
+## Status
+
+- Watch the selected feed in order. Viewing a filtered batch keeps unrelated updates out of autoplay. Returning from the background resumes the current item.
+- Hold either side for two seconds to speed up, keep holding for 2.5× and 3×, or drag down to lock the speed. Hold the center to pause.
+- Expand and scroll long captions. Reading a caption pauses the video. The reply field stays above the keyboard, including in landscape with larger text.
+- The outbox distinguishes a retryable upload from one that needs a replacement file or confirmation.
+
+## Photos and video
+
+- Open Photos to browse mixed media. Hold an item, select more in order, add a caption and review the selection. The iOS layout uses a compact four-column sheet and the ExWhatsApp layout uses a full three-column gallery.
+- Preserve zoom and caption position while replying. Rotate to refit a photo. Unplayable video now reports an error and offers recovery when available.
+
+## Conversations
+
+- Use the same group author across replies, notifications and media. Group alerts retain individual authors. Protected contacts with known linked IDs remain private.
+- Keep the draft visible with a landscape keyboard and large text. Improve readability over bright media, respect reduced motion and keep the wallpaper steady when opening a conversation.
+- Keep the remaining notification available when another conversation alert is dismissed.
+
+## Installation
+
+Install the Lab update over the existing Lab app. Public editions have different package names. Keep the original installation and its data in place.
+
 # exwa 0.3.24.2 — Opaline
 
 Open **You → Appearance** and try three original themes. Keep your ExWhatsApp or iOS layout if you prefer. Your existing selection stays in place.
