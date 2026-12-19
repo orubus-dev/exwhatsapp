@@ -80,6 +80,7 @@ internal fun StoryViewport(enabled:Boolean, step:(Int)->Unit, content:@Composabl
             try{
                 while(state.held){
                     val event=awaitPointerEvent()
+                    if(!state.held)break // Pausing the app released this pointer.
                     val change=event.changes.singleOrNull()?.takeIf{it.id==first.id && !it.isConsumed}?:break
                     val ms=change.uptimeMillis-first.uptimeMillis
                     if((change.position-start).getDistance()>viewConfiguration.touchSlop)moved=true

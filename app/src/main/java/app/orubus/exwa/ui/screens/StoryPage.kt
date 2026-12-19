@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.ui.draw.drawBehind
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.*
@@ -62,7 +64,10 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     var progress by remember {mutableFloatStateOf(0f)}
     val holding=gestures.held && !gestures.edge
     var paused by remember {mutableStateOf(m.body.length>350 || m.deleted)}
-    var foreground by remember {mutableStateOf(true)}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var foreground by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    var reported by remember(m.storyKey()){mutableStateOf(false)}
+    var finished by remember {mutableStateOf(false)}
     var menu by remember {mutableStateOf(false)}
     val speed=gestures.rate
     val liveSpeed by rememberUpdatedState(speed)
@@ -91,6 +96,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
         ready=false
         bytes=null
         progress=0f
+        finished=false
         if(kind !in setOf("image","video","audio")){error=true;return@LaunchedEffect}
         try {bytes=StickerMedia.mediaFile(ctx,m.copy(kind=kind))}
         catch(e:kotlinx.coroutines.CancellationException){throw e}
@@ -104,14 +110,26 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
         val file=bytes
         if(ready && file!=null)withContext(Dispatchers.IO){StoryArtwork.save(m,file,kind)}
     }
-    LaunchedEffect(ready) {
-        if(!ready)return@LaunchedEffect
+    LaunchedEffect(ready,foreground,error,m.ts) {
+        if(!ready || !foreground || error || reported)return@LaunchedEffect
+        // A cache fill while backgrounded does not count as viewing a story.
+        // Wait for a frame, then recheck expiry and actual lifecycle state.
+        withFrameNanos {}
+        if(!canPresentStory(ready,foreground && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                error,reported,m.ts,System.currentTimeMillis()))return@LaunchedEffect
+        reported=true
         viewed()
         if(!m.deleted && !m.fromMe && !options.quiet(m.ownerKey()) && !options.quiet(m.sender) && !options.on("anonymous",default=true))
             runCatching {CoreBus.request("status.viewed",JSONObject().put("id",m.id).put("chatId",m.chatId))}
     }
-    LaunchedEffect(playing) {
-        if(!playing || clip)return@LaunchedEffect
+    LaunchedEffect(playing,finished) {
+        if(!playing)return@LaunchedEffect
+        if(finished){
+            if(canPresentStory(ready,foreground && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                    error,false,m.ts,System.currentTimeMillis()))advance(1)
+            return@LaunchedEffect
+        }
+        if(clip)return@LaunchedEffect
         var last=android.os.SystemClock.elapsedRealtime()
         val duration=(5000+m.body.length*47).coerceAtMost(30000)
         while(progress<1f){
@@ -120,7 +138,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             progress+= (now-last).toFloat()*liveSpeed/duration
             last=now
         }
-        advance(1)
+        finished=true
     }
     val peer=m.ownerKey()
     val canReply=!m.fromMe && !m.deleted && app.orubus.exwa.call.CallWire.direct(peer)
@@ -207,7 +225,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             }else if(media && data!=null && !error){
                 if(clip){
                     key(data){StoryPlayer(data,kind=="audio",playing,speed,
-                        {ready=true},{progress=it},{error=true},{advance(1)})}
+                        {ready=true},{progress=it},{error=true},{finished=true})}
                 }else coil.compose.AsyncImage(data,"Image status",Modifier.fillMaxSize(),
                     onSuccess={ready=true},onError={error=true})
             }
@@ -225,9 +243,15 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                 .navigationBarsPadding().padding(horizontal=6.dp,vertical=8.dp)){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(if(count>35)1.dp else 3.dp)) {
                     repeat(count){n->
-                        Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(Color.White.copy(.34f))){
-                            Box(Modifier.fillMaxHeight().fillMaxWidth(when{n<index->1f;n>index->0f;else->progress.coerceIn(0f,1f)}).background(Color.White))
-                        }
+                        // Progress changes invalidate only this strip, never the media layout.
+                        Box(Modifier.weight(1f).height(3.dp).clip(CircleShape)
+                            .background(Color.White.copy(.34f)).drawBehind {
+                                val fill=when {n<index->1f; n>index->0f; else->progress.coerceIn(0f,1f)}
+                                val width=size.width*fill
+                                val start=if(layoutDirection==androidx.compose.ui.unit.LayoutDirection.Rtl)size.width-width else 0f
+                                drawRect(Color.White,androidx.compose.ui.geometry.Offset(start,0f),
+                                    androidx.compose.ui.geometry.Size(width,size.height))
+                            })
                     }
                 }
                 Row(Modifier.padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
@@ -417,3 +441,7 @@ private fun StoryPlayer(data:java.io.File,audio:Boolean,playing:Boolean,speed:Fl
         Icon(Icons.Filled.GraphicEq,"Audio status",tint=Color.White,modifier=Modifier.size(92.dp))
     }else AndroidView(factory={PlayerView(it).apply{useController=false;this.player=player}},modifier=Modifier.fillMaxSize())
 }
+
+internal fun canPresentStory(ready:Boolean, resumed:Boolean, failed:Boolean, reported:Boolean,
+                             timestamp:Long, now:Long):Boolean =
+    ready && resumed && !failed && !reported && now-timestamp in 0L until 86_400_000L

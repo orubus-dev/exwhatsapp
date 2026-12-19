@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.canPresentStory
 import app.orubus.exwa.ui.screens.singleSearchHeader
 import app.orubus.exwa.ui.screens.inlineInbox
 import app.orubus.exwa.data.withPingRecovery
@@ -138,6 +139,15 @@ class HistoryChecks : Instrumentation() {
             gesture.release()
             check(gesture.rate==2f && StoryGestures().rate==1f)
         }
+        for(flags in 0..15){
+            val expected=flags==3
+            for(age in listOf(-1L,0L,86_399_999L,86_400_000L)){
+                val actual=canPresentStory(flags and 1!=0,flags and 2!=0,flags and 4!=0,
+                    flags and 8!=0,1_000L,1_000L+age)
+                check(actual==(expected && age>=0 && age<86_400_000L))
+            }
+        }
+        out.putString("storyVisibilityBoundary","passed")
         val far=androidx.compose.ui.geometry.Offset(9000f,-9000f)
         check(clampPhotoPan(far,400f,800f,2f,1f)==androidx.compose.ui.geometry.Offset.Zero)
         check(clampPhotoPan(far,400f,800f,2f,2f)==androidx.compose.ui.geometry.Offset(200f,0f))
