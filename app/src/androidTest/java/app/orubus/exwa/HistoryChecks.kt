@@ -690,7 +690,14 @@ class HistoryChecks : Instrumentation() {
                 db.execSQL("INSERT OR REPLACE INTO prefs VALUES('address:12025550122@s.whatsapp.net','Casey')")
                 db.execSQL("UPDATE messages SET from_me=1,status='read' WHERE id='204'")
             }
-            val mapped=reader.people(setOf("2345678999:4@lid",friend,"123456@lid"),ExwaPrefs(targetContext))
+            val studio="fixture1@g.us"
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
+                db.execSQL("INSERT INTO chats VALUES(?, 'Studio team',0,0,0,0,0,0)",arrayOf(studio))
+            }
+            val mapped=reader.people(setOf("2345678999:4@lid",friend,"123456@lid",studio),ExwaPrefs(targetContext))
+            check(mapped[studio]=="Studio team")
+            check(reader.groupSenders(chat,emptyMap(),emptyMap(),emptyMap())[sampleId]=="Casey")
+            out.putString("groupSubjectAndAddress","passed")
             check(mapped[sampleId]=="Casey" && mapped[friend]=="Casey" && mapped["123456@lid"]==null)
             check(!HistoryReader.usefulName("Contact · 1093") && HistoryReader.usefulName("Avery 🌱"))
             out.putString("crossScreenNames","passed")
@@ -891,6 +898,8 @@ class HistoryChecks : Instrumentation() {
                 check(cards.first{it.tag=="msg-three"}.notification.actions.isNullOrEmpty())
                 MessageAlerts.cancel(targetContext,"")
                 out.putString("groupedAlerts","passed")
+                verifyAlertAuthors(nm)
+                out.putString("alertAuthors","passed")
                 testId=java.util.UUID.randomUUID().toString()
                 settings.option("locked",true,chat)
                 emit("message.new",org.json.JSONObject().put("chatId",chat).put("body","Private test"))
@@ -1139,4 +1148,32 @@ private fun checkStoryOrder(a:Message,b:Message,c:Message){
     check(storyOrder(removed,batches,seen).resolve(all+removed)==listOf(removed))
     check(storyOrder(a,listOf(listOf(a,b),listOf(c,more)),mapOf(c.storyKey() to true))
         .resolve(all+more)==listOf(a,b,more))
+}
+
+private suspend fun android.app.Instrumentation.verifyAlertAuthors(nm:android.app.NotificationManager){
+    val group="fixture1@g.us"
+    suspend fun post(id:String,author:String,body:String,hidden:Boolean=false):android.app.Notification{
+        MessageAlerts.show(targetContext,id,group,if(hidden)"exwa" else author,body,"messages",hidden,"Studio team")
+        return kotlinx.coroutines.withTimeout(2500){
+            var result:android.app.Notification?=null
+            while(result==null){
+                kotlinx.coroutines.delay(100)
+                result=nm.activeNotifications.firstOrNull{it.tag=="msg-"+id}?.notification
+            }
+            result
+        }
+    }
+    fun style(n:android.app.Notification)=requireNotNull(
+        androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n))
+    try{
+        val first=style(post("g1","Casey","First"))
+        val second=style(post("g2","Morgan","Second"))
+        check(second.isGroupConversation && second.conversationTitle.toString()=="Studio team")
+        check(second.messages.map{it.person?.name.toString()}==listOf("Casey","Morgan"))
+        check(second.messages.first().timestamp==first.messages.first().timestamp)
+        val hidden=post("g3","","New message",true)
+        check(hidden.actions.isNullOrEmpty() && !hidden.extras.containsKey(android.app.Notification.EXTRA_MESSAGES))
+        val fresh=style(post("g4","Avery","Fourth"))
+        check(fresh.messages.single().person?.name.toString()=="Avery")
+    }finally{MessageAlerts.cancel(targetContext,group)}
 }

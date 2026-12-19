@@ -275,12 +275,24 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             val all=wanted+paired.values.filterNotNull()
             fetch("contact:",all,profile)
             fetch("address:",all,address)
+            // Fetch the conversation subject alongside the author in one history snapshot.
+            val subjects=mutableMapOf<String,String>()
+            for(batch in wanted.filter{it.endsWith("@g.us")}.chunked(150)){
+                val slots=batch.joinToString(","){"?"}
+                db.rawQuery("SELECT jid,name FROM chats WHERE jid IN ($slots)",batch.toTypedArray()).use{c->
+                    while(c.moveToNext()){
+                        val name=c.getString(1).orEmpty().trim()
+                        if(name.isNotBlank() && name!="null" && !name.endsWith("@g.us"))
+                            subjects[c.getString(0)]=name.take(120)
+                    }
+                }
+            }
             val phones=paired.mapValues{it.value?.let(::number)}
             val device=savedNames(phones.values.filterNotNull().toSet())
             wanted.mapNotNull{id->
                 val pair=paired[id]
                 val local=device[phones[id]]?.name
-                val value=local ?: labels[id] ?: labels[pair] ?: address[id] ?: address[pair] ?: profile[id] ?: profile[pair]
+                val value=local ?: labels[id] ?: labels[pair] ?: subjects[id] ?: address[id] ?: address[pair] ?: profile[id] ?: profile[pair]
                 value?.takeIf{it.isNotBlank()}?.let{id to it}
             }.toMap()
         }
@@ -294,6 +306,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         db.rawQuery("SELECT DISTINCT sender FROM messages WHERE chat_id=? AND from_me=0 AND sender<>''",
             arrayOf(group)).use { c -> while(c.moveToNext()) senders += base(c.getString(0)) }
         val profiles = mutableMapOf<String,String>()
+        val address = mutableMapOf<String,String>()
         val pairs = aliases.toMutableMap()
         db.rawQuery("SELECT k,v FROM prefs WHERE k LIKE 'contact:%' OR k LIKE 'number:%' OR k LIKE 'address:%' ORDER BY k DESC",null).use { c ->
             while(c.moveToNext()) {
@@ -302,8 +315,10 @@ class HistoryReader(private val context: Context, private val file: File = Accou
                 val v = c.getString(1).trim()
                 if (key.startsWith("number:")) {
                     if (id.endsWith("@lid") && number(v)!=null) pairs[id] = base(v)
-                } else if (v.isNotBlank() && v != "null" && !v.endsWith("@lid") &&
-                    !v.endsWith("@s.whatsapp.net")) profiles[id] = v.take(120)
+                } else if (usefulName(v)){
+                    if(key.startsWith("address:"))address[id]=v.take(120)
+                    else profiles[id]=v.take(120)
+                }
             }
         }
         val phones = senders.associateWith { id ->
@@ -314,7 +329,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             val phone = phones[id]
             val linked = pairs[id] ?: matches[id]
             val profile = profiles[id] ?: profiles[linked]
-            val name = saved[phone]?.name ?: labels[id] ?: labels[linked]
+            val name = saved[phone]?.name ?: labels[id] ?: labels[linked] ?: address[id] ?: address[linked]
             if(!name.isNullOrBlank())return@associateWith name
             val display = profile?.let { "~" + it.removePrefix("~") }
             when {

@@ -71,19 +71,23 @@ internal object MessageAlerts {
         canvas.drawText(title.trim().take(1).uppercase(),64f,64f-(paint.descent()+paint.ascent())/2,paint)
         return bmp
     }
-    @Synchronized fun show(ctx:Context,id:String,chat:String,title:String,body:String,channel:String,hidden:Boolean){
+    @Synchronized fun show(ctx:Context,id:String,chat:String,title:String,body:String,channel:String,hidden:Boolean,subject:String?=null){
         if(chat.isBlank())return
         val nm=ctx.manager() ?: return
         val thread=key(chat)
         val previous=children(ctx).firstOrNull{it.notification.extras.getString("thread")==thread}
         val old=previous?.notification
         val ids=old?.extras?.getStringArray("messagesSeen").orEmpty().toList().plus(id).takeLast(8)
-        val safe=!hidden && old?.extras?.getBoolean("redacted")!=true
-        val lines=(if(safe)old?.extras?.getStringArray("lines").orEmpty().toList() else emptyList())+body.take(500)
-        val last=lines.takeLast(8)
+        val groupChat=chat.endsWith("@g.us")
+        val conversation=subject?.trim()?.takeIf{it.isNotBlank() && !it.endsWith("@g.us")}?.take(120) ?: "Group"
+        // Preserve the original sender and arrival time for each group message.
+        // Never rebuild history from a redacted card or guess authors on upgrade.
+        val previousStyle=if(hidden || old==null || old.extras.getBoolean("redacted"))null else
+            runCatching{NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(old)}.getOrNull()
+                ?.takeIf{it.isGroupConversation==groupChat}
         val extras=Bundle().apply{
             putString("thread",thread);putBoolean("redacted",hidden)
-            putStringArray("messagesSeen",ids.toTypedArray());putStringArray("lines",last.toTypedArray())
+            putStringArray("messagesSeen",ids.toTypedArray())
         }
         val tag=Accounts.scoped("msg-"+id)
         val fingerprint=owner(ctx).orEmpty()
@@ -106,8 +110,14 @@ internal object MessageAlerts {
         if(!hidden){
             val person=Person.Builder().setName(title).build()
             val style=NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
-            last.forEachIndexed{i,line->style.addMessage(line,System.currentTimeMillis()-last.size+i,person)}
-            builder.setLargeIcon(avatar(title)).setStyle(style)
+            if(groupChat)style.setConversationTitle(conversation).setGroupConversation(true)
+            previousStyle?.messages?.takeLast(7)?.forEach{prior->
+                if(groupChat){
+                    if(!prior.person?.name.isNullOrBlank())style.addMessage(prior)
+                }else style.addMessage(prior.text,prior.timestamp,person)
+            }
+            style.addMessage(body.take(500),System.currentTimeMillis(),person)
+            builder.setLargeIcon(avatar(if(groupChat)conversation else title)).setStyle(style)
             val reply=RemoteInput.Builder("text").setLabel("Reply").build()
             builder.addAction(NotificationCompat.Action.Builder(0,"Reply",route("reply")).addRemoteInput(reply)
                 .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).setAuthenticationRequired(true).build())

@@ -1326,7 +1326,11 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
             if(manage)StickerActions(display){manage=false}
             Column(Modifier.combinedClickable(onClick={manage=true},onDoubleClick=held,onLongClick=held),
                 horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-                if (author != null) Text(author, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = cp.text)
+                if (author != null) Text(author,
+                    Modifier.widthIn(max=255.dp).background(cp.bubbleIn,RoundedCornerShape(10.dp))
+                        .padding(horizontal=10.dp,vertical=4.dp),
+                    fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=cp.text,
+                    maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 if(retained) Text("Deleted by sender · Kept on this device",fontSize=11.sp,color=cp.textDim)
                 if(hasQuote && !msg.deleted)QuoteCard(quote,quoteName,cp.text,Modifier.widthIn(max=255.dp).background(cp.bubbleIn,RoundedCornerShape(12.dp)),jumpToQuote,held)
                 StickerView(display)
@@ -1378,6 +1382,18 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
             ) {
                 Column {
                     var quoteWidth by remember(msg.id){mutableIntStateOf(0)}
+                    // Keep the actual sender above quoted content, inset from the
+                    // rounded media corners without shrinking the photo itself.
+                    if(author!=null){
+                        val inset=when{
+                            mediaBubble->Modifier.padding(start=12.dp,end=12.dp,top=6.dp,bottom=4.dp)
+                            msg.kind=="image" || msg.kind=="video"->Modifier.padding(horizontal=7.dp,vertical=2.dp)
+                            else->Modifier
+                        }
+                        Text(author,inset,fontSize=13.sp,fontWeight=FontWeight.Bold,
+                            maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            color=if(LocalPal.current.dark)Color(0xFF8BCCEF) else Color(0xFF156675))
+                    }
                     if (hasQuote && !msg.deleted && !msg.viewOnce) {
                         QuoteCard(quote,quoteName,if(mine)onOut else cp.text,
                             Modifier.widthIn(min=118.dp).onGloballyPositioned{quoteWidth=it.size.width},jumpToQuote,held)
@@ -1385,8 +1401,6 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                     }
                     if (retained) Text("Deleted by sender · Kept on this device", fontSize = 11.sp,
                         color = cp.textDim, fontStyle = FontStyle.Italic)
-                    if (author != null) Text(author, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                        color = if (LocalPal.current.dark) Color(0xFF8BCCEF) else Color(0xFF156675))
                     val inline=msg.kind=="text" && msg.body.isNotBlank() && !msg.viewOnce && !msg.deleted &&
                         !msg.edited && local.isBlank() && msg.reactions.isBlank()
                     if(inline) {

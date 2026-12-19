@@ -1,5 +1,6 @@
 package app.orubus.exwa.notify
 
+import app.orubus.exwa.data.HistoryReader
 import app.orubus.exwa.Accounts
 import app.orubus.exwa.call.*
 
@@ -159,11 +160,19 @@ object NotificationEngine {
                     remember(id)
                     val hidePreview = flags.hiddenPreviews || prefs.appLock.first() || options.on("previews",chatId) ||
                         (kind!="text" && options.on("hideMedia")) || data.optBoolean("viewOnce")
-                    val who=app.orubus.exwa.data.HistoryReader.base(if(status || chatId.endsWith("@g.us"))author else chatId)
-                    val alertName=if(hidePreview)"" else runCatching{
-                        app.orubus.exwa.data.HistoryReader(ctx).people(setOf(who),prefs)[who]
-                    }.getOrNull() ?: app.orubus.exwa.data.HistoryReader.title(who,
-                        data.optString("pushName").ifBlank{data.optString("senderName")})
+                    val isGroup=chatId.endsWith("@g.us")
+                    val who=HistoryReader.base(if(status || isGroup)author else chatId)
+                    val names=if(hidePreview)emptyMap() else runCatching{
+                        HistoryReader(ctx).people(if(isGroup)setOf(who,chatId) else setOf(who),prefs)
+                    }.getOrDefault(emptyMap())
+                    val fallback=sequenceOf("pushName","senderName").map{data.optString(it)}
+                        .firstOrNull{HistoryReader.usefulName(it) && !it.endsWith("@g.us")}.orEmpty()
+                    val alertName=when{
+                        hidePreview->""
+                        isGroup && who==chatId->fallback.ifBlank{"Participant"}
+                        else->names[who] ?: HistoryReader.title(who,fallback)
+                    }
+                    val subject=if(!hidePreview && isGroup)names[chatId] else null
                     if (call) {
                         if(rtc!=null && !options.on("calls",default=true))return
                         val video=rtc?.video ?: data.optBoolean("video")
@@ -195,7 +204,7 @@ object NotificationEngine {
                         else -> body
                     }
                     runCatching { MessageAlerts.show(ctx,id,chatId,title,bodyText.ifBlank{"New message"},
-                        options.get("channel",chatId).ifBlank{"messages"},hidePreview) }.onFailure { android.util.Log.w("MessageAlerts", "Unable to post message alert") }
+                        options.get("channel",chatId).ifBlank{"messages"},hidePreview,subject) }.onFailure { android.util.Log.w("MessageAlerts", "Unable to post message alert") }
                     if (hidePreview) return
                     if(kind=="text" && body.isNotBlank() && options.on("respond",chatId)) scope?.launch {
                         try { BusinessRules.respond(prefs,chatId,body,data.optLong("ts"),id) }
