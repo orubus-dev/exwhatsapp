@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import androidx.media3.common.PlaybackException
 import app.orubus.exwa.ui.components.avatarInitials
 import app.orubus.exwa.data.retryableStatus
 import app.orubus.exwa.ui.screens.canPresentStory
@@ -183,6 +184,11 @@ class HistoryChecks : Instrumentation() {
         check(viewerRailWidth(520f,1.8f)==320f && viewerRailWidth(500f,2f)==300f)
         check(viewerRailWidth(680f,1f)==286f && viewerRailWidth(1800f,1f)==356f)
         out.putString("adaptiveVideo","passed")
+        check(clipProblem(PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)==ClipProblem.FORMAT)
+        check(clipProblem(PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES)==ClipProblem.FORMAT)
+        check(clipProblem(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)==ClipProblem.MISSING)
+        check(clipProblem(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)==ClipProblem.TEMPORARY)
+        out.putString("videoErrorRecovery","passed")
         for ((w,h) in listOf(320 to 560, 852 to 393, 720 to 1560, 2340 to 1080)) {
             val window=androidx.compose.ui.unit.IntSize(w,h)
             val menu=androidx.compose.ui.unit.IntSize(minOf(w,248),minOf(h,420))

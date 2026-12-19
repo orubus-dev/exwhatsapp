@@ -266,6 +266,9 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
     var sending by remember{mutableStateOf(false)}
     MediaWindow(close){
         var controls by remember{mutableStateOf(true)}
+        val captionPosition=rememberScrollState()
+        var clipError by remember(f){mutableStateOf<ClipProblem?>(null)}
+        var clipAttempt by remember(f){mutableIntStateOf(0)}
         val focus=androidx.compose.ui.platform.LocalFocusManager.current
         Surface(Modifier.fillMaxSize(),color=Color(0xff17232d),contentColor=Color.White){
             val ambient by produceState(Color(0xff273540),f){
@@ -318,27 +321,40 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
                 }
                 }
                 Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                    if(video)InlineClip(f,null,!sticker && !forward){imageRatio=it}
-                    else {
-                        var zoom by remember(f) {mutableFloatStateOf(1f)}
-                        var offset by remember(f) {mutableStateOf(Offset.Zero)}
+                    if(video){
+                        val problem=clipError
+                        if(problem==null)key(f,clipAttempt){
+                            InlineClip(f,!sticker && !forward,{imageRatio=it},{clipError=it})
+                        }else{
+                            Column(Modifier.padding(horizontal=12.dp).verticalScroll(rememberScrollState()),
+                                horizontalAlignment=Alignment.CenterHorizontally){
+                                Icon(Icons.Filled.VideocamOff,null,Modifier.size(32.dp),tint=Color.White.copy(.84f))
+                                Text(problem.description,Modifier.padding(vertical=8.dp),color=Color.White,
+                                    fontSize=15.sp,lineHeight=20.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                                if(problem==ClipProblem.TEMPORARY)TextButton(onClick={clipAttempt++;clipError=null}){
+                                    Text("Retry",color=Color.White,fontWeight=FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }else{
+                        val orientation=androidx.compose.ui.platform.LocalConfiguration.current.orientation
+                        var zoom by remember(f,orientation) {mutableFloatStateOf(1f)}
+                        var offset by remember(f,orientation) {mutableStateOf(Offset.Zero)}
                         var loadError by remember(f){mutableStateOf(false)}
                         var attempt by remember(f){mutableIntStateOf(0)}
-                        var viewport by remember {mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)}
+                        var viewport by remember(f) {mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)}
                         fun clamp(p:Offset):Offset=clampPhotoPan(p,viewport.width.toFloat(),viewport.height.toFloat(),imageRatio,zoom)
                         val transform=rememberTransformableState{factor,pan,_->
                             val prior=zoom
+                            val start=clamp(offset)
                             zoom=(zoom*factor).coerceIn(1f,5f)
-                            offset=clamp(offset*(zoom/prior)+pan)
+                            offset=clamp(start*(zoom/prior)+pan)
                         }
                         Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged{next->
-                            if(viewport!=next){
-                                if(viewport.width!=0 && (viewport.width>viewport.height)!=(next.width>next.height)){
-                                    zoom=1f;offset=Offset.Zero
-                                }
-                                viewport=next;offset=clamp(offset)
-                            }
-                        }.transformable(transform).pointerInput(f){
+                            // The keyboard may invert the viewport aspect. Keep the
+                            // user's zoom and pan until an actual orientation change.
+                            viewport=next
+                        }.transformable(transform).pointerInput(f,orientation,typing){
                             detectTapGestures(onTap={focus.clearFocus();if(!typing)controls=!controls},onDoubleTap={pt->
                                 zoom=if(zoom>1f)1f else 2.5f
                                 offset=clamp((Offset(size.width*.5f,size.height*.5f)-pt)*(zoom-1))
@@ -367,12 +383,12 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
                 Column{
                 if(controls){
                 if(!typing && !compact && m.body.isNotBlank())Text(m.body,Modifier.fillMaxWidth().heightIn(max=captionLimit)
-                    .verticalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=6.dp),
+                    .verticalScroll(captionPosition).padding(horizontal=16.dp,vertical=6.dp),
                     color=Color.White,fontSize=15.sp,lineHeight=20.sp)
 
                 Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=9.dp),
                         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                        if(video && options.on("pip",default=true) && !options.concealed(m.chatId))
+                        if(video && clipError==null && options.on("pip",default=true) && !options.concealed(m.chatId))
                             IconButton(onClick={close();ClipPlayer.open(ctx,f,null,true,options.on("speed",default=true),download=options.on("export",default=true))}){
                                 Icon(Icons.Filled.PictureInPictureAlt,"Speed and picture in picture",tint=Color.White)
                             }
@@ -422,36 +438,59 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
     }
 }
 
+internal enum class ClipProblem(val description:String){
+    FORMAT("This video is damaged or in an unsupported format."),
+    MISSING("This video is no longer on this device."),
+    TEMPORARY("Couldn’t play this video.")
+}
+
+internal fun clipProblem(code:Int)=when(code){
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES->ClipProblem.FORMAT
+    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND->ClipProblem.MISSING
+    else->ClipProblem.TEMPORARY
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun InlineClip(file:File?,bytes:ByteArray?,active:Boolean,onRatio:(Float)->Unit){
+private fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(ClipProblem)->Unit){
     val ctx=LocalContext.current
-    val player=remember(file,bytes){
-        ExoPlayer.Builder(ctx).build().apply{
-            setAudioAttributes(AudioAttributes.DEFAULT,true)
-            if(file!=null)setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.fromFile(file)))
-            else setMediaSource(ProgressiveMediaSource.Factory{ByteArrayDataSource(requireNotNull(bytes))}
-                .createMediaSource(androidx.media3.common.MediaItem.fromUri("memory:///video.mp4")))
-            prepare();play()
-        }
+    val player=remember(file){
+        try{ExoPlayer.Builder(ctx).build()}catch(_:RuntimeException){null}
     }
-    // Keep the same player and playback position as the controls switch sides.
+    if(player==null){
+        LaunchedEffect(file){fail(ClipProblem.TEMPORARY)}
+        return
+    }
+    // Listen before preparing. A bad file can fail before the first frame.
     val updateRatio by rememberUpdatedState(onRatio)
+    val failure by rememberUpdatedState(fail)
     DisposableEffect(player){
         val observer=object:Player.Listener{
             override fun onVideoSizeChanged(videoSize:VideoSize){
                 val ratio=clipRatio(videoSize.width,videoSize.height,videoSize.pixelWidthHeightRatio)
                 if(ratio>0f)updateRatio(ratio)
             }
+            override fun onPlayerError(error:PlaybackException){failure(clipProblem(error.errorCode))}
         }
         player.addListener(observer)
-        observer.onVideoSizeChanged(player.videoSize)
+        try{
+            player.setAudioAttributes(AudioAttributes.DEFAULT,true)
+            player.setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.fromFile(file)))
+            player.prepare()
+            if(active)player.play()
+        }catch(_:RuntimeException){failure(ClipProblem.TEMPORARY)}
         onDispose{player.removeListener(observer);player.release()}
     }
     LaunchedEffect(active){if(!active)player.pause()}
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP){player.pause()}
-    androidx.compose.ui.viewinterop.AndroidView(factory={PlayerView(it).also{v->v.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT);v.player=player}},modifier=Modifier.fillMaxSize())
-
+    androidx.compose.ui.viewinterop.AndroidView(factory={PlayerView(it).also{v->
+        v.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+        v.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        v.player=player
+    }},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
 }
 
 // Only the private activity can claim this single-use, short-lived in-memory video.
