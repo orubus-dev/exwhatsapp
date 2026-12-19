@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.composerPurpose
 import app.orubus.exwa.ota.OtaManager
 import app.orubus.exwa.data.QueueSignal
 import app.orubus.exwa.ui.theme.CollectionStyle
@@ -157,6 +158,11 @@ class HistoryChecks : Instrumentation() {
         check(!showDockLabels(1.8f, 240, 140))
         check(!showDockLabels(1f, 200, 0))
         out.putString("adaptiveDockLabels","passed")
+        check(composerPurpose(false,false) == "Message")
+        check(composerPurpose(false,true) == "Type a reply")
+        check(composerPurpose(true,false) == "Edit message")
+        check(composerPurpose(true,true) == "Edit message")
+        out.putString("composerPurpose","passed")
         run {
             val pkg = "app.orubus.exwa"
             val second = "app.orubus.whatsapp"

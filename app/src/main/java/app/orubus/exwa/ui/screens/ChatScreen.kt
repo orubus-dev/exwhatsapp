@@ -1,5 +1,8 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.orubus.exwa.ui.theme.CollectionStyle
 import app.orubus.exwa.ui.theme.LocalCollection
 import androidx.compose.ui.zIndex
@@ -884,13 +887,17 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         }
                     }
                     Row(Modifier.fillMaxWidth().heightIn(min=34.dp),verticalAlignment=Alignment.CenterVertically){
+                    val purpose = composerPurpose(editing != null, replyTo != null)
+                    val showHint = input.isEmpty() && (!LocalIos.current || replyTo != null || editing != null)
+                    val composerStyle = TextStyle(fontSize = if(iosBar)15.sp else 16.sp,
+                        lineHeight=if(iosBar)19.sp else 22.sp, color = cp.text)
                     BasicTextField(
                         value = input,
                         onValueChange = { input = it; sendError = null;typedAt=android.os.SystemClock.elapsedRealtime() },
                         enabled = !sending,
                         singleLine = false,
                         maxLines = if(shortWindow)2 else 4,
-                        textStyle = TextStyle(fontSize = if(iosBar)15.sp else 16.sp,lineHeight=if(iosBar)19.sp else 22.sp, color = cp.text),
+                        textStyle = composerStyle,
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier
                             .weight(1f)
@@ -903,13 +910,15 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                     }else false
                                 }
                             }
+                            .semantics { contentDescription = purpose }
                             .focusRequester(composerFocus)
                             .onFocusChanged{if(it.isFocused && pack)pack=false}
                             .padding(vertical = if(iosBar)5.dp else 7.dp),
                         decorationBox = { inner ->
                             Box {
-                                if (input.isEmpty() && (!iosBar || replyTo!=null)) {
-                                    Text(if(replyTo!=null)"Type a reply" else "Message", fontSize = 15.sp, color = cp.textDim)
+                                if (showHint) {
+                                    Text(purpose, Modifier.clearAndSetSemantics {}, style=composerStyle,
+                                        maxLines=1, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis, color=cp.textDim)
                                 }
                                 inner()
                             }
@@ -1732,4 +1741,10 @@ private fun VisibleReads(chatId:String,prefs:ExwaPrefs,list:androidx.compose.fou
             }
         }
     }
+}
+
+internal fun composerPurpose(editing: Boolean, replying: Boolean) = when {
+    editing -> "Edit message"
+    replying -> "Type a reply"
+    else -> "Message"
 }
