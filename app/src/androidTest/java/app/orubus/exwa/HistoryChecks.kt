@@ -1,5 +1,7 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.composerLines
+import app.orubus.exwa.ui.screens.controlBand
 import app.orubus.exwa.ui.screens.mediaOrder
 import androidx.media3.common.PlaybackException
 import app.orubus.exwa.ui.components.avatarInitials
@@ -275,6 +277,20 @@ class HistoryChecks : Instrumentation() {
                 }
             }
             out.putString("flatInboxFade","passed")
+            for(head in listOf(0f,48f,58f))for(foot in listOf(0f,46f)){
+                for(gap in listOf(0f,1f,8f,20f,48f,160f,780f))for(extra in listOf(11f,18f)){
+                    val h=head+foot+gap
+                    val a=controlBand(h,head,foot,extra)
+                    val b=controlBand(h,foot,head,extra)
+                    check(a>=head && b>=foot && a+b<=h-gap*.67f+.001f)
+                    if(head==0f)check(a==0f)
+                    if(foot==0f)check(b==0f)
+                }
+            }
+            check(composerLines(320,2f,true)==1 && composerLines(360,1f,true)==1)
+            check(composerLines(320,2f,false)==2 && composerLines(568,2f,true)==2)
+            check(composerLines(568,1f,true)==4 && composerLines(840,1.5f,true)==4)
+            out.putString("keyboardFadeBounds","passed")
             runBlocking {
                 var attempts=0
                 val response=withPingRecovery("ping"){if(++attempts==1) throw SocketStopped() else "ready"}

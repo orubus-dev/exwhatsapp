@@ -177,7 +177,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val scope = rememberCoroutineScope()
     val style=LocalCollection.current
     val iosThread=LocalIos.current || style!=null
-    val shortWindow=LocalConfiguration.current.screenHeightDp<480
+    val heightDp=LocalConfiguration.current.screenHeightDp
+    val shortWindow=heightDp<480
+    val keyboardOpen=inboxKeyboardOpen()
+    val draftLines=composerLines(heightDp,androidx.compose.ui.platform.LocalDensity.current.fontScale,keyboardOpen)
     val clipboard = LocalClipboardManager.current
     val accent = MaterialTheme.colorScheme.primary
     val cp = bubblePalette()
@@ -562,14 +565,28 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val backDispatcher=androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     ConversationFrame(backdropName,art,o.get("wallTone").toIntOrNull()?.coerceIn(0,85) ?: 0,
         o.get("wallPhoto",chatId),iosThread,body={
-            ThreadHeader(chat,chatTitle,subtitle,activityLabel,recording,finding,o.on("calls",default=true),
+            val tightTyping=shortWindow && keyboardOpen && !finding && !recording && !pack
+            val compactQuote=if(tightTyping)editing?:replyTo else null
+            if(tightTyping){
+                val quoteLabel=compactQuote?.let{q->
+                    when{
+                        editing!=null->"Editing"
+                        q.fromMe->"Reply to you"
+                        else->"Reply to "+(authors[HistoryReader.base(q.sender)] ?: chatTitle)
+                    }
+                }
+                TypingHeader(chatTitle,quoteLabel,{keyboard?.hide()},{
+                    if(editing!=null)input=""
+                    editing=null;replyTo=null
+                })
+            }else ThreadHeader(chat,chatTitle,subtitle,activityLabel,recording,finding,o.on("calls",default=true),
                 {if(recording) backDispatcher?.onBackPressed() else if(finding) closeFind() else onBack()},
                 {info=true},{tools=!tools})
             androidx.activity.compose.BackHandler(enabled=tools){tools=false}
             var timer by remember{mutableStateOf(false)}
             val choices=mapOf("0" to "Off","86400" to "24 hours","604800" to "7 days","7776000" to "90 days")
             val ttl=o.get("expiration",chatId).ifEmpty{"0"}
-            if(ttl!="0")TextButton(onClick={timer=true},modifier=Modifier.align(Alignment.CenterHorizontally)){
+            if(!tightTyping && ttl!="0")TextButton(onClick={timer=true},modifier=Modifier.align(Alignment.CenterHorizontally)){
                 Text("Disappearing · "+choices[ttl],fontSize=12.sp)
             }
             if(timer)androidx.compose.material3.AlertDialog(onDismissRequest={timer=false},title={Text("Disappearing messages")},text={
@@ -687,15 +704,17 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     else->"${match+1} of ${hits.size}"+(if(older!=null)" or more" else "")+" · "+dayStamp(hit.ts)
                 },Modifier.fillMaxWidth().background(cp.header).padding(start=16.dp,bottom=6.dp),color=cp.textDim,fontSize=13.sp)
             }
-            val topReach=if(iosThread && !finding && !tools && ttl=="0")58.dp else 0.dp
-            val bottomReach=if(iosThread && !finding && !recording && pending==null && sendError==null &&
+            val topReach=if(iosThread && !tightTyping && !finding && !tools && ttl=="0"){
+                if(shortWindow)48.dp else 58.dp
+            }else 0.dp
+            val bottomReach=if(iosThread && !tightTyping && !finding && !recording && pending==null && sendError==null &&
                 replyTo==null && editing==null)46.dp else 0.dp
             Box(Modifier.weight(1f).fillMaxWidth()){
             LazyColumn(
                 state = listState, reverseLayout = true,
                 contentPadding=PaddingValues(top=topReach,bottom=bottomReach),
                 modifier = Modifier.fillMaxSize().behindControls(topReach,bottomReach)
-                    .chatFade(listState,topReach,bottomReach,skipWhenFitted=true)
+                    .chatFade(listState,topReach,bottomReach,behindBars=true)
                     .padding(horizontal = if(iosThread)14.dp else 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -811,12 +830,16 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
             }
 
-            if(!finding && readingEarlier) androidx.compose.material3.TextButton(
-                modifier=Modifier.align(Alignment.BottomEnd).padding(12.dp).background(cp.header,CircleShape),
-                onClick={scope.launch {listState.scrollToItem(0)}}){
-                    if(arrivals>0)Text(if(arrivals>99)"99+" else arrivals.toString(),color=cp.text)
-                    Icon(Icons.Filled.KeyboardArrowDown,"Latest messages",tint=cp.text)
-                }
+            if(!finding && readingEarlier) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.align(Alignment.BottomEnd)){
+                // Avoid rendering an empty, clipped button when the keyboard
+                // leaves less space than a single touch target.
+                if(maxHeight>=48.dp)androidx.compose.material3.TextButton(
+                    modifier=Modifier.padding(if(maxHeight>=72.dp)12.dp else 0.dp).background(cp.header,CircleShape),
+                    onClick={scope.launch {listState.scrollToItem(0)}}){
+                        if(arrivals>0)Text(if(arrivals>99)"99+" else arrivals.toString(),color=cp.text)
+                        Icon(Icons.Filled.KeyboardArrowDown,"Latest messages",tint=cp.text)
+                    }
+            }
             }
             if(pending!=null && o.on("undo",default=true)) Row(Modifier.fillMaxWidth().background(cp.header),verticalAlignment=Alignment.CenterVertically) {
                 Text("Deleting locally",color=cp.text,modifier=Modifier.weight(1f).padding(start=16.dp))
@@ -832,7 +855,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 Modifier
                     .fillMaxWidth()
                     .background(if(iosThread && !recording)Color.Transparent else cp.header.copy(alpha=.95f))
-                    .padding(horizontal=if(iosThread)10.dp else 3.dp,vertical=if(iosThread)6.dp else 3.dp)
+                    .padding(horizontal=if(iosThread)10.dp else 3.dp,vertical=if(tightTyping)1.dp else if(iosThread)6.dp else 3.dp)
                     .then(if(pack)Modifier else Modifier.imePadding().navigationBarsPadding())
                     .then(if(iosThread && LocalImmersive.current && !shortWindow && !pack &&
                         WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)==0 &&
@@ -868,7 +891,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         .border(.65.dp,cp.hairline,RoundedCornerShape(22.dp))
                         .padding(start=if(iosBar)11.dp else 14.dp,end=if(iosDefault)0.dp else 12.dp,top=1.dp,bottom=1.dp)
                 ) {
-                    (editing ?: replyTo)?.let { q ->
+                    if(!tightTyping)(editing ?: replyTo)?.let { q ->
                         Row(Modifier.padding(top=6.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             val label=if(editing!=null)"Editing message" else if(q.fromMe)"You"
                                 else authors[HistoryReader.base(q.sender)] ?: chatTitle
@@ -893,7 +916,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         onValueChange = { input = it; sendError = null;typedAt=android.os.SystemClock.elapsedRealtime() },
                         enabled = !sending,
                         singleLine = false,
-                        maxLines = if(shortWindow)2 else 4,
+                        maxLines = draftLines,
                         textStyle = composerStyle,
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier
@@ -910,7 +933,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             .semantics { contentDescription = purpose }
                             .focusRequester(composerFocus)
                             .onFocusChanged{if(it.isFocused && pack)pack=false}
-                            .padding(vertical = if(iosBar)5.dp else 7.dp),
+                            .padding(vertical = if(tightTyping)2.dp else if(iosBar)5.dp else 7.dp),
                         decorationBox = { inner ->
                             Box {
                                 if (showHint) {
@@ -1650,6 +1673,34 @@ internal fun styledText(raw:String):AnnotatedString {
 internal val LocalIos=androidx.compose.runtime.staticCompositionLocalOf{false}
 internal val LocalOwnPortrait=androidx.compose.runtime.staticCompositionLocalOf{""}
 
+// Preserve the destination and reply state when landscape keyboards take most
+// of the window. Restore all conversation controls on keyboard dismissal.
+internal fun composerLines(height:Int,scale:Float,keyboard:Boolean)=when{
+    keyboard && height<480 -> 1
+    height<480 || (keyboard && height<650 && scale>=1.5f) -> 2
+    else -> 4
+}
+
+@Composable
+private fun TypingHeader(title:String,quote:String?,hide:()->Unit,cancel:()->Unit){
+    val cp=bubblePalette()
+    Row(Modifier.fillMaxWidth().background(cp.header.copy(.94f)).statusBarsPadding(),
+        verticalAlignment=Alignment.CenterVertically){
+        IconButton(onClick=hide,modifier=Modifier.size(44.dp)){
+            Icon(Icons.Filled.KeyboardArrowDown,"Hide keyboard",tint=cp.text)
+        }
+        Text(title,Modifier.weight(1f),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold,color=cp.text)
+        if(quote!=null){
+            Text(quote,Modifier.weight(1f).padding(start=6.dp),maxLines=1,
+                overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,fontSize=12.sp,lineHeight=16.sp,color=cp.textDim)
+            IconButton(onClick=cancel,modifier=Modifier.size(44.dp)){
+                Icon(Icons.Filled.Close,"Cancel reply or edit",tint=cp.text)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtitle:String,activityLabel:String,
     recording:Boolean,finding:Boolean,calls:Boolean,back:()->Unit,details:()->Unit,menu:()->Unit){
@@ -1657,7 +1708,8 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
     if(LocalIos.current || LocalCollection.current!=null){
         val glass=if(LocalCollection.current!=null)LocalPal.current.surface.copy(.9f) else if(LocalPal.current.dark)Color(0x4A121722) else Color.White.copy(.72f)
         val small=LocalConfiguration.current.screenWidthDp<345 || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.2f
-        Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)3.dp else 10.dp,vertical=7.dp),
+        val short=LocalConfiguration.current.screenHeightDp<480
+        Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)3.dp else 10.dp,vertical=if(short)2.dp else 7.dp),
             verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick=back),contentAlignment=Alignment.Center){
                 Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).background(glass,CircleShape).padding(10.dp),tint=cp.text)

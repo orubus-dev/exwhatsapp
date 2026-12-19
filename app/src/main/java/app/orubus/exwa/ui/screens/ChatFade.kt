@@ -27,13 +27,21 @@ internal fun Modifier.behindControls(top:Dp,bottom:Dp)=layout{child,limits->
     layout(placeable.width,placeable.height-over){placeable.placeRelative(0,-top.roundToPx())}
 }
 
+// Fade the region behind the controls first. A fixed fraction of the viewport
+// can end halfway through the title when the keyboard opens in landscape.
+internal fun controlBand(height:Float,reach:Float,opposite:Float,extra:Float):Float{
+    if(reach<=0f)return 0f
+    val room=(height-reach-opposite).coerceAtLeast(0f)
+    return minOf(height,reach+minOf(extra,room*.16f))
+}
+
 @Composable
-internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackground:Color?=null,skipWhenFitted:Boolean=false):Modifier{
+internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackground:Color?=null,behindBars:Boolean=false):Modifier{
     if(top==0.dp && bottom==0.dp)return this
     // A fitted conversation already has padding for both controls, so
     // nothing travels behind them. Keep the wallpaper gradients, but avoid
     // allocating a full offscreen mask until the timeline can actually move.
-    if(skipWhenFitted){
+    if(behindBars){
         val scrollable by remember(state){derivedStateOf{
             state.canScrollBackward || state.canScrollForward || state.isScrollInProgress
         }}
@@ -78,14 +86,18 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackgro
                 drawLayer(list)
             }
             val extra=(11f+moving*7f).dp.toPx()
-            val a=if(top>0.dp)minOf(top.toPx()+extra,h*.46f) else 0f
-            val b=if(bottom>0.dp)minOf(bottom.toPx()+extra,h*.46f) else 0f
+            val head=top.toPx()
+            val foot=bottom.toPx()
+            val a=if(behindBars)controlBand(h,head,foot,extra) else if(head>0f)minOf(head+extra,h*.46f) else 0f
+            val b=if(behindBars)controlBand(h,foot,head,extra) else if(foot>0f)minOf(foot+extra,h*.46f) else 0f
             fun band(start:Float,length:Float,flip:Boolean){
                 if(length<1f)return
                 val end=start+length
                 val y0=if(flip)end else start
                 val y1=if(flip)start else end
-                val alpha=fadeBrush(y0,y1,blur!=null,null)
+                val boundary=((if(flip)foot else head)/length).coerceIn(.01f,.999f)
+                val alpha=if(behindBars)controlBrush(y0,y1,boundary,blur!=null)
+                    else fadeBrush(y0,y1,blur!=null,null)
                 clipRect(0f,start,w,end){
                     if(blur!=null){
                         val layer=if(flip)lower else upper
@@ -94,7 +106,7 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackgro
                         }
                         drawContext.canvas.saveLayer(Rect(0f,start,w,end),paint)
                         translate(top=start){drawLayer(layer)}
-                        drawRect(Brush.verticalGradient(0f to Color.Black,.68f to Color.Black,
+                        drawRect(Brush.verticalGradient(0f to Color.Black,(if(behindBars)boundary*.95f else .68f) to Color.Black,
                             1f to Color.Transparent,startY=y0,endY=y1),blendMode=BlendMode.DstIn)
                         drawContext.canvas.restore()
                     }
@@ -111,6 +123,18 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackgro
 // same result as masking it with opacity and compositing it over that surface.
 internal fun fadeColor(opacity:Float, surface:Color?):Color =
     surface?.copy(alpha=1f-opacity) ?: Color.Black.copy(alpha=opacity)
+
+// Keep the darker part of the mask under the subtitle and composer.
+// Real blur can retain more color than the fallback on older Android.
+private fun controlBrush(from:Float,to:Float,boundary:Float,blur:Boolean) =
+    Brush.verticalGradient(
+        0f to Color.Transparent,
+        boundary*.58f to fadeColor(if(blur).08f else .012f,null),
+        boundary*.87f to fadeColor(if(blur).16f else .035f,null),
+        boundary to fadeColor(if(blur).35f else .19f,null),
+        boundary+(1f-boundary)*.55f to fadeColor(.79f,null),
+        1f to Color.Black,
+        startY=from,endY=to)
 
 private fun fadeBrush(from:Float,to:Float,blur:Boolean,surface:Color?) =
     Brush.verticalGradient(
