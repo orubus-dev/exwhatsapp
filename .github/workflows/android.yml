@@ -99,6 +99,7 @@ jobs:
           sha256sum "dist/exwa-${VERSION}.apk" | awk '{print $1}' > "dist/exwa-${VERSION}.apk.sha256"
           sha256sum "dist/exwa2-${VERSION}.apk" | awk '{print $1}' > "dist/exwa2-${VERSION}.apk.sha256"
           echo "APK_NAME=exwa-${VERSION}.apk" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=$(sed -n '1s/^# //p' RELEASE.md)" >> "$GITHUB_ENV"
           echo "APK2_NAME=exwa2-${VERSION}.apk" >> "$GITHUB_ENV"
 
       - name: Upload build artifact
@@ -116,4 +117,5 @@ jobs:
             dist/${{ env.APK_NAME }}.sha256
             dist/${{ env.APK2_NAME }}
             dist/${{ env.APK2_NAME }}.sha256
+          name: ${{ env.RELEASE_TITLE }}
           body_path: RELEASE.md

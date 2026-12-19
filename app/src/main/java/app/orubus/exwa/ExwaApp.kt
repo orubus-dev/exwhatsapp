@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import app.orubus.exwa.engine.ExEngineService
 import app.orubus.exwa.notify.NotificationEngine
-import app.orubus.exwa.ota.OtaManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -21,7 +20,6 @@ class ExwaApp : Application(), ImageLoaderFactory {
         // through the port file (the engine runs in its own :engine process)
         app.orubus.exwa.data.CoreBus.init(this)
         if (BuildConfig.DEBUG) app.orubus.exwa.engine.PairRelay.configureDebugRelay(this)
-        OtaManager.init(this)
         createChannels()
         // exwa images / exwa documents / exwa videos — created on first start,
         // recreated silently if the user cleared storage.

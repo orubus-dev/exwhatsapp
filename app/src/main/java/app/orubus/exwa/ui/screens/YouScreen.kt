@@ -107,6 +107,35 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
 
     var engineInfo by remember { mutableStateOf("starting…") }
     var otaStatus by remember { mutableStateOf("") }
+    var otaBusy by remember { mutableStateOf(false) }
+    var offer by remember { mutableStateOf<OtaManager.Manifest?>(null) }
+    offer?.let { update ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { offer = null },
+            title = { Text("Update to ${update.version}?") },
+            text = { androidx.compose.foundation.lazy.LazyColumn {
+                item { Text(update.notes) }
+                item { Text(android.text.format.Formatter.formatFileSize(ctx,update.size)) }
+            } },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    offer = null
+                    otaBusy = true
+                    otaStatus = "Downloading and verifying…"
+                    scope.launch {
+                        try {
+                            val prompt = OtaManager.prepare(ctx,update)
+                            ctx.startActivity(prompt)
+                            otaStatus = "Finish installing in Android"
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { otaStatus = "Update interrupted or unverifiable. Tap to retry" }
+                        finally { otaBusy = false }
+                    }
+                }) { Text("Download") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { offer = null }) { Text("Later") } }
+        )
+    }
     var expanded by remember { mutableStateOf<String?>(null) }
     var featureOpen by remember { mutableStateOf<String?>(null) }
     var accounts by remember {mutableStateOf(false)}
@@ -564,12 +593,19 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                 CardRow(Icons.Filled.Memory, "ex engine", subtitle = engineInfo) { featureOpen = "dashboard" }
                 Divider()
                 CardRow(Icons.Filled.Archive, "Updates", subtitle = if (otaStatus.isBlank()) "v" + BuildConfig.VERSION_NAME else otaStatus) {
-                    otaStatus = "checking…"
-                    scope.launch {
-                        val m = OtaManager.check()
-                        otaStatus = if (m == null) "already on the latest build"
-                        else "update available: v${m.version} · downloading…"
-                        if (m != null) runCatching { OtaManager.installLatest(ctx, m) }
+                    if (!OtaManager.supported(ctx.packageName)) {
+                        otaStatus = "Lab requires a matching Lab update"
+                    } else if (!otaBusy) {
+                        otaBusy = true
+                        otaStatus = "Checking for updates…"
+                        scope.launch {
+                            try {
+                                offer = OtaManager.check(ctx)
+                                otaStatus = offer?.let { "Version ${it.version} available" } ?: "Up to date"
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { otaStatus = "Couldn’t check for updates. Tap to retry" }
+                            finally { otaBusy = false }
+                        }
                     }
                 }
                 Divider()

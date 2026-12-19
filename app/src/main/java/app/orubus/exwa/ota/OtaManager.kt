@@ -1,118 +1,124 @@
 package app.orubus.exwa.ota
 
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInstaller
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.FileProvider
+import app.orubus.exwa.BuildConfig
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.io.File
-import java.security.MessageDigest
 
-/**
- * Over-the-air updates, self-hosted on exwa.pages.dev.
- * Flow: check manifest -> download APK -> verify SHA-256 ->
- * PackageInstaller session -> prompt user.
- */
 object OtaManager {
-
-    const val OTA_URL = "https://exwa.pages.dev/ota/latest.json"
-
-    private val client = OkHttpClient.Builder().build()
-
-    @Volatile
-    private var appCtx: Context? = null
-
-    fun init(ctx: Context) {
-        appCtx = ctx.applicationContext
-    }
+    private const val FEED = "https://exwa.pages.dev/ota/latest.json"
+    private const val RELEASES = "https://github.com/orubus-dev/exwhatsapp/releases/download"
+    private val client = OkHttpClient.Builder().followSslRedirects(false).build()
+    private val downloads = Mutex()
+    private val editions = mapOf("app.orubus.exwa" to "exwa", "app.orubus.whatsapp" to "exwa2")
 
     data class Manifest(
-        val version: String,
-        val code: Long,
-        val url: String,
-        val sha256: String,
-        val notes: String
+        val version: String, val code: Long, val url: String, val sha256: String,
+        val notes: String, val size: Long
     )
 
-    fun currentVersion(ctx: Context): String = runCatching {
-        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "0.0.0"
-    }.getOrDefault("0.0.0")
+    fun supported(packageName: String) = packageName in editions
 
-    private fun currentCode(): Long {
-        val ctx = appCtx ?: return 1L
-        return runCatching {
-            ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode
-        }.getOrDefault(1L)
+    // The original top-level fields remain compatible with the first edition.
+    internal fun parse(json: JSONObject, pkg: String, installed: Long): Manifest? {
+        val name = requireNotNull(editions[pkg])
+        val code = json.getLong("code")
+        require(code > 0)
+        if (code <= installed) return null
+        val version = json.getString("version")
+        require(version.matches(Regex("[0-9]+(?:[.][0-9]+){1,4}")))
+        val entry = if (name == "exwa") json else json.getJSONObject("packages").getJSONObject(pkg)
+        val url = entry.getString("url")
+        require(url == "$RELEASES/v$version/$name-$version.apk")
+        val hash = entry.getString("sha256").lowercase()
+        require(hash.matches(Regex("[0-9a-f]{64}")))
+        val size = entry.getLong("sizeBytes")
+        require(size > 0)
+        return Manifest(version, code, url, hash, json.optString("notes"), size)
     }
 
-    /** Returns a manifest when an update is available, null when current. */
-    suspend fun check(): Manifest? = withContext(Dispatchers.IO) {
-        runCatching {
-            val resp = client.newCall(Request.Builder().url(OTA_URL).build()).execute()
-            resp.use {
-                val body = it.body ?: return@runCatching null
-                val json = JSONObject(body.string())
-                val m = Manifest(
-                    version = json.getString("version"),
-                    code = json.getLong("code"),
-                    url = json.getString("url"),
-                    sha256 = json.optString("sha256"),
-                    notes = json.optString("notes")
-                )
-                if (m.code > currentCode()) m else null
-            }
-        }.getOrNull()
-    }
-
-    /** Download, verify and hand to the system installer. */
-    suspend fun installLatest(ctx: Context, manifest: Manifest) {
-        withContext(Dispatchers.IO) {
-            val apk = File(ctx.cacheDir, "exwa-update-${manifest.version}.apk")
-            val req = Request.Builder().url(manifest.url).build()
-            client.newCall(req).execute().use { resp ->
-                val sink = apk.outputStream()
-                resp.body!!.byteStream().copyTo(sink)
-                sink.close()
-            }
-
-            if (manifest.sha256.isNotBlank()) {
-                val digest = MessageDigest.getInstance("SHA-256").digest(apk.readBytes())
-                val hex = digest.joinToString("") { "%02x".format(it) }
-                check(hex.equals(manifest.sha256, ignoreCase = true)) { "OTA checksum mismatch" }
-            }
-
-            val installer = ctx.packageManager.packageInstaller
-            val params = PackageInstaller.SessionParams(
-                PackageInstaller.SessionParams.MODE_FULL_INSTALL
-            )
-            val sessionId = installer.createSession(params)
-            val session = installer.openSession(sessionId)
-
-            session.openWrite("exwa.apk", 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                session.fsync(out)
-            }
-
-            val confirm = Intent(ctx, InstallReceiver::class.java)
-                .setAction("app.orubus.exwa.OTA_CONFIRM")
-                .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
-            val pi = PendingIntent.getBroadcast(
-                ctx, sessionId, confirm,
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            session.commit(pi.intentSender)
-            session.close()
+    suspend fun check(ctx: Context): Manifest? = withContext(Dispatchers.IO) {
+        client.newCall(Request.Builder().url(FEED).build()).execute().use { response ->
+            check(response.isSuccessful)
+            parse(JSONObject(requireNotNull(response.body).string()), ctx.packageName, BuildConfig.VERSION_CODE.toLong())
         }
     }
-}
 
-class InstallReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        // install status delivered; the system shows the confirmation UI
+    internal suspend fun copyVerified(input: InputStream, output: OutputStream, manifest: Manifest) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val n = input.read(buffer)
+            if (n < 0) break
+            total += n
+            check(total <= manifest.size)
+            digest.update(buffer, 0, n)
+            output.write(buffer, 0, n)
+        }
+        check(total == manifest.size)
+        check(digest.digest().joinToString("") { "%02x".format(it) } == manifest.sha256)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun PackageInfo.signers() = if (Build.VERSION.SDK_INT >= 28)
+        signingInfo?.apkContentsSigners.orEmpty().toSet() else signatures.orEmpty().toSet()
+
+    @Suppress("DEPRECATION")
+    private fun validatePackage(ctx: Context, apk: File, manifest: Manifest) {
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+            else PackageManager.GET_SIGNATURES
+        val archive = requireNotNull(ctx.packageManager.getPackageArchiveInfo(apk.path, flags))
+        val installed = ctx.packageManager.getPackageInfo(ctx.packageName, flags)
+        check(archive.packageName == ctx.packageName && archive.versionName == manifest.version)
+        val code = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        check(code == manifest.code && code > BuildConfig.VERSION_CODE)
+        check(installed.signers().isNotEmpty() && installed.signers() == archive.signers())
+    }
+
+    // Deliver a read-only installer URI only after the full file has been verified.
+    suspend fun prepare(ctx: Context, manifest: Manifest): Intent = withContext(Dispatchers.IO) {
+        downloads.withLock {
+            val pkg = ctx.packageName
+            val edition = requireNotNull(editions[pkg])
+            check(manifest.url == "$RELEASES/v${manifest.version}/$edition-${manifest.version}.apk")
+            val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+            val staged = File.createTempFile("pending-", ".apk", dir)
+            try {
+                client.newCall(Request.Builder().url(manifest.url).build()).execute().use { response ->
+                    check(response.isSuccessful)
+                    val body = requireNotNull(response.body)
+                    check(body.contentLength() < 0 || body.contentLength() == manifest.size)
+                    staged.outputStream().use { copyVerified(body.byteStream(), it, manifest) }
+                }
+                currentCoroutineContext().ensureActive()
+                validatePackage(ctx, staged, manifest)
+                val apk = File(dir, "update-${manifest.code}.apk")
+                check(staged.renameTo(apk))
+                dir.listFiles()?.filter { it != apk && it.name.startsWith("update-") }?.forEach { it.delete() }
+                val uri = FileProvider.getUriForFile(ctx, "$pkg.fileprovider", apk)
+                Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } finally {
+                staged.delete()
+            }
+        }
     }
 }

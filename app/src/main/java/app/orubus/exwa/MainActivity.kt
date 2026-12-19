@@ -680,7 +680,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
         }
         }
         app.orubus.exwa.ui.screens.PlaybackStrip(Modifier.align(Alignment.TopCenter))
-        if(!inChat && !privateList && aiDraft==null && !focusPage)MascotOverlay(drag){aiDraft=it}
+        if(!inChat && !privateList && aiDraft==null && !focusPage)MascotOverlay(drag,rows,opts){aiDraft=it}
         statusMode?.let { mode->
             BackHandler {statusMode=null}
             androidx.compose.runtime.DisposableEffect(host){

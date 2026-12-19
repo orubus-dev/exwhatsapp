@@ -12,8 +12,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.foundation.border
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.semantics.semantics
@@ -154,8 +153,9 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
     var deep by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var swiped by remember { mutableStateOf("") }
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
-    LaunchedEffect(adding,deep,menu,filter,query,listState.isScrollInProgress){
-        if(adding||deep||menu||listState.isScrollInProgress) swiped=""
+    LaunchedEffect(adding,deep,menu,filter,query,listState){
+        swiped=""
+        snapshotFlow { listState.isScrollInProgress }.collect { if (it) swiped="" }
     }
     fun reloadLocal() {
         scope.launch { locals = ChatLocal(prefs).all() }
@@ -180,7 +180,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
         if(!listManager && filter==8 && custom==null)select(0)
     }
     val active = remember(chats) { chats.filter { it.hasContent } }
-    val archivedCount = active.count { it.archived }
+    val archivedCount = remember(active) { active.count { it.archived } }
     val emptyCount = chats.size - active.size
     val unreadCount = active.count { it.unread > 0 || locals[it.id]?.unreadMark == true }
     val alertContext = androidx.compose.ui.platform.LocalContext.current
@@ -192,8 +192,8 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
     val askAlerts = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { allowed -> notifications = allowed }
-    val favCount = active.count { it.favorite }
-    val groupCount = active.count { it.isGroup }
+    val favCount = remember(active) { active.count { it.favorite } }
+    val groupCount = remember(active) { active.count { it.isGroup } }
     val folders=remember(chats,options) { chats.filter { it.isGroup }.map { options.get("folder",it.id) }.filter { it.isNotBlank() }.distinct() }
     var folder by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
     val shown = remember(chats, locals, filter, query,folder,options,custom) {
@@ -423,27 +423,37 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                     items(shown, key = { it.id }) { chat ->
                         val fl = (locals[chat.id] ?: ChatLocal.Flags()).copy(
                             pinned = chat.pinned, muted = options.muteUntil(chat.id,chat.muted || locals[chat.id]?.muted==true)>muteNow, archived = chat.archived, favorite = chat.favorite)
-                        androidx.compose.runtime.DisposableEffect(chat.id){onDispose{drag.bounds.remove(chat.id)}}
-                        val hover=drag.target==chat.id
-                        val fill by androidx.compose.animation.core.animateFloatAsState(if(hover)1f else 0f,label="Assistant target")
-                        Box(Modifier.fillMaxWidth().onGloballyPositioned{drag.bounds[chat.id]=it.boundsInRoot()}){
+                        val concealed = options.concealed(chat.id)
+                        DisposableEffect(drag,chat.id,concealed){onDispose{drag.rows.remove(chat.id)}}
+                        val target = if (concealed) Modifier else Modifier.onPlaced { drag.rows[chat.id] = it }
+                        Box(Modifier.fillMaxWidth().then(target)){
                         SwipeChat(swiped==chat.id,{swiped=if(it)chat.id else ""},chat,
                             {change(chat,"pinned",!chat.pinned)}, {change(chat,"archived",!chat.archived)},
                             {scope.launch { ChatLocal(prefs).toggle(chat.id,"unreadMark");reloadLocal() }},fl.unreadMark,
                             {menuFor=chat}) {
                         ChatRow(
-                            canExpand = !options.concealed(chat.id),
-                            chat = if(options.concealed(chat.id))chat.copy(previewReceipt="") else chat,
-                            marker = queue[chat.id]?.takeUnless{options.concealed(chat.id)},
-                            draft = drafts[chat.id]?.takeUnless { options.concealed(chat.id) },
+                            canExpand = !concealed,
+                            chat = if(concealed)chat.copy(previewReceipt="") else chat,
+                            marker = queue[chat.id]?.takeUnless{concealed},
+                            draft = drafts[chat.id]?.takeUnless { concealed },
                             flags = fl,
                             accent = accent,
                             onClick = { if(swiped.isNotBlank())swiped="" else openChat(chat.id) },
                             onLongPress = { menuFor = chat }
                         )
                         }
-                        if(fill>0f)Box(Modifier.align(Alignment.Center).fillMaxWidth(fill.coerceIn(0f,1f)).fillMaxHeight()
-                            .height(78.dp).background(accent.copy(alpha=.2f),androidx.compose.foundation.shape.RoundedCornerShape(18.dp)))
+                        if(!concealed && drag.active) {
+                            val hover = drag.target == chat.id
+                            val motion = app.orubus.exwa.features.LocalMotion.current
+                            val fill by androidx.compose.animation.core.animateFloatAsState(
+                                if(hover) 1f else 0f,
+                                if(motion) androidx.compose.animation.core.tween(155) else androidx.compose.animation.core.snap(),
+                                label="Assistant target")
+                            Box(Modifier.matchParentSize().graphicsLayer {
+                                scaleX = fill
+                                alpha = fill
+                            }.background(accent.copy(alpha=.2f),androidx.compose.foundation.shape.RoundedCornerShape(18.dp)))
+                        }
                         }
                         if(collection!=CollectionStyle.IRIS)Box(
                             Modifier

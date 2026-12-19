@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ota.OtaManager
 import app.orubus.exwa.data.QueueSignal
 import app.orubus.exwa.ui.theme.CollectionStyle
 import androidx.compose.ui.graphics.luminance
@@ -140,6 +141,46 @@ class HistoryChecks : Instrumentation() {
         check(!useSideViewer(375f,812f,1f,false))
         check(!useSideViewer(812f,375f,3.5f,false))
         out.putString("adaptivePhoto","passed")
+        for ((w,h) in listOf(320 to 560, 852 to 393, 720 to 1560, 2340 to 1080)) {
+            val window=androidx.compose.ui.unit.IntSize(w,h)
+            val menu=androidx.compose.ui.unit.IntSize(minOf(w,248),minOf(h,420))
+            for(x in listOf(0,w/2,w)) for(y in listOf(0,h/2,h)) {
+                val offset=app.orubus.exwa.ui.screens.dropMenuOffset(
+                    androidx.compose.ui.geometry.Offset(x.toFloat(), y.toFloat()), window, menu, 12)
+                check(offset.x in 0..w-menu.width && offset.y in 0..h-menu.height)
+                if (y==h && h>=menu.height+24) check(offset.y+menu.height<=h-12)
+            }
+        }
+        out.putString("assistantDropBounds","passed")
+        run {
+            val pkg = "app.orubus.exwa"
+            val second = "app.orubus.whatsapp"
+            val path = "https://github.com/orubus-dev/exwhatsapp/releases/download/v1.2.3/"
+            val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            fun entry(name:String) = org.json.JSONObject().put("url",path+name+"-1.2.3.apk")
+                .put("sizeBytes",3).put("sha256",hash)
+            val data = entry("exwa").put("version","1.2.3").put("code",65)
+            val selected = checkNotNull(OtaManager.parse(data,pkg,64))
+            check(OtaManager.parse(data,pkg,65)==null)
+            check(runCatching { OtaManager.parse(data,second,64) }.isFailure)
+            check(runCatching { OtaManager.parse(data,"$pkg.debug",64) }.isFailure)
+            data.put("packages",org.json.JSONObject().put(second,entry("exwa2")))
+            check(OtaManager.parse(data,second,64)?.url==path+"exwa2-1.2.3.apk")
+            data.put("url",path+"exwa2-1.2.3.apk")
+            check(runCatching { OtaManager.parse(data,pkg,64) }.isFailure)
+            data.put("url",selected.url).put("sha256","")
+            check(runCatching { OtaManager.parse(data,pkg,64) }.isFailure)
+            out.putString("updateIdentity","passed")
+            kotlinx.coroutines.runBlocking {
+                for (text in listOf("abc","ab","abcd","xyz")) {
+                    val sink = java.io.ByteArrayOutputStream()
+                    val ok=runCatching { OtaManager.copyVerified(text.byteInputStream(),sink,selected) }.isSuccess
+                    check(ok == (text=="abc"))
+                    if (ok) check(sink.toString()==text)
+                }
+            }
+            out.putString("updateStream","passed")
+        }
         out.putString("photoPan","passed")
         out.putString("storyGestures","passed")
         val post=first.copy(kind="status")

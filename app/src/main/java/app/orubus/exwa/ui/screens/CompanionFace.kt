@@ -1,5 +1,10 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -24,15 +29,21 @@ import kotlinx.coroutines.flow.first
 import kotlin.math.*
 
 internal class MascotDrag {
-    val bounds=mutableMapOf<String,Rect>()
+    // Resolve only while a finger is dragging. LayoutCoordinates follow scrolling
+    // without allocating and clipping a new Rect for every row on each frame.
+    val rows = mutableMapOf<String, LayoutCoordinates>()
+    val active by derivedStateOf { finger != null }
+    private fun hit(position: Offset): String? = rows.entries.firstOrNull { (_, row) ->
+        row.isAttached && row.boundsInRoot().contains(position)
+    }?.key
     var origin=Offset.Zero
     var finger by mutableStateOf<Offset?>(null)
     var target by mutableStateOf<String?>(null)
     var drop by mutableStateOf<Pair<String,Offset>?>(null)
-    fun move(position:Offset){finger=position;target=bounds.entries.firstOrNull{it.value.contains(position)}?.key}
+    fun move(position:Offset){finger=position;target=hit(position)}
     fun finish(commit:Boolean){
         val end=finger
-        if(commit && end!=null)target?.let{drop=it to end}
+        if(commit && end!=null)hit(end)?.let{drop=it to end}
         finger=null;target=null
     }
 }
@@ -151,7 +162,7 @@ internal fun FlyingFace(thinking:Boolean,answering:Boolean){
 }
 
 @Composable
-internal fun BoxScope.MascotOverlay(drag:MascotDrag,open:(String)->Unit){
+internal fun BoxScope.MascotOverlay(drag:MascotDrag,chats:List<Chat>,options:ExwaPrefs.Options,open:(String)->Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var local by remember{mutableStateOf<String?>(null)}
@@ -164,15 +175,29 @@ internal fun BoxScope.MascotOverlay(drag:MascotDrag,open:(String)->Unit){
         androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=320.dp)){item{Text(text)}}
     },confirmButton={TextButton(onClick={local=null}){Text("Done")}})}
     val (id,point)=drag.drop?:return
-    val config=LocalConfiguration.current
-    val density=LocalDensity.current
-    val offset=with(density){IntOffset((point.x.toInt()-100.dp.roundToPx()).coerceIn(0,(config.screenWidthDp-240).coerceAtLeast(0).dp.roundToPx()),
-        point.y.toInt().coerceIn(0,(config.screenHeightDp-264).coerceAtLeast(0).dp.roundToPx()))}
-    Popup(Alignment.TopStart,offset,{drag.drop=null},PopupProperties(focusable=true)){
+    val selected = chats.firstOrNull { it.id == id }
+    if (selected == null || options.concealed(id)) {
+        LaunchedEffect(id) { drag.drop = null }
+        return
+    }
+    val gap = with(LocalDensity.current) { 12.dp.roundToPx() }
+    val anchor = remember(point, gap) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds:IntRect, windowSize:IntSize,
+                layoutDirection:LayoutDirection, popupContentSize:IntSize): IntOffset {
+                return dropMenuOffset(point, windowSize, popupContentSize, gap)
+            }
+        }
+    }
+    Popup(anchor,{drag.drop=null},PopupProperties(focusable=true)){
         Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),shadowElevation=12.dp){
-            Column(Modifier.width(232.dp).padding(8.dp)){
+            Column(Modifier.width(248.dp).heightIn(max=(LocalConfiguration.current.screenHeightDp-48).coerceAtLeast(96).dp)
+                .verticalScroll(rememberScrollState()).padding(8.dp)){
+                Text(selected.name, Modifier.padding(horizontal=12.dp,vertical=10.dp),
+                    fontWeight=FontWeight.SemiBold, maxLines=1, overflow=TextOverflow.Ellipsis)
+                HorizontalDivider()
                 for(label in listOf("Summarise chat","Draft a reply","Find commitments","Transcribe last voice note")){
-                    TextButton(onClick={
+                    TextButton(modifier=Modifier.fillMaxWidth(),onClick={
                         drag.drop=null
                         scope.launch{
                             try{
@@ -199,9 +224,24 @@ internal fun BoxScope.MascotOverlay(drag:MascotDrag,open:(String)->Unit){
                             catch(_:LinkageError){local="Offline speech model unavailable."}
                             catch(_:Exception){local=null;ctx.notice("Couldn’t load the selected messages.")}
                         }
-                    }){Text(label)}
+                    }){Text(label,Modifier.fillMaxWidth())}
                 }
             }
         }
     }
+}
+
+// Use the measured, font-scaled content size. Root coordinates already include
+// the window offset, so dragging near a corner never hides the last action.
+internal fun dropMenuOffset(point:Offset, window:IntSize, menu:IntSize, gap:Int):IntOffset {
+    fun fit(desired:Int, available:Int):Int {
+        val end=available.coerceAtLeast(0)
+        val inset=minOf(end/2, gap)
+        return desired.coerceIn(inset,end-inset)
+    }
+    val x=point.x.roundToInt()-menu.width/2
+    val below=point.y.roundToInt()+gap
+    val above=point.y.roundToInt()-gap-menu.height
+    val y=if (below+menu.height+gap>window.height && above>=gap) above else below
+    return IntOffset(fit(x,window.width-menu.width),fit(y,window.height-menu.height))
 }

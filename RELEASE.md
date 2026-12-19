@@ -1,6 +1,13 @@
-# exwa 0.3.24.1 — Opaline
+# exwa 0.3.24.2 — Opaline
 
 Open **You → Appearance** and try three original themes. Keep your ExWhatsApp or iOS layout if you prefer. Your existing selection stays in place.
+
+## Inbox and updates
+
+- Drag Orubus onto a chat to check its name before choosing an action. The menu adapts to large text and scrolls on short displays. Locked chats are excluded.
+- The inbox calculates drag targets only while you use Orubus. Swiping, filtering or searching closes an open row.
+- Each public edition checks for its own package. The updater shows download size and release notes before downloading. It checks the file size, checksum, signing certificate and application ID before opening Android’s installer.
+- Lab stays on its own update path. Network errors now offer a retry.
 
 ## Opaline update
 
