@@ -1,5 +1,11 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.ForwardTarget
+import app.orubus.exwa.ui.screens.forwardTargets
+import androidx.compose.ui.graphics.compositeOver
+import app.orubus.exwa.ui.screens.mediaControlSurface
+import app.orubus.exwa.ui.screens.mediaControlInk
+import app.orubus.exwa.ui.screens.receiptBlue
 import app.orubus.exwa.ui.screens.composerPurpose
 import app.orubus.exwa.ota.OtaManager
 import app.orubus.exwa.data.QueueSignal
@@ -163,6 +169,38 @@ class HistoryChecks : Instrumentation() {
         check(composerPurpose(true,false) == "Edit message")
         check(composerPurpose(true,true) == "Edit message")
         out.putString("composerPurpose","passed")
+        run {
+            val linked=ForwardTarget("41414@lid","Maya", "+12025550115")
+            val direct=ForwardTarget("12025550115@s.whatsapp.net","Second name")
+            val group=ForwardTarget("11223@g.us","Design")
+            val all=listOf(linked,direct,group)
+            check(forwardTargets(all,""){false}==listOf(group,linked))
+            check(forwardTargets(all,""){it==linked.id}==listOf(group))
+            check(forwardTargets(all,""){it==direct.id}==listOf(group))
+            check(forwardTargets(all,direct.id){false}==listOf(group))
+            check(linked.matches("(202) 555-0115") && linked.matches(" MAYA "))
+            check(!linked.matches("41414") && !group.matches("11223"))
+            check(ForwardTarget("sample@s.whatsapp.net","Friend").phone==null)
+            out.putString("forwardTargetIdentity","passed")
+        }
+        run {
+            fun ratio(ink:androidx.compose.ui.graphics.Color, background:androidx.compose.ui.graphics.Color):Float {
+                val a=ink.luminance()
+                val b=background.luminance()
+                return (maxOf(a,b)+.05f)/(minOf(a,b)+.05f)
+            }
+            for (dark in listOf(false,true)) {
+                for (wall in listOf(androidx.compose.ui.graphics.Color.Black, androidx.compose.ui.graphics.Color.White)) {
+                    val control=mediaControlSurface(dark).compositeOver(wall)
+                    check(ratio(mediaControlInk(dark),control)>=4.5f)
+                    val stamp=mediaControlSurface(true).compositeOver(wall)
+                    check(ratio(receiptBlue(dark,true),stamp)>=4.5f)
+                    check(ratio(androidx.compose.ui.graphics.Color.White,stamp)>=4.5f)
+                }
+            }
+            check(receiptBlue(false,true)!=receiptBlue(false,false))
+            out.putString("mediaContrast","passed")
+        }
         run {
             val pkg = "app.orubus.exwa"
             val second = "app.orubus.whatsapp"

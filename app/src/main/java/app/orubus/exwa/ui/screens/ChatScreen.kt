@@ -1336,10 +1336,12 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
             return@Row
         }
         @Composable fun androidx.compose.foundation.layout.RowScope.mediaForward(){
-            Spacer(Modifier.width(3.dp))
-            Box(Modifier.size(38.dp).align(Alignment.CenterVertically).clip(CircleShape)
-                .clickable(onClick=share),contentAlignment=Alignment.Center){
-                Icon(Icons.Filled.Forward,"Forward media",Modifier.size(29.dp).background(Color.White.copy(.24f),CircleShape).padding(5.dp),tint=cp.text)
+            val dark = LocalPal.current.dark
+            Box(Modifier.size(48.dp).align(Alignment.CenterVertically).clip(CircleShape)
+                .clickable(role=androidx.compose.ui.semantics.Role.Button,onClick=share),contentAlignment=Alignment.Center){
+                Icon(Icons.Filled.Forward,"Forward media",
+                    Modifier.size(31.dp).background(mediaControlSurface(dark),CircleShape).padding(6.dp),
+                    tint=mediaControlInk(dark))
             }
         }
         if(mine && mediaBubble && options.on("forward",default=true))mediaForward()
@@ -1419,8 +1421,8 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                         Box{
                             MediaItem(display,options,held,present)
                             if(mediaBubble && msg.body.isBlank())Box(Modifier.align(Alignment.BottomEnd)
-                                .padding(5.dp).background(Color.Black.copy(.60f),CircleShape).padding(horizontal=6.dp,vertical=2.dp)){
-                                Stamp(msg,Color.White,cp.copy(textDim=Color.White))
+                                .padding(5.dp).background(mediaControlSurface(true),CircleShape).padding(horizontal=6.dp,vertical=2.dp)){
+                                Stamp(msg,Color.White,cp,onMedia=true)
                             }
                         }
                         if(msg.kind!="document" && msg.body.isNotBlank()) Text(msg.body,Modifier.padding(start=7.dp,end=7.dp,top=5.dp),color=if(mine) onOut else cp.text,fontSize=size,lineHeight=(size.value+5).sp)
@@ -1576,7 +1578,7 @@ private fun bubblePalette():ChatPal {
 }
 
 @Composable
-private fun Stamp(msg:Message,onOut:Color,cp:ChatPal){
+private fun Stamp(msg:Message,onOut:Color,cp:ChatPal,onMedia:Boolean=false){
     val mine=msg.fromMe
     Row(
         Modifier,
@@ -1585,7 +1587,7 @@ private fun Stamp(msg:Message,onOut:Color,cp:ChatPal){
         Text(
             if(LocalIos.current && msg.ts>0)android.text.format.DateFormat.format("h:mm a",msg.ts).toString() else TimeFmt.short(msg.ts),
             fontSize = if(LocalIos.current)9.sp else 11.sp,lineHeight=if(LocalIos.current)12.sp else 14.sp,
-            color = if (mine) onOut.copy(alpha = 0.72f)
+            color = if (onMedia) Color.White else if (mine) onOut.copy(alpha = 0.72f)
                     else cp.textDim
         )
         if (mine) {
@@ -1593,8 +1595,11 @@ private fun Stamp(msg:Message,onOut:Color,cp:ChatPal){
             Icon(
                 if(msg.status=="pending")Icons.Filled.Schedule else if (msg.status in setOf("delivered","read","played")) Icons.Filled.DoneAll else Icons.Filled.Check,
                 contentDescription = msg.status,
-                tint = if (msg.status == "read" || msg.status == "played") if(LocalPal.current.dark)Color(0xFF6BD6FF) else Color(0xFF006A99)
-                       else onOut.copy(alpha = 0.72f),
+                tint = when {
+                    msg.status == "read" || msg.status == "played" -> receiptBlue(LocalPal.current.dark,onMedia)
+                    onMedia -> Color.White
+                    else -> onOut.copy(alpha = 0.72f)
+                },
                 modifier = Modifier.size(13.dp)
             )
         }
@@ -1748,3 +1753,9 @@ internal fun composerPurpose(editing: Boolean, replying: Boolean) = when {
     replying -> "Type a reply"
     else -> "Message"
 }
+
+// Photo and video stamps always sit over a dark scrim, even in light mode.
+internal fun mediaControlSurface(dark:Boolean) = (if(dark) Color.Black else Color.White).copy(alpha=.72f)
+internal fun mediaControlInk(dark:Boolean) = if(dark) Color.White else Color(0xff172128)
+internal fun receiptBlue(dark:Boolean,onMedia:Boolean) =
+    if(dark || onMedia) Color(0xFF6BD6FF) else Color(0xFF006A99)
