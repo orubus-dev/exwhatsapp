@@ -1,5 +1,16 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import app.orubus.exwa.ui.components.Avatar
@@ -58,41 +69,81 @@ internal fun Audience(close:()->Unit,submit:(List<String>)->Unit){
             .getOrDefault(emptyList())
     }
     val visible=remember(rows,term) { rows.orEmpty().filter { it.matches(term) } }
-    AlertDialog(onDismissRequest=close, title={Text("Forward to…")},text={
-        Column {
-            OutlinedTextField(term,{term=it},Modifier.fillMaxWidth(),
-                label={Text("Search contacts")},singleLine=true,shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-            Spacer(Modifier.height(10.dp))
-            when {
-                rows==null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                failed -> Text("Couldn’t load contacts. Reopen Forward to try again.")
-                rows.isNullOrEmpty() -> Text("No eligible contacts synced yet.")
-                visible.isEmpty() -> Text("No matching contacts")
-                selected.size==5 -> Text("5 selected · Deselect a chat to add another",style=MaterialTheme.typography.bodySmall)
+    val list=rememberLazyListState()
+    LaunchedEffect(term){ list.scrollToItem(0) }
+    Dialog(onDismissRequest=close, properties=DialogProperties(
+        usePlatformDefaultWidth=false, decorFitsSystemWindows=false
+    )) {
+        val keyboard=LocalSoftwareKeyboardController.current
+        val view=androidx.compose.ui.platform.LocalView.current
+        DisposableEffect(view) {
+            val window=(view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+            window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            onDispose {}
+        }
+        BoxWithConstraints(
+            Modifier.safeDrawingPadding().imePadding().padding(horizontal=10.dp,vertical=4.dp)
+                .widthIn(max=540.dp).fillMaxWidth()
+        ){
+            val compact=compactForwardSearch(maxHeight.value,LocalDensity.current.fontScale)
+            val message=when {
+                failed -> "Couldn’t load contacts. Reopen Forward to try again."
+                rows?.isEmpty()==true -> "No eligible contacts synced yet."
+                rows!=null && visible.isEmpty() -> "No matching contacts"
+                selected.size==5 -> "5 selected · Deselect a chat to add another"
+                else -> null
             }
-            LazyColumn(Modifier.heightIn(max=360.dp)){
-                items(visible,key={it.id}) { target ->
-                    val id=target.id
-                    val checked=id in selected
-                    val enabled=checked || selected.size<5
-                    Row(Modifier.fillMaxWidth().toggleable(value=checked,enabled=enabled,role=Role.Checkbox){
-                        selected=if(checked)selected-id else selected+id
-                    }.heightIn(min=56.dp).padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
-                        Avatar(target.name,36.dp,target.id.hashCode(),target.photo)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(target.name,maxLines=2,overflow=TextOverflow.Ellipsis)
-                            val number=target.phone
-                            if(number!=null && target.name.filter(Char::isDigit)!=number.drop(1))
-                                Text(HistoryReader.formatted(number),style=MaterialTheme.typography.bodySmall,
-                                    maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(shape=RoundedCornerShape(if(compact)18.dp else 26.dp),
+                color=MaterialTheme.colorScheme.surface,tonalElevation=3.dp) {
+                Column(Modifier.heightIn(max=560.dp).padding(if(compact)4.dp else 12.dp)){
+                    if(!compact) Text("Forward to…", Modifier.padding(horizontal=10.dp,vertical=8.dp),
+                        style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        IconButton(onClick=close){Icon(Icons.Filled.Close,"Cancel forwarding")}
+                        OutlinedTextField(term,{term=it},Modifier.weight(1f),
+                            placeholder={Text(if(compact)"Search" else "Search contacts",maxLines=1,overflow=TextOverflow.Ellipsis)},
+                            singleLine=true,shape=RoundedCornerShape(20.dp),
+                            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+                            keyboardActions=KeyboardActions(onSearch={keyboard?.hide()}))
+                        FilledIconButton(enabled=selected.isNotEmpty(),onClick={submit(selected.toList())}) {
+                            Icon(Icons.AutoMirrored.Filled.Send,
+                                if(selected.isEmpty())"Forward" else "Forward to "+selected.size+" selected")
                         }
-                        Checkbox(checked,null,enabled=enabled)
+                    }
+                    if(rows==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+                    LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth(),state=list){
+                        if (message!=null) item { Text(message,Modifier.padding(10.dp),style=MaterialTheme.typography.bodySmall) }
+                        else if(selected.isNotEmpty()) item {
+                            Text(selected.size.toString()+" of 5 selected",Modifier.padding(horizontal=10.dp,vertical=4.dp),
+                                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
+                        }
+                        items(visible,key={it.id}) { target ->
+                            val id=target.id
+                            val checked=id in selected
+                            val enabled=checked || selected.size<5
+                            Row(Modifier.fillMaxWidth().toggleable(value=checked,enabled=enabled,role=Role.Checkbox){
+                                keyboard?.hide()
+                                selected=if(checked)selected-id else selected+id
+                            }.heightIn(min=56.dp).padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                                Avatar(target.name,36.dp,target.id.hashCode(),target.photo)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(target.name,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    val number=target.phone
+                                    if(number!=null && target.name.filter(Char::isDigit)!=number.drop(1))
+                                        Text(HistoryReader.formatted(number),style=MaterialTheme.typography.bodySmall,
+                                            maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Checkbox(checked,null,enabled=enabled)
+                            }
+                        }
                     }
                 }
             }
         }
-    },confirmButton={TextButton(enabled=selected.isNotEmpty(),onClick={submit(selected.toList())}){
-        Text(if(selected.isEmpty()) "Forward" else "Forward ("+selected.size+")")
-    }},dismissButton={TextButton(onClick=close){Text("Cancel")}})
+    }
 }
+
+// Reserve a row for a result when the keyboard takes most of the viewport.
+internal fun compactForwardSearch(heightDp:Float, fontScale:Float) =
+    heightDp < 250f * fontScale.coerceIn(1f, 1.6f)

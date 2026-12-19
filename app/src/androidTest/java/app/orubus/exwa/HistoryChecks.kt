@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.compactForwardSearch
 import app.orubus.exwa.ui.screens.ForwardTarget
 import app.orubus.exwa.ui.screens.forwardTargets
 import androidx.compose.ui.graphics.compositeOver
@@ -182,6 +183,11 @@ class HistoryChecks : Instrumentation() {
             check(!linked.matches("41414") && !group.matches("11223"))
             check(ForwardTarget("sample@s.whatsapp.net","Friend").phone==null)
             out.putString("forwardTargetIdentity","passed")
+            check(compactForwardSearch(155f,1.8f))
+            check(compactForwardSearch(320f,1.5f))
+            check(!compactForwardSearch(480f,1.8f))
+            check(!compactForwardSearch(640f,1f))
+            out.putString("forwardSearchViewport","passed")
         }
         run {
             fun ratio(ink:androidx.compose.ui.graphics.Color, background:androidx.compose.ui.graphics.Color):Float {
