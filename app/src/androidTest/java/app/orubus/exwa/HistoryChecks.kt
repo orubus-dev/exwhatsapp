@@ -1,5 +1,7 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.singleSearchHeader
+import app.orubus.exwa.ui.screens.inlineInbox
 import app.orubus.exwa.data.withPingRecovery
 import app.orubus.exwa.data.SocketStopped
 import app.orubus.exwa.ui.screens.fadeColor
@@ -168,6 +170,17 @@ class HistoryChecks : Instrumentation() {
         check(!showDockLabels(1.8f, 240, 140))
         check(!showDockLabels(1f, 200, 0))
         out.putString("adaptiveDockLabels","passed")
+        check(inlineInbox(568,320))
+        check(inlineInbox(800,393))
+        check(!inlineInbox(393,800))
+        check(!inlineInbox(460,355))
+        check(!inlineInbox(1138,640))
+        out.putString("shortInbox","passed")
+        check(singleSearchHeader(true,true,true,false))
+        check(singleSearchHeader(false,false,false,true))
+        check(!singleSearchHeader(false,false,false,false))
+        check(!singleSearchHeader(true,false,false,true))
+        out.putString("singleSearchHeader","passed")
         check(composerPurpose(false,false) == "Message")
         check(composerPurpose(false,true) == "Type a reply")
         check(composerPurpose(true,false) == "Edit message")

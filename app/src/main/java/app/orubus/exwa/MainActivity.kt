@@ -649,13 +649,14 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                     }
                 }
                 }
-                if (current == 0 || current == 4 && !focusPage) {
+                val typingInInbox=current==0 && app.orubus.exwa.ui.screens.inboxKeyboardOpen()
+                if ((current == 0 && !typingInInbox) || current == 4 && !focusPage) {
                     val bg = MaterialTheme.colorScheme.background
                     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
                         .height(106.dp).background(Brush.verticalGradient(
                             if(LocalCollection.current!=null)listOf(Color.Transparent,bg.copy(.92f),bg,bg) else listOf(bg.copy(alpha = 0f), bg.copy(alpha = 0.42f), bg))))
                 }
-                if(!focusPage){
+                if(!focusPage && !typingInInbox){
                     val buttons=visibleTabs.map{tabs[it]}
                     val position=visibleTabs.indexOf(current).coerceAtLeast(0)
                     val showAI=opts.on("nav",default=true)

@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.ui.focus.focusRequester
 import app.orubus.exwa.ui.theme.CollectionStyle
 import app.orubus.exwa.ui.theme.LocalCollection
 import androidx.compose.material.icons.filled.DoneAll
@@ -254,17 +255,56 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
         val title=when(filter){8->custom?.name?:"Chat list";4->"Archived";5->"No history";else->"Chats"}
         val atTop by remember(listState){androidx.compose.runtime.derivedStateOf{listState.firstVisibleItemIndex==0}}
         var searchExpanded by remember {mutableStateOf(false)}
-        val compactHeight=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
+        val config=androidx.compose.ui.platform.LocalConfiguration.current
+        val compactHeight=config.screenHeightDp < 480
+        val inline=inlineInbox(config.screenWidthDp,config.screenHeightDp)
+        val searching=compactHeight && (searchExpanded || query.isNotEmpty())
+        val searchFocus=remember {androidx.compose.ui.focus.FocusRequester()}
+        fun closeSearch(){searchExpanded=false;setQuery("");focus.clearFocus()}
+        androidx.activity.compose.BackHandler(enabled=searching) {closeSearch()}
+        val keyboardOpen=inboxKeyboardOpen()
+        val searchOnly=singleSearchHeader(compactHeight,inline,searching,keyboardOpen)
+        val filterChips: @Composable (Modifier)->Unit = { filterModifier ->
+            // ---- filter chips with live counts ---------------------------------
+            Row(
+                filterModifier
+                    .horizontalScroll(rememberScrollState()).padding(horizontal = if(inline)8.dp else 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if(!ios){
+                    Chip("Inbox",filter==0,accent){select(0)}
+                    Chip("All "+active.size,filter==6,accent){select(6)}
+                }else Chip("All", filter == 0, accent) { select(0) }
+                Chip(if (unreadCount > 0) "Unread $unreadCount" else "Unread", filter == 1, accent) { select(1) }
+                Chip(if(favCount>0)"Favorites $favCount" else "Favorites", filter == 2, accent) { select(2) }
+                Chip("Groups", filter == 3 && folder.isBlank(), accent) {folder="";select(3)}
+                if(ios && filter==6) Chip("Including archive",true,accent) {select(0)}
+                if(options.on("categorize",default=true)) Chip("Questions",filter==7,accent){select(7)}
+                if(filter==3) folders.forEach { value ->
+                    Chip(value,folder==value,accent){folder=if(folder==value)"" else value}
+                }
+                if (emptyCount > 0) Chip("No history $emptyCount", filter == 5, accent) { select(5) }
+                personal?.forEach { group->
+                    Chip(group.name,filter==8 && personalId==group.id,accent){personalId=group.id;select(8)}
+                }
+                if(personal!=null)Chip("+ List",false,accent){listManager=true}
+                if(compactHeight && archivedCount>0 && filter!=4)Chip("Archived $archivedCount",false,accent){select(4)}
+                if (filter == 4) Chip("Archived", true, accent) { select(0) }
+            }
+        }
         val expanded=query.isEmpty() && atTop && !compactHeight
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start=17.dp,end=12.dp).heightIn(min=if(ios)62.dp else 64.dp),
+        Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+            if(!searchOnly) Row(Modifier.fillMaxWidth().padding(start=if(inline)12.dp else 17.dp,end=if(inline)4.dp else 12.dp)
+                .heightIn(min=if(inline)52.dp else if(ios)62.dp else 64.dp),
                 verticalAlignment=Alignment.CenterVertically){
-                Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
+                Text(title,if(inline)Modifier.widthIn(max=105.dp) else Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
                     fontFamily=if(collection==CollectionStyle.SUN)androidx.compose.ui.text.font.FontFamily.Serif else androidx.compose.ui.text.font.FontFamily.Default,
                     fontWeight=FontWeight.Bold,fontSize=if(expanded && ios)27.sp else if(expanded)30.sp else 22.sp,
-                    lineHeight=38.sp,color=p.text)
-                if(compactHeight)IconButton(onClick={searchExpanded=!searchExpanded;setQuery("");focus.clearFocus()}){
-                    Icon(if(searchExpanded)Icons.Filled.Close else Icons.Filled.Search,if(searchExpanded)"Close search" else "Open search")
+                    lineHeight=if(inline)26.sp else 38.sp,color=p.text)
+                if(inline) filterChips(Modifier.weight(1f))
+                if(compactHeight)IconButton(onClick={if(searching)closeSearch() else searchExpanded=true}){
+                    Icon(if(searching)Icons.Filled.Close else Icons.Filled.Search,if(searching)"Close search" else "Open search")
                 }
                 app.orubus.exwa.AccountButton()
                 if(!ios)IconButton(onClick=onSettings){
@@ -272,14 +312,19 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                 }
             }
             // ---- search pill --------------------------------------------------
-            if(!compactHeight || query.isNotEmpty() || searchExpanded) Row(
+            LaunchedEffect(searchExpanded,compactHeight) {
+                if (compactHeight && searchExpanded) searchFocus.requestFocus()
+            }
+            if(!compactHeight || searching) Row(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal=16.dp).clip(RoundedCornerShape(collection?.corner?.dp ?: if(ios)12.dp else 28.dp))
                     .background(p.pill).padding(start=14.dp,end=2.dp).heightIn(min=if(ios)39.dp else 50.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
+                if(searchOnly) IconButton(onClick={closeSearch()}) {
+                    Icon(Icons.Filled.Close,"Close search",tint=p.text)
+                } else Icon(
                     Icons.Filled.Search, null,
                     tint = p.textDim, modifier = Modifier.size(19.dp)
                 )
@@ -298,7 +343,9 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                         singleLine = true,
                         textStyle = TextStyle(fontSize = if(ios)12.sp else 15.sp, color = p.text),
                         cursorBrush = SolidColor(accent),
-                        modifier = Modifier.fillMaxWidth()
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch={focus.clearFocus()}),
+                        modifier = Modifier.fillMaxWidth().focusRequester(searchFocus)
                     )
                 }
                 if(query.isEmpty()){
@@ -324,44 +371,21 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                 }
                 if(query.isNotEmpty()) {
                     IconButton(onClick={setQuery("")}) {Icon(Icons.Filled.Cancel,"Clear search",tint=p.textDim)}
-                    TextButton(onClick={setQuery("");focus.clearFocus()}){Text("Cancel",color=accent)}
+                    if(searchOnly) {
+                        if(query.trim().length>=2) IconButton(onClick={deep=true;focus.clearFocus()}){
+                            Icon(Icons.Filled.Search,"Search messages in all chats",tint=accent)
+                        }
+                    } else TextButton(onClick={closeSearch()}){Text("Cancel",color=accent)}
                 }
             }
-            if(query.trim().length>=2) TextButton(onClick={deep=true},modifier=Modifier.padding(start=8.dp)){Text("Search messages in all chats")}
-            Spacer(Modifier.height(8.dp))
+            if(!searchOnly && query.trim().length>=2) TextButton(onClick={deep=true},modifier=Modifier.padding(start=8.dp)){Text("Search messages in all chats")}
+            if(!inline && !searchOnly) Spacer(Modifier.height(8.dp))
 
-            // ---- filter chips with live counts ---------------------------------
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if(!ios){
-                    Chip("Inbox",filter==0,accent){select(0)}
-                    Chip("All "+active.size,filter==6,accent){select(6)}
-                }else Chip("All", filter == 0, accent) { select(0) }
-                Chip(if (unreadCount > 0) "Unread $unreadCount" else "Unread", filter == 1, accent) { select(1) }
-                Chip(if(favCount>0)"Favorites $favCount" else "Favorites", filter == 2, accent) { select(2) }
-                Chip("Groups", filter == 3 && folder.isBlank(), accent) {folder="";select(3)}
-                if(ios && filter==6) Chip("Including archive",true,accent) {select(0)}
-                if(options.on("categorize",default=true)) Chip("Questions",filter==7,accent){select(7)}
-                if(filter==3) folders.forEach { value ->
-                    Chip(value,folder==value,accent){folder=if(folder==value)"" else value}
-                }
-                if (emptyCount > 0) Chip("No history $emptyCount", filter == 5, accent) { select(5) }
-                personal?.forEach { group->
-                    Chip(group.name,filter==8 && personalId==group.id,accent){personalId=group.id;select(8)}
-                }
-                if(personal!=null)Chip("+ List",false,accent){listManager=true}
-                if(compactHeight && archivedCount>0 && filter!=4)Chip("Archived $archivedCount",false,accent){select(4)}
-                if (filter == 4) Chip("Archived", true, accent) { select(0) }
-            }
-            Spacer(Modifier.height(10.dp))
+            if(!inline && !searchOnly) filterChips(Modifier.fillMaxWidth())
+            Spacer(Modifier.height(if(searchOnly)0.dp else if(inline)4.dp else 10.dp))
 
             // ---- archived row ----------------------------------------------------
-            if (!compactHeight && filter == 0 && query.isBlank() && archivedCount > 0) {
+            if (!compactHeight && !searchOnly && filter == 0 && query.isBlank() && archivedCount > 0) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -392,15 +416,15 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
             // ---- list --------------------------------------------------------------
             if (shown.isEmpty()) {
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 56.dp),
+                    Modifier.fillMaxWidth().padding(vertical = if(inline || keyboardOpen)8.dp else 56.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
+                    if(!keyboardOpen) Icon(
                         Icons.Filled.ChatBubble, null,
                         tint = p.textDim.copy(alpha = 0.4f),
                         modifier = Modifier.size(44.dp)
                     )
-                    Spacer(Modifier.height(12.dp))
+                    if(!keyboardOpen) Spacer(Modifier.height(12.dp))
                     Text(
                         when {
                             loading -> "Opening your chats…"
@@ -419,8 +443,8 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize().chatFade(listState,if(ios && listState.canScrollBackward)10.dp else 0.dp,
-                    if(ios || collection!=null)74.dp else 0.dp,
-                    flatBackground=if(collection==null || !compactHeight)p.bg else null),state=listState,contentPadding=PaddingValues(bottom=96.dp)) {
+                    if(!keyboardOpen && (ios || collection!=null))74.dp else 0.dp,
+                    flatBackground=if(collection==null || !compactHeight)p.bg else null),state=listState,contentPadding=PaddingValues(bottom=if(keyboardOpen)8.dp else 96.dp)) {
                     items(shown, key = { it.id }) { chat ->
                         val fl = (locals[chat.id] ?: ChatLocal.Flags()).copy(
                             pinned = chat.pinned, muted = options.muteUntil(chat.id,chat.muted || locals[chat.id]?.muted==true)>muteNow, archived = chat.archived, favorite = chat.favorite)
@@ -433,6 +457,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                             {scope.launch { ChatLocal(prefs).toggle(chat.id,"unreadMark");reloadLocal() }},fl.unreadMark,
                             {menuFor=chat}) {
                         ChatRow(
+                            tight=compactHeight && keyboardOpen,
                             canExpand = !concealed,
                             chat = if(concealed)chat.copy(previewReceipt="") else chat,
                             marker = queue[chat.id]?.takeUnless{concealed},
@@ -532,7 +557,7 @@ private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () ->
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(canExpand:Boolean,marker:String?,
+private fun ChatRow(tight:Boolean,canExpand:Boolean,marker:String?,
     chat: Chat,
     draft:String?,
     flags: ChatLocal.Flags,
@@ -550,10 +575,10 @@ private fun ChatRow(canExpand:Boolean,marker:String?,
             .then(if(collection==CollectionStyle.IRIS)Modifier.padding(horizontal=10.dp,vertical=3.dp)
                 .clip(RoundedCornerShape(21.dp)).background(if(effectiveUnread)p.surfaceHi else p.surface) else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongPress)
-            .padding(start=16.dp,end=if(ios)12.dp else 16.dp).padding(vertical=if(ios)8.dp else 10.dp).heightIn(min=54.dp),
+            .padding(start=16.dp,end=if(ios)12.dp else 16.dp).padding(vertical=if(tight)1.dp else if(ios)8.dp else 10.dp).heightIn(min=if(tight)48.dp else 54.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ExpandableAvatar(chat,when(collection){CollectionStyle.TIDE->44.dp;CollectionStyle.SUN->54.dp;else->50.dp},canExpand)
+        ExpandableAvatar(chat,if(tight)38.dp else when(collection){CollectionStyle.TIDE->44.dp;CollectionStyle.SUN->54.dp;else->50.dp},canExpand)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -608,7 +633,7 @@ private fun ChatRow(canExpand:Boolean,marker:String?,
                         (if (chat.archived) "Archived · " else "") + chat.lastMessage),
                     fontSize = if(ios)12.sp else 15.sp,lineHeight=if(ios)15.sp else 19.sp,
                     color = p.textDim,
-                    maxLines = if(collection==CollectionStyle.TIDE)1 else 2,
+                    maxLines = if(tight || collection==CollectionStyle.TIDE)1 else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -736,4 +761,18 @@ internal fun previewTick(receipt:String,draft:String?,marker:String?)=when{
     marker!=null->""
     receipt in setOf("sent","delivered","read","played")->receipt
     else->""
+}
+
+internal fun inlineInbox(widthDp:Int,heightDp:Int) = widthDp>=480 && heightDp<480 && widthDp>heightDp
+
+internal fun singleSearchHeader(compact:Boolean,inline:Boolean,searching:Boolean,ime:Boolean):Boolean =
+    (inline && searching) || (ime && (!compact || searching))
+
+// Only recompose the header and tab bar when visibility actually changes.
+// imePadding consumes the individual keyboard animation frames in layout.
+@Composable
+internal fun inboxKeyboardOpen():Boolean {
+    val ime=WindowInsets.ime
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    return remember(ime,density) { derivedStateOf { ime.getBottom(density)>0 } }.value
 }
