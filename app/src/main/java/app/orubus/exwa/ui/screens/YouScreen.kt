@@ -470,9 +470,22 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                         }
                     }else InfoCard{
                 if (expanded == "wallpaper") {
-                    CollectionGallery(if(wallpaper=="Default")collection?.title.orEmpty() else wallpaper,true,::changeWall)
+                    CollectionGallery(wallpaper,true,::changeWall)
+                    val savedTone=options?.get("wallTone")?.toIntOrNull()?.coerceIn(0,85) ?: 0
+                    var tone by remember(savedTone){mutableStateOf(savedTone.toFloat())}
+                    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){
+                        val preview=CollectionStyle.backdrop(collection,wallpaper,"","")
+                        Box(Modifier.fillMaxWidth().height(140.dp).clip(RoundedCornerShape(16.dp))){
+                            ChatBackdrop(wallpaper,preview,tone.toInt())
+                            Text("Wallpaper preview",Modifier.align(Alignment.BottomStart).padding(10.dp)
+                                .background(LocalPal.current.bubbleIn,RoundedCornerShape(14.dp)).padding(10.dp),fontSize=14.sp)
+                        }
+                        Text("Fade wallpapers  ·  "+tone.toInt()+"%",Modifier.padding(top=10.dp),fontSize=14.sp)
+                        androidx.compose.material3.Slider(value=tone,onValueChange={tone=it},valueRange=0f..85f,
+                            onValueChangeFinished={scope.launch{prefs.saveOption("wallTone",tone.toInt().toString())}})
+                    }
                     for (name in listOf("Default", "Lagoon", "Dusk", "Graphite")) {
-                        CardRow(Icons.Filled.Palette, if(name=="Default")"Theme default" else name, if (name == wallpaper) "Selected" else null) {
+                        CardRow(Icons.Filled.Palette, if(name=="Default")collection?.let{"Default · "+it.title} ?: "Theme default" else name, if (name == wallpaper) "Selected" else null) {
                             changeWall(name)
                         }
                     }

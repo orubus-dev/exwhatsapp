@@ -184,14 +184,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val ctx=LocalContext.current
     val wallpaper=style?.let{o.get("wall-"+it.key).ifBlank{"Default"}} ?: globalWallpaper
     val art=CollectionStyle.backdrop(style,wallpaper,o.get("wall",chatId),o.get("wallPhoto",chatId))
-    val wall = when (o.get("wall",chatId).ifBlank { wallpaper }) {
-        "Lagoon" -> listOf(Color(0xFF123941), Color(0xFF194E52), Color(0xFF102B36))
-        "Dusk" -> listOf(Color(0xFF312844), Color(0xFF603C59), Color(0xFF25304D))
-        "Graphite" -> listOf(Color(0xFF151517), Color(0xFF2B2D31), Color(0xFF151517))
-        else -> if(iosThread && LocalPal.current.dark)
-            listOf(Color(0xff1b316a),Color(0xff203c68),Color(0xff3a5574),Color(0xff69767b),Color(0xff797c57))
-            else listOf(cp.wallTop, cp.wallMid, cp.wallBottom)
-    }
+    val backdropName=o.get("wall",chatId).ifBlank{wallpaper}
 
     var messages by remember { mutableStateOf(listOf<Message>()) }
     var input by remember { mutableStateOf("") }
@@ -567,21 +560,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         }
     }
     val backDispatcher=androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    Box(Modifier.fillMaxSize().then(pageEntrance())) {
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(wall)))
-        if(art!=null){
-            val p=LocalPal.current
-            coil.compose.AsyncImage(art.image,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
-            val dim=if(p.dark && art==CollectionStyle.SUN).51f else if(!p.dark && art!=CollectionStyle.SUN).26f else .07f
-            Box(Modifier.fillMaxSize().background(p.bg.copy(dim)).background(
-                Brush.verticalGradient(0f to p.bg.copy(.91f),.18f to Color.Transparent,.8f to Color.Transparent,1f to p.bg.copy(.8f))))
-        }
-        o.get("wallPhoto",chatId).takeIf {it.startsWith("content://")}?.let { uri->
-            coil.compose.AsyncImage(android.net.Uri.parse(uri),null,Modifier.fillMaxSize(),
-                contentScale=androidx.compose.ui.layout.ContentScale.Crop,alpha=.72f)
-        }
-        if(LocalIos.current && !LocalPal.current.dark && wallpaper=="Default" && o.get("wall",chatId).isBlank() && o.get("wallPhoto",chatId).isBlank()) ChatPattern()
-        Column(Modifier.fillMaxSize().displayCutoutPadding()) {
+    ConversationFrame(backdropName,art,o.get("wallTone").toIntOrNull()?.coerceIn(0,85) ?: 0,
+        o.get("wallPhoto",chatId),iosThread,body={
             ThreadHeader(chat,chatTitle,subtitle,activityLabel,recording,finding,o.on("calls",default=true),
                 {if(recording) backDispatcher?.onBackPressed() else if(finding) closeFind() else onBack()},
                 {info=true},{tools=!tools})
@@ -1065,8 +1045,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 if(right && !recording && editing==null)IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
             }
             if(pack && !recording)StickerShelf(chatId,{emoji->input+=emoji},{pack=false})
-        }
-
+        },
+        menu={
         // ---- long-press: glass reaction bar + iOS menu over blurred screen ----
         selected?.let { target ->
             var expanded by remember(target.id) { mutableStateOf(false) }
@@ -1078,7 +1058,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 contentAlignment = if(pressY < with(androidx.compose.ui.platform.LocalDensity.current){LocalConfiguration.current.screenHeightDp.dp.toPx()*.5f})
                     Alignment.TopCenter else Alignment.BottomCenter
             ) {
-                Column(Modifier.statusBarsPadding().navigationBarsPadding().padding(16.dp).verticalScroll(rememberScrollState())) {
+                Column(Modifier.statusBarsPadding().navigationBarsPadding().padding(16.dp)
+                    .then(pageEntrance(.034f,165,true)).verticalScroll(rememberScrollState())) {
                     Text(HistoryReader.preview(target.kind,target.body,target.deleted,target.viewOnce),
                         Modifier.align(if(target.fromMe)Alignment.End else Alignment.Start).widthIn(max=292.dp)
                             .background(if(target.fromMe)cp.bubbleOutTop else cp.bubbleIn,RoundedCornerShape(16.dp))
@@ -1208,6 +1189,29 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
             }
         }
+    })
+}
+
+// Keep the timeline and long-press actions in separate composition scopes. In
+// particular the Android 10 verifier can reject a single excessively large method.
+@Composable
+private fun ConversationFrame(backdropName:String,art:CollectionStyle?,wallTone:Int,photo:String,iosThread:Boolean,
+    body:@Composable androidx.compose.foundation.layout.ColumnScope.()->Unit,
+    menu:@Composable androidx.compose.foundation.layout.BoxScope.()->Unit){
+    Box(Modifier.fillMaxSize().then(pageEntrance())) {
+        ChatBackdrop(backdropName,art,wallTone,photo)
+        // Keep the controls legible over a photo even in short landscape windows.
+        // Use actual dp distances, independent of the keyboard and screen ratio.
+        if(art!=null || photo.isNotEmpty() || iosThread && backdropName!="Default"){
+            val surface=LocalPal.current.bg
+            Box(Modifier.fillMaxWidth().height(156.dp).align(Alignment.TopCenter).background(
+                Brush.verticalGradient(0f to surface.copy(.95f),.39f to surface.copy(.8f),
+                    .56f to surface.copy(.54f),1f to Color.Transparent)))
+            Box(Modifier.fillMaxWidth().height(146.dp).align(Alignment.BottomCenter).background(
+                Brush.verticalGradient(0f to Color.Transparent,.5f to surface.copy(.4f),1f to surface.copy(.91f))))
+        }
+        Column(Modifier.fillMaxSize().displayCutoutPadding(),content=body)
+        menu()
     }
 }
 
@@ -1315,7 +1319,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                 horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
                 if (author != null) Text(author, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = cp.text)
                 if(retained) Text("Deleted by sender · Kept on this device",fontSize=11.sp,color=cp.textDim)
-                if(hasQuote && !msg.deleted)QuoteCard(quote,quoteName,cp.text,Modifier.widthIn(max=255.dp).background(cp.bubbleIn,RoundedCornerShape(12.dp)),jumpToQuote)
+                if(hasQuote && !msg.deleted)QuoteCard(quote,quoteName,cp.text,Modifier.widthIn(max=255.dp).background(cp.bubbleIn,RoundedCornerShape(12.dp)),jumpToQuote,held)
                 StickerView(display)
                 if(msg.reactions.isNotBlank())Text(msg.reactions.lines().map{it.substringAfterLast(':',"")}.joinToString(" "),color=cp.text)
                 Box(Modifier.background(cp.header,CircleShape).padding(horizontal=7.dp,vertical=2.dp)){Stamp(msg,cp.text,cp)}
@@ -1365,7 +1369,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                     var quoteWidth by remember(msg.id){mutableIntStateOf(0)}
                     if (hasQuote && !msg.deleted && !msg.viewOnce) {
                         QuoteCard(quote,quoteName,if(mine)onOut else cp.text,
-                            Modifier.widthIn(min=118.dp).onGloballyPositioned{quoteWidth=it.size.width},jumpToQuote)
+                            Modifier.widthIn(min=118.dp).onGloballyPositioned{quoteWidth=it.size.width},jumpToQuote,held)
                         Spacer(Modifier.height(4.dp))
                     }
                     if (retained) Text("Deleted by sender · Kept on this device", fontSize = 11.sp,
@@ -1500,6 +1504,40 @@ internal fun dayStamp(ts:Long):String {
 
 internal fun sameRun(a:Message?,b:Message?)=a!=null && b!=null && a.fromMe==b.fromMe &&
     a.sender==b.sender && b.ts-a.ts in 0L..300000L && messageDay(a.ts)==messageDay(b.ts)
+
+@Composable
+private fun wallColors(name:String):List<Color>{
+    val cp=bubblePalette()
+    val iosThread=LocalIos.current || LocalCollection.current!=null
+    return when (name) {
+        "Lagoon" -> listOf(Color(0xFF123941), Color(0xFF194E52), Color(0xFF102B36))
+        "Dusk" -> listOf(Color(0xFF312844), Color(0xFF603C59), Color(0xFF25304D))
+        "Graphite" -> listOf(Color(0xFF151517), Color(0xFF2B2D31), Color(0xFF151517))
+        else -> if(iosThread && LocalPal.current.dark)
+            listOf(Color(0xff1b316a),Color(0xff203c68),Color(0xff3a5574),Color(0xff69767b),Color(0xff797c57))
+            else listOf(cp.wallTop, cp.wallMid, cp.wallBottom)
+    }
+
+}
+
+@Composable
+internal fun ChatBackdrop(name:String,art:CollectionStyle?,tone:Int,photo:String=""){
+    val p=LocalPal.current
+    val custom=photo.startsWith("content://")
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(wallColors(name))))
+    when{
+        custom->coil.compose.AsyncImage(android.net.Uri.parse(photo),null,Modifier.fillMaxSize(),
+            contentScale=androidx.compose.ui.layout.ContentScale.Crop,alpha=.72f)
+        art!=null->{
+            coil.compose.AsyncImage(art.image,null,Modifier.fillMaxSize(),
+                contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+            val dim=if(p.dark && art==CollectionStyle.SUN).51f else if(!p.dark && art!=CollectionStyle.SUN).26f else .07f
+            Box(Modifier.fillMaxSize().background(p.bg.copy(dim)))
+        }
+        LocalIos.current && !p.dark && name=="Default"->ChatPattern()
+    }
+    if(tone>0)Box(Modifier.fillMaxSize().background(p.bg.copy(tone.coerceIn(0,85)/100f)))
+}
 
 @Composable
 private fun bubblePalette():ChatPal {

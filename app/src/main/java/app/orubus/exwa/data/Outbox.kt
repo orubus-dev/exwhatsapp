@@ -15,6 +15,40 @@ import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
 
+internal enum class QueueSignal(private val kind:String) {
+    CHAT("SEND_READY"), STATUS("STATUS_READY");
+
+    private fun action(ctx:Context)=ctx.packageName+"."+kind+"."+Accounts.slot
+    fun notifyReady(ctx:Context){
+        // A missed wake-up is harmless. The fallback poll also catches process restarts.
+        runCatching{ctx.sendBroadcast(Intent(action(ctx)).setPackage(ctx.packageName)
+            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))}
+    }
+
+    // Receiver and socket events only wake the single consumer. No message
+    // data crosses this channel and SQLite + pair.status still verify ownership.
+    suspend fun listen(context:Context,consume:suspend (Channel<Unit>)->Unit)=coroutineScope{
+        val wake=Channel<Unit>(Channel.CONFLATED)
+        val listener=object:BroadcastReceiver(){
+            override fun onReceive(ctx:Context,intent:Intent){wake.trySend(Unit)}
+        }
+        val listening=runCatching{
+            ContextCompat.registerReceiver(context,listener,IntentFilter(action(context)),ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.isSuccess
+        val connection=launch {
+            CoreBus.events.collect { event->
+                if(event.optString("event")=="connection.state" && event.optJSONObject("data")?.optString("state")=="open")
+                    wake.trySend(Unit)
+            }
+        }
+        try{consume(wake)}finally{
+            if(listening)runCatching{context.unregisterReceiver(listener)}
+            connection.cancel()
+            wake.close()
+        }
+    }
+}
+
 /** One consumer, in this slot's engine. Only a definite pre-dispatch offline
  * result may be retried automatically. A lost ACK needs human review. */
 internal class Outbox(private val context:Context, dbName:String=Accounts.scoped("delivery.db")):
@@ -112,28 +146,7 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
         })
         return result?.optString("error")!="Offline"
     }
-    // Receiver and socket events only wake the single consumer. No message
-    // data crosses this channel and SQLite + pair.status still verify ownership.
-    suspend fun listenForSends(consume:suspend (Channel<Unit>)->Unit)=coroutineScope{
-        val wake=Channel<Unit>(Channel.CONFLATED)
-        val listener=object:BroadcastReceiver(){
-            override fun onReceive(ctx:Context,intent:Intent){wake.trySend(Unit)}
-        }
-        val listening=runCatching{
-            ContextCompat.registerReceiver(context,listener,IntentFilter(action(context)),ContextCompat.RECEIVER_NOT_EXPORTED)
-        }.isSuccess
-        val connection=launch {
-            CoreBus.events.collect { event->
-                if(event.optString("event")=="connection.state" && event.optJSONObject("data")?.optString("state")=="open")
-                    wake.trySend(Unit)
-            }
-        }
-        try{consume(wake)}finally{
-            if(listening)runCatching{context.unregisterReceiver(listener)}
-            connection.cancel()
-            wake.close()
-        }
-    }
+    suspend fun listenForSends(consume:suspend (Channel<Unit>)->Unit)=QueueSignal.CHAT.listen(context,consume)
     suspend fun runEngine()=withContext(Dispatchers.IO){
         recover()
         listenForSends { wake->
@@ -157,12 +170,7 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
         }
     }
     companion object {
-        private fun action(ctx:Context)=ctx.packageName+".SEND_READY."+Accounts.slot
-        fun notifyReady(ctx:Context){
-            // A missed wake-up is harmless. The fallback poll also catches process restarts.
-            runCatching{ctx.sendBroadcast(Intent(action(ctx)).setPackage(ctx.packageName)
-                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))}
-        }
+        fun notifyReady(ctx:Context)=QueueSignal.CHAT.notifyReady(ctx)
         fun file(ctx:Context,p:JSONObject):File?=p.optString("file").takeIf{it.matches(Regex("[a-f0-9]{32}"))}
             ?.let{Accounts.files(ctx).resolve("media/outbox/"+it)}
         suspend fun enqueue(ctx:Context,method:String,p:JSONObject)=withContext(Dispatchers.IO){

@@ -29,7 +29,7 @@ internal class StatusQueue(private val ctx:Context,dbName:String=Accounts.scoped
         return writableDatabase.insertOrThrow("posts",null,ContentValues().apply{
             put("owner",owner);put("payload",p.toString());put("created",System.currentTimeMillis())
             put("state","queued");put("error","")
-        })
+        }).also{QueueSignal.STATUS.notifyReady(ctx)}
     }
     fun list(owner:String,nextOnly:Boolean=false):List<Item>{
         val filter=if(nextOnly)" AND state='queued' ORDER BY id LIMIT 1" else " ORDER BY id"
@@ -42,7 +42,11 @@ internal class StatusQueue(private val ctx:Context,dbName:String=Accounts.scoped
     private fun change(item:Item,state:String,error:String="")=writableDatabase.update("posts",ContentValues().apply{
         put("state",state);put("error",error.take(96))
     },where,match(item))==1
-    fun retry(item:Item)=item.state in listOf("failed","unconfirmed") && change(item,"queued")
+    fun retry(item:Item):Boolean{
+        if(item.state !in listOf("failed","unconfirmed") || !change(item,"queued"))return false
+        QueueSignal.STATUS.notifyReady(ctx)
+        return true
+    }
     fun cancel(item:Item)=item.state!="sending" && remove(item)
     private fun remove(item:Item):Boolean{
         if(writableDatabase.delete("posts",where,match(item))!=1)return false
@@ -90,36 +94,40 @@ internal class StatusQueue(private val ctx:Context,dbName:String=Accounts.scoped
     suspend fun runEngine()=withContext(Dispatchers.IO){
         recover()
         val prefs=ExwaPrefs(ctx)
-        while(isActive){
-            var wait=700L
-            try{
-                val any=readableDatabase.rawQuery("SELECT 1 FROM posts WHERE state='queued' LIMIT 1",null).use{it.moveToFirst()}
-                if(any){
-                    val link=CoreBus.request("pair.status").getJSONObject("result")
-                    val owner=statusOwner(link.optString("phone"))
-                    if(link.optBoolean("registered") && link.optBoolean("connected") && !link.optBoolean("needsRepair") &&
-                        owner==statusOwner(prefs.phone.first()) && prefs.linked.first()){
-                        val next=list(owner,true).firstOrNull()
-                        if(next!=null){
-                            dispatch(next,{p->
-                                val current=prefs.statusDirectory(ctx)
-                                val source=p.optString("_source")
-                                val list=p.getJSONArray("audience")
-                                val targets=current.targets.toHashSet()
-                                when{
-                                    current.privacy!=StatusPrivacy.parse(p.getString("_privacy")) ||
-                                        (0 until list.length()).any{list.getString(it) !in targets}->"Privacy changed"
-                                    source.isNotBlank() && HistoryReader(ctx).statusFeed(System.currentTimeMillis())
-                                        .firstOrNull{it.storyKey()==source}?.let{allowedReshare(ctx,prefs,it)}!=true->"Source unavailable"
-                                    else->null
-                                }
-                            }){post->CoreBus.request("status.post",post)}
-                            wait=150L
-                        }
-                    }else wait=2000L
-                }
-            }catch(_:Exception){currentCoroutineContext().ensureActive();wait=2000L}
-            delay(wait)
+        QueueSignal.STATUS.listen(ctx){wake->
+            while(currentCoroutineContext().isActive){
+                var wait=2000L
+                try{
+                    val any=readableDatabase.rawQuery("SELECT 1 FROM posts WHERE state='queued' LIMIT 1",null).use{it.moveToFirst()}
+                    if(any){
+                        val link=CoreBus.request("pair.status").getJSONObject("result")
+                        val owner=statusOwner(link.optString("phone"))
+                        if(link.optBoolean("registered") && link.optBoolean("connected") && !link.optBoolean("needsRepair") &&
+                            owner==statusOwner(prefs.phone.first()) && prefs.linked.first()){
+                            val next=list(owner,true).firstOrNull()
+                            if(next!=null){
+                                dispatch(next,{p->
+                                    val current=prefs.statusDirectory(ctx)
+                                    val source=p.optString("_source")
+                                    val list=p.getJSONArray("audience")
+                                    val targets=current.targets.toHashSet()
+                                    when{
+                                        current.privacy!=StatusPrivacy.parse(p.getString("_privacy")) ||
+                                            (0 until list.length()).any{list.getString(it) !in targets}->"Privacy changed"
+                                        source.isNotBlank() && HistoryReader(ctx).statusFeed(System.currentTimeMillis())
+                                            .firstOrNull{it.storyKey()==source}?.let{allowedReshare(ctx,prefs,it)}!=true->"Source unavailable"
+                                        else->null
+                                    }
+                                }){post->CoreBus.request("status.post",post)}
+                                // Drain independent posts immediately, but avoid a busy loop if
+                                // pair.status was stale and dispatch returned the same row offline.
+                                wait=if(list(owner,true).firstOrNull()?.id==next.id)2000L else 0L
+                            }
+                        }else wait=2000L
+                    }
+                }catch(_:Exception){currentCoroutineContext().ensureActive();wait=2000L}
+                if(wait>0L)withTimeoutOrNull(wait){wake.receive()}
+            }
         }
     }
 }

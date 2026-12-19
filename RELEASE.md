@@ -1,6 +1,13 @@
-# exwa 0.3.24 — Opaline
+# exwa 0.3.24.1 — Opaline
 
 Open **You → Appearance** and try three original themes. Keep your ExWhatsApp or iOS layout if you prefer. Your existing selection stays in place.
+
+## Opaline update
+
+- Status posts wake the delivery worker as soon as staging finishes. A reconnect also wakes queued posts. Upload time still depends on connection, file size and the service.
+- Tap a quote to find the original message. Hold the quote to open actions on the reply.
+- Adjust wallpaper visibility with a live preview. The contact header stays legible over busy backgrounds.
+- Changing the Android font scale keeps the conversation open. The chat view uses smaller rendering functions for compatibility with Android 10.
 
 ## A change of scene
 
@@ -35,8 +42,8 @@ Install the matching package over your existing app. Keep the existing installat
 
 | Installed app | Signed Android download |
 | --- | --- |
-| exwa | [exwa-0.3.24.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24/exwa-0.3.24.apk) |
-| exwa2 | [exwa2-0.3.24.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24/exwa2-0.3.24.apk) |
+| exwa | [exwa-0.3.24.1.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24.1/exwa-0.3.24.1.apk) |
+| exwa2 | [exwa2-0.3.24.1.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24.1/exwa2-0.3.24.1.apk) |
 
 Each APK comes with a SHA-256 checksum. **Lab users should keep Lab installed.** These two packages have separate app identities and cannot inherit Lab’s linked sessions.
 

@@ -38,8 +38,9 @@ internal fun quoteSummary(message:Message?,seconds:Int):String{
     return label+time+caption
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun QuoteCard(q:Message?,name:String,ink:Color,modifier:Modifier=Modifier,open:(()->Unit)?=null){
+internal fun QuoteCard(q:Message?,name:String,ink:Color,modifier:Modifier=Modifier,open:(()->Unit)?=null,hold:(()->Unit)?=null){
     val ctx=LocalContext.current
     val lightInk=ink.luminance()>.5f
     val accent=if(q?.fromMe==true){
@@ -67,7 +68,8 @@ internal fun QuoteCard(q:Message?,name:String,ink:Color,modifier:Modifier=Modifi
         else->null
     }
     Row(modifier.clip(RoundedCornerShape(11.dp)).background(Color.Black.copy(if(lightInk).16f else .054f))
-        .then(if(open!=null)Modifier.clickable(onClickLabel="Go to quoted message"){open()}else Modifier)
+        .then(if(open!=null)Modifier.combinedClickable(
+            onClickLabel="Go to quoted message",onClick=open,onLongClickLabel="Message actions",onLongClick=hold)else Modifier)
         .height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically){
         Spacer(Modifier.width(4.dp).fillMaxHeight().background(accent))
         Column(Modifier.weight(1f,fill=false).padding(horizontal=9.dp,vertical=5.dp)){

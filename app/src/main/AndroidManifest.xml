@@ -61,7 +61,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|fontScale"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Exwa.Starting">
         </activity>
@@ -73,7 +73,7 @@
         <activity android:name=".notify.AlertThird" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:process=":account3"/>
         <activity android:name=".AccountLauncher" android:exported="false" android:noHistory="true" android:theme="@style/Theme.Exwa.Starting"/>
         <activity android:name=".SecondAccount" android:exported="false" android:process=":account2"
-            android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Exwa.Starting"/>
+            android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|fontScale" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Exwa.Starting"/>
         <activity android:name=".SecondPlayer" android:exported="false" android:process=":account2"
             android:supportsPictureInPicture="true" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"/>
         <service android:name=".ui.screens.NotePlayback" android:exported="false" android:foregroundServiceType="mediaPlayback"/>
@@ -82,7 +82,7 @@
         <service android:name=".SecondEngine" android:exported="false" android:process=":engine2"
             android:foregroundServiceType="dataSync|remoteMessaging"/>
         <activity android:name=".ThirdAccount" android:exported="false" android:process=":account3"
-            android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Exwa.Starting"/>
+            android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|fontScale" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Exwa.Starting"/>
         <activity android:name=".ThirdPlayer" android:exported="false" android:process=":account3"
             android:supportsPictureInPicture="true" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"/>
         <service android:name=".ThirdEngine" android:exported="false" android:process=":engine3"

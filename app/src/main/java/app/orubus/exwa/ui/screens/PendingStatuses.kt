@@ -97,7 +97,7 @@ internal fun PendingStatuses(prefs:ExwaPrefs,refresh:()->Unit){
     var expanded by remember{mutableStateOf(false)}
     var confirm by remember{mutableStateOf<StatusQueue.Item?>(null)}
     val notify by rememberUpdatedState(refresh)
-    LaunchedEffect(owner){
+    LaunchedEffect(owner,staging){
         if(owner.isEmpty())return@LaunchedEffect
         while(isActive){
             try{
@@ -107,7 +107,7 @@ internal fun PendingStatuses(prefs:ExwaPrefs,refresh:()->Unit){
                 if(fresh.isEmpty())expanded=false
             }catch(e:CancellationException){throw e}
             catch(_:Exception){delay(1000)}
-            delay(550)
+            delay(if(rows.isEmpty() && staging==0)2500L else 350L)
         }
     }
     if(rows.isEmpty() && staging==0)return

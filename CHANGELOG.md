@@ -5,6 +5,12 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.3.24.1 — Opaline
+
+- Wake the Status queue on enqueue, manual retry and reconnect. Retain privacy and account checks.
+- Keep the current conversation during Android font size changes. Split the chat layout and contextual menu for Android 10 compatibility.
+- Preserve long-press actions over quotes and preview the selected wallpaper with an adjustable fade.
+
 ## 0.3.24 — Opaline
 
 - Choose from three new signature themes and their original wallpapers. Preserve existing layout and conversation choices.

@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.data.QueueSignal
 import app.orubus.exwa.ui.theme.CollectionStyle
 import androidx.compose.ui.graphics.luminance
 import app.orubus.exwa.ui.screens.clampPhotoPan
@@ -222,7 +223,16 @@ class HistoryChecks : Instrumentation() {
         val story=JSONObject().put("text","First").put("kind","text")
             .put("_privacy","snapshot").put("audience",org.json.JSONArray().put(room))
         try{
-            StatusQueue(targetContext,storyDb).use{it.enqueue(number,story)}
+            QueueSignal.STATUS.listen(targetContext){signal->
+                QueueSignal.CHAT.listen(targetContext){chats->
+                    val start=android.os.SystemClock.elapsedRealtime()
+                    StatusQueue(targetContext,storyDb).use{it.enqueue(number,story)}
+                    kotlinx.coroutines.withTimeout(2000L){signal.receive()}
+                    check(chats.tryReceive().isFailure)
+                    out.putString("statusWakeMs",(android.os.SystemClock.elapsedRealtime()-start).toString())
+                    out.putString("statusWake","passed")
+                }
+            }
             StatusQueue(targetContext,storyDb).use{q->
                 val first=q.list(number,true).single()
                 check(q.list("12025550127").isEmpty())
