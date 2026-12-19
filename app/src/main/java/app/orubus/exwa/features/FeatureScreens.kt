@@ -195,6 +195,10 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     FeatureScreen("Privacy", onBack = onBack) {
+        FeatureRow("Chat receipts","Single, double and blue ticks",onClick={onOpen("receipts")}) {
+            Text("›",fontSize=22.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        spModifier()
         OptionRow(prefs,"ghost","Ghost mode","Use inactive receipts and hide presence, typing, recording, reads, plays and status views. Turn off to restore individual choices.")
         spModifier()
         Text(
@@ -208,7 +212,7 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
             scope.launch { prefs.setPrivacy(antiDelete = it) }
         }
         spModifier()
-        FeatureToggle("No blue ticks", "Read privately here. You still see receipts that others share.", hideReceipts) {
+        FeatureToggle("No blue ticks", "Applies when custom receipts are off.", hideReceipts) {
             scope.launch { prefs.setPrivacy(hideReceipts = it) }
         }
         spModifier()
@@ -238,6 +242,9 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
             scope.launch { prefs.setScreenshotProtection(it) }
         }
         spModifier()
+        var allMute by remember{mutableStateOf(false)}
+        if(allMute)app.orubus.exwa.ui.screens.MuteDuration(prefs,""){allMute=false}
+        FeatureRow("Mute all messages","Choose a duration or unmute",onClick={allMute=true})
         FeatureToggle("Do Not Disturb", "Mute all exwa notifications in a daily window", dndOn) {
             scope.launch { prefs.setDnd(it, dndFrom, dndTo) }
         }
@@ -739,8 +746,8 @@ fun LabelsScreen(store: FeatureStore, onBack: () -> Unit) {
 // ---------------------------------------------------------------------------
 
 @Composable
-fun SearchScreen(chats: List<app.orubus.exwa.data.Chat>, onOpenChat: (String) -> Unit, onBack: () -> Unit) {
-    var query by remember { mutableStateOf("") }
+fun SearchScreen(chats: List<app.orubus.exwa.data.Chat>, onOpenChat: (String) -> Unit, onBack: () -> Unit, initial:String="", onMatch:((String,String)->Unit)?=null) {
+    var query by remember { mutableStateOf(initial) }
     var msgs by remember { mutableStateOf(listOf<Map<String, String>>()) }
     val visible = remember(chats) { chats.associateBy { it.id } }
     var busy by remember { mutableStateOf(false) }
@@ -759,7 +766,7 @@ fun SearchScreen(chats: List<app.orubus.exwa.data.Chat>, onOpenChat: (String) ->
                     val item = arr.getJSONObject(i)
                     val id = item.optString("chatId")
                     if (id !in visible || item.optBoolean("viewOnce") || item.optBoolean("deleted")) continue
-                    add(mapOf("chatId" to id, "body" to item.optString("body").take(100),
+                    add(mapOf("chatId" to id, "id" to item.optString("id"), "body" to item.optString("body").take(100),
                         "ts" to TimeFmt.short(item.optLong("ts"))))
                 }
             }
@@ -779,7 +786,10 @@ fun SearchScreen(chats: List<app.orubus.exwa.data.Chat>, onOpenChat: (String) ->
         msgs.forEach { message ->
             val id = message["chatId"] ?: return@forEach
             val row = visible[id] ?: return@forEach
-            FeatureRow(row.name + " · " + message["ts"], message["body"].orEmpty(), onClick = { onOpenChat(id) })
+            FeatureRow(row.name + " · " + message["ts"], message["body"].orEmpty(), onClick = {
+                val target=message["id"].orEmpty()
+                if(onMatch!=null && target.isNotBlank())onMatch(id,target) else onOpenChat(id)
+            })
             spModifier()
         }
         Spacer(Modifier.height(30.dp))

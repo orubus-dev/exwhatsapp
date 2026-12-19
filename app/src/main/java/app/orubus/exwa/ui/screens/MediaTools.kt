@@ -1,5 +1,29 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import app.orubus.exwa.data.Outbox
+import kotlinx.coroutines.flow.first
+import androidx.compose.foundation.gestures.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clipToBounds
 import app.orubus.exwa.Accounts
 
 import android.app.PictureInPictureParams
@@ -58,56 +82,154 @@ internal fun SpeakButton(body:String) {
 internal fun localMedia(ctx:Context,path:String):File? = runCatching {
     val root=Accounts.files(ctx).resolve("media").canonicalFile
     val file=File(path).canonicalFile
-    file.takeIf {it.path.startsWith(root.path+File.separator) && it.isFile && it.length() in 1..67_108_864L}
+    val cache=ctx.cacheDir.resolve(Accounts.scoped("playback")).canonicalFile
+    val outgoing=root.resolve("outbox").canonicalFile
+    file.takeIf {(it.path.startsWith(root.path+File.separator) || it.path.startsWith(cache.path+File.separator)) &&
+        !it.path.startsWith(outgoing.path+File.separator) && it.isFile && it.length()>0}
 }.getOrNull()
 
 @Composable
-internal fun MediaItem(m:Message,options:ExwaPrefs.Options) {
+internal fun PendingContent(job:Outbox.Job,ink:Color){
     val ctx=LocalContext.current
-    val scope=rememberCoroutineScope()
-    if(m.deleted || m.viewOnce) return
-    val file by produceState<File?>(null,m.meta) {
-        value=withContext(Dispatchers.IO){runCatching {
-            localMedia(ctx,JSONObject(m.meta).optString("localPath"))
-        }.getOrNull()}
-    }
-    val f=file
-    var remote by remember(m.id,m.meta){mutableStateOf<ByteArray?>(null)}
-    var busy by remember(m.id){mutableStateOf(false)}
-    var failure by remember(m.id){mutableStateOf(false)}
-    if(f==null && remote==null) {
-        TextButton(enabled=!busy,onClick={
-            scope.launch {
-                busy=true
-                try {remote=StickerMedia.mediaBytes(ctx,m)}
-                catch(e:CancellationException){throw e}
-                catch(_:Exception){failure=true}
-                finally {busy=false}
-            }
-        }){Text(when {busy->"Downloading…"; failure->"Unavailable or over 12 MB · Retry";else->"Download "+m.kind})}
-        return
-    }
-    if(m.kind=="image") {
-        var expanded by remember(m.id){mutableStateOf(false)}
-        coil.compose.AsyncImage(f?:remote,"Image",modifier=Modifier.fillMaxWidth().heightIn(max=220.dp).clickable{expanded=true})
-        if(expanded) androidx.compose.ui.window.Dialog(onDismissRequest={expanded=false},
-            properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,
-                securePolicy=androidx.compose.ui.window.SecureFlagPolicy.SecureOn)){
-            Surface(Modifier.fillMaxSize()){
-                Column(Modifier.safeDrawingPadding().padding(12.dp)){
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                        TextButton(onClick={expanded=false}){Text("Close")}
-                        if(options.on("export",default=true) && permanentEligible(m))SavePermanent(m,"Download")
-                    }
-                    coil.compose.AsyncImage(f?:remote,"Full image",modifier=Modifier.weight(1f).fillMaxWidth())
-                }
-            }
+    val data=remember(job.payload){JSONObject(job.payload)}
+    val kind=data.optString("kind")
+    val video=kind=="video"
+    val file=if(job.method=="messages.media" && !data.optBoolean("once") && (video || kind=="image"))
+        Outbox.file(ctx,data) else null
+    if(file==null){Text(job.preview(),color=ink,maxLines=5);return}
+    // Only a job owned by this outbox may read its own staging file. The
+    // general viewer and download actions still reject all outbox paths.
+    val preview by produceState<Any?>(null,file){
+        value=withContext(Dispatchers.IO){
+            if(video)runCatching{videoStill(file)}.getOrNull() else file
         }
     }
-    if(m.kind=="video") TextButton(onClick={
-        ClipPlayer.open(ctx,f,remote,options.on("pip",default=true) && !options.concealed(m.chatId),options.on("speed",default=true),download=options.on("export",default=true))
-    }){Text("Play video")}
-    if(!options.on("export",default=true)) return
+    Box(Modifier.widthIn(max=255.dp).fillMaxWidth(.84f).height(148.dp).clip(RoundedCornerShape(11.dp))
+        .background(Color(0xff1e2224)),contentAlignment=Alignment.Center){
+        if(preview!=null)coil.compose.AsyncImage(preview,"Pending "+kind,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+        if(video)Icon(Icons.Filled.Videocam,"Pending video",Modifier.align(Alignment.BottomStart).padding(7.dp)
+            .background(Color.Black.copy(.55f),CircleShape).padding(5.dp),tint=Color.White)
+    }
+    if(data.optString("text").isNotBlank())Text(data.optString("text"),color=ink,maxLines=5)
+}
+
+// This bounds speculative network traffic only. Tapping always uses the file-backed transfer.
+internal const val AUTO_PREVIEW_BYTES=8L*1024*1024
+internal fun chatThumbnail(m:Message,meta:JSONObject):ByteArray? {
+    if(m.deleted || m.viewOnce || m.kind !in setOf("image","video"))return null
+    val encoded=meta.optString("thumbnail").takeIf{it.length in 1..45000}?:return null
+    return runCatching{android.util.Base64.decode(encoded,android.util.Base64.DEFAULT)}.getOrNull()
+        ?.takeIf{it.size in 4..32768 && it[0]==(-1).toByte() && it[1]==(-40).toByte()}
+}
+
+internal fun mayFetchPreview(m:Message,meta:JSONObject):Boolean =
+    eligibleMedia(m) && m.kind in setOf("image","video") && meta.optLong("fileLength") in 1..AUTO_PREVIEW_BYTES &&
+        meta.optString("directPath").startsWith("/") && meta.optString("mediaKey").isNotBlank()
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null,present:((Message,File)->Unit)?=null) {
+    if(!eligibleMedia(m))return
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val video=m.kind=="video"
+    val doc=m.kind=="document"
+    val meta=remember(m.meta){runCatching{JSONObject(m.meta)}.getOrElse{JSONObject()}}
+    val thumbnail=remember(m.id,m.meta){chatThumbnail(m,meta)}
+    val seconds=meta.optInt("seconds").coerceAtLeast(0)
+    val identity=remember(m.chatId,m.id,meta){listOf(m.chatId,m.id,meta.optString("directPath"),meta.optString("mediaKey"))}
+    var file by remember(identity){mutableStateOf<File?>(null)}
+    var opened by remember(identity){mutableStateOf(false)}
+    var failed by remember(identity){mutableStateOf(false)}
+    var loading by remember(identity){mutableStateOf(false)}
+    var request by remember(identity){mutableIntStateOf(0)}
+    val restricted=options.quiet(m.chatId) || options.on("previews",m.chatId)
+    LaunchedEffect(identity,m.meta,request,restricted){
+        failed=false
+        loading=true
+        try {
+            val cached=withContext(Dispatchers.IO){StickerMedia.cached(ctx,m,meta)}
+            if(cached!=null){file=cached;return@LaunchedEffect}
+            if(request==0){
+                // Give media.ready priority. Historic messages may have only a remote pointer.
+                if(restricted || (video && thumbnail!=null) || !mayFetchPreview(m,meta))return@LaunchedEffect
+                delay(400)
+                val net=ctx.getSystemService(android.net.ConnectivityManager::class.java)
+                if(net==null || net.isActiveNetworkMetered ||
+                    net.restrictBackgroundStatus==android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)
+                    return@LaunchedEffect
+            }
+            file=StickerMedia.mediaFile(ctx,m,previewOnly=request==0)
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){if(request>0){failed=true;opened=false}}
+        finally{loading=false}
+    }
+    val f=file
+    val poster by produceState<android.graphics.Bitmap?>(null,identity,f){
+        value=if(video && f!=null)withContext(Dispatchers.IO){runCatching{videoStill(f)}.getOrNull()}else null
+    }
+    fun openItem(){
+        opened=true
+        if(f==null) request++
+    }
+    val title=meta.optString("fileName").ifBlank{m.body.ifBlank{"Document"}}
+    val bytes=meta.optLong("fileLength").coerceAtLeast(0L)
+    val fileSize=if(bytes>0)android.text.format.Formatter.formatShortFileSize(ctx,bytes)else ""
+    val action=when{failed->"Retry";doc->"Open document";video->"Play video";else->"View photo"}
+    val tap=Modifier.combinedClickable(onClickLabel=action,onClick={openItem()},onLongClick=hold)
+    if(doc){
+        Row(Modifier.fillMaxWidth().then(tap).padding(8.dp),verticalAlignment=Alignment.CenterVertically){
+            Icon(Icons.Filled.InsertDriveFile,"Document",Modifier.size(36.dp))
+            Column(Modifier.weight(1f).padding(horizontal=8.dp)){
+                Text(title,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text(listOf(mediaSuffix(m).uppercase(),fileSize).filter{it.isNotBlank()}.joinToString(" · "),fontSize=12.sp)
+            }
+            if(loading && opened)CircularProgressIndicator(Modifier.size(24.dp))
+            else Icon(if(failed)Icons.Filled.Refresh else Icons.Filled.ChevronRight,action)
+        }
+    }else{
+        val w=meta.optInt("width")
+        val h=meta.optInt("height")
+        var ratio by remember(identity){mutableFloatStateOf(if(w>0 && h>0)w.toFloat()/h else if(video)1.45f else 1f)}
+        val preview:Any?=(if(video)poster else f)?:thumbnail
+        Box(Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(if(LocalIos.current).65f else .86f,1.91f))
+            .clip(RoundedCornerShape(11.dp)).background(Color(0xff222729)).then(tap),contentAlignment=Alignment.Center){
+            if(preview!=null)coil.compose.AsyncImage(preview,action,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
+                onSuccess={state->
+                    val d=state.result.drawable
+                    if((w<=0 || h<=0) && d.intrinsicWidth>0 && d.intrinsicHeight>0)
+                        ratio=d.intrinsicWidth.toFloat()/d.intrinsicHeight
+                })
+            when{
+                loading && (opened || preview==null)->CircularProgressIndicator(Modifier.size(30.dp),color=Color.White,strokeWidth=2.dp)
+                failed || video || preview==null->Icon(when{failed->Icons.Filled.Refresh;video->Icons.Filled.PlayArrow;else->Icons.Filled.Photo},
+                    action,Modifier.size(50.dp).background(Color.Black.copy(.48f),CircleShape).padding(8.dp),tint=Color.White)
+            }
+            if(video && (seconds>0 || fileSize.isNotEmpty()))Row(Modifier.align(Alignment.BottomStart).padding(6.dp)
+                .background(Color.Black.copy(.62f),CircleShape).padding(horizontal=8.dp,vertical=3.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Icon(Icons.Filled.Videocam,null,Modifier.size(16.dp),tint=Color.White)
+                Text(if(seconds>0)" %d:%02d".format(seconds/60,seconds%60)else " "+fileSize,color=Color.White,fontSize=12.sp)
+            }
+            if(failed)Text("Tap to retry",Modifier.align(Alignment.TopCenter).padding(8.dp)
+                .background(Color.Black.copy(.7f),CircleShape).padding(horizontal=10.dp,vertical=4.dp),color=Color.White,fontSize=13.sp)
+        }
+    }
+    if(!opened || f==null)return
+    if(present!=null){
+        LaunchedEffect(f){opened=false;present(m,f)}
+    }else ConversationMedia(m,f,options){opened=false}
+}
+
+@Composable
+internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:()->Unit){
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val doc=m.kind=="document"
+    val video=m.kind=="video"
+    val meta=remember(m.meta){runCatching{JSONObject(m.meta)}.getOrElse{JSONObject()}}
+    val title=meta.optString("fileName").ifBlank{m.body.ifBlank{"Document"}}
+    val fileSize=android.text.format.Formatter.formatShortFileSize(ctx,f.length())
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(when(m.kind) {
         "image"->when(mediaSuffix(m)){"png"->"image/png"; "webp"->"image/webp";else->"image/jpeg"}
         "video"->"video/mp4";else->"application/octet-stream"
@@ -115,13 +237,196 @@ internal fun MediaItem(m:Message,options:ExwaPrefs.Options) {
         if(uri!=null) scope.launch {
             val ok=withContext(Dispatchers.IO){runCatching {
                 requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {out->
-                    if(f!=null) f.inputStream().use {it.copyTo(out)} else out.write(requireNotNull(remote))
+                    f.inputStream().use{it.copyTo(out,65536)}
                 }
             }.isSuccess}
             ctx.notice(if(ok)"File saved" else "Couldn’t save file")
         }
     }
-    TextButton(onClick={save.launch("exwa."+mediaSuffix(m))}){Text("Save original")}
+    if(doc){
+        AlertDialog(onDismissRequest={close()},title={Text(title,maxLines=3,overflow=TextOverflow.Ellipsis)},
+            text={Text(listOf(meta.optString("mimetype"),fileSize).filter{it.isNotBlank()}.joinToString(" · "))},
+            confirmButton={if(options.on("export",default=true))TextButton(onClick={save.launch("exwa."+mediaSuffix(m))}){Text("Download")}},
+            dismissButton={TextButton(onClick={close()}){Text("Close")}})
+        return
+    }
+    var forward by remember{mutableStateOf(false)}
+    var sticker by remember{mutableStateOf(false)}
+    var reply by remember{mutableStateOf("")}
+    var sending by remember{mutableStateOf(false)}
+    MediaWindow(close){
+        var controls by remember{mutableStateOf(true)}
+        val focus=androidx.compose.ui.platform.LocalFocusManager.current
+        Surface(Modifier.fillMaxSize(),color=Color(0xff17232d),contentColor=Color.White){
+            val ambient by produceState(Color(0xff273540),f){
+                if(!video)value=withContext(Dispatchers.IO){
+                    runCatching{
+                        val options=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                        android.graphics.BitmapFactory.decodeFile(f.path,options)
+                        options.inJustDecodeBounds=false
+                        var sample=1
+                        while(maxOf(options.outWidth,options.outHeight)/sample>48)sample*=2
+                        options.inSampleSize=sample
+                        val b=android.graphics.BitmapFactory.decodeFile(f.path,options)?:return@runCatching Color(0xff273540)
+                        val mean=android.graphics.Bitmap.createScaledBitmap(b,1,1,true)
+                        val tint=Color(mean.getPixel(0,0))
+                        if(mean!==b)mean.recycle()
+                        b.recycle()
+                        tint
+                    }.getOrDefault(Color(0xff273540))
+                }
+            }
+            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(Color(0xff17232d),androidx.compose.ui.graphics.lerp(Color(0xff17232d),ambient,.42f),Color(0xff17232d)))))
+            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))){
+            val typing=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+            val compact=maxHeight<215.dp
+            var imageRatio by remember(f){mutableFloatStateOf(0f)}
+            val side=controls && !video && useSideViewer(maxWidth.value,maxHeight.value,imageRatio,typing)
+            val rail=if(side)(maxWidth*.38f).coerceIn(286.dp,356.dp) else 0.dp
+            // Measure the controls first. The media gets the entire remaining rectangle.
+            // Keep one composition for the field so a keyboard change cannot lose its focus.
+            androidx.compose.ui.layout.Layout(content={
+                Box{
+                if(controls && !(compact && typing))Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconButton(onClick={close()}){Icon(Icons.Filled.ArrowBackIosNew,"Close",Modifier.size(20.dp))}
+                    Column(Modifier.weight(1f)){
+                        Text(when{m.fromMe->"You";m.senderName.isNotBlank()->m.senderName;video->"Video";else->"Photo"},
+                            color=Color.White,fontSize=15.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(if(side)android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(m.ts))
+                            else android.text.format.DateUtils.getRelativeTimeSpanString(m.ts,System.currentTimeMillis(),60000).toString(),
+                            fontSize=12.sp,lineHeight=16.sp,color=Color.White.copy(.78f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                    if(options.on("export",default=true)){
+                        IconButton(onClick={save.launch("exwa."+mediaSuffix(m))}){Icon(Icons.Filled.Download,"Download")}
+                        IconButton(onClick={forward=true}){Icon(Icons.Filled.Forward,"Forward")}
+                        IconButton(onClick={sticker=true}){LineSymbol("sticker",Color.White,"Create sticker")}
+                    }
+                }
+                }
+                Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+                    if(video)InlineClip(f,null,!sticker && !forward)
+                    else {
+                        var zoom by remember(f) {mutableFloatStateOf(1f)}
+                        var offset by remember(f) {mutableStateOf(Offset.Zero)}
+                        var loadError by remember(f){mutableStateOf(false)}
+                        var attempt by remember(f){mutableIntStateOf(0)}
+                        var viewport by remember {mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)}
+                        fun clamp(p:Offset):Offset=clampPhotoPan(p,viewport.width.toFloat(),viewport.height.toFloat(),imageRatio,zoom)
+                        val transform=rememberTransformableState{factor,pan,_->
+                            val prior=zoom
+                            zoom=(zoom*factor).coerceIn(1f,5f)
+                            offset=clamp(offset*(zoom/prior)+pan)
+                        }
+                        Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged{next->
+                            if(viewport!=next){
+                                if(viewport.width!=0 && (viewport.width>viewport.height)!=(next.width>next.height)){
+                                    zoom=1f;offset=Offset.Zero
+                                }
+                                viewport=next;offset=clamp(offset)
+                            }
+                        }.transformable(transform).pointerInput(f){
+                            detectTapGestures(onTap={focus.clearFocus();if(!typing)controls=!controls},onDoubleTap={pt->
+                                zoom=if(zoom>1f)1f else 2.5f
+                                offset=clamp((Offset(size.width*.5f,size.height*.5f)-pt)*(zoom-1))
+                            })
+                        }){
+                            key(attempt){
+                            coil.compose.AsyncImage(f,"Full image",contentScale=ContentScale.Fit,
+                                onError={loadError=true},onSuccess={result->
+                                    loadError=false
+                                    val d=result.result.drawable
+                                    if(d.intrinsicWidth>0 && d.intrinsicHeight>0)imageRatio=d.intrinsicWidth.toFloat()/d.intrinsicHeight
+                                },modifier=Modifier.fillMaxSize().graphicsLayer{
+                                    scaleX=zoom;scaleY=zoom
+                                    val safe=clamp(offset)
+                                    translationX=safe.x;translationY=safe.y
+                                })
+                            }
+                            if(loadError)TextButton(onClick={loadError=false;attempt++},
+                                modifier=Modifier.align(Alignment.Center)){
+                                Text("Couldn’t open photo · Retry",color=Color.White)
+                            }else if(imageRatio<=0f)CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp),
+                                color=Color.White,strokeWidth=2.dp)
+                        }
+                    }
+                }
+                Column{
+                if(controls){
+                if(!typing && !compact && m.body.isNotBlank())Text(m.body,Modifier.fillMaxWidth().heightIn(max=if(side)126.dp else 86.dp)
+                    .verticalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=6.dp),
+                    color=Color.White,fontSize=15.sp,lineHeight=20.sp)
+
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=9.dp),
+                        horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+                        if(video && options.on("pip",default=true) && !options.concealed(m.chatId))
+                            IconButton(onClick={close();ClipPlayer.open(ctx,f,null,true,options.on("speed",default=true),download=options.on("export",default=true))}){
+                                Icon(Icons.Filled.PictureInPictureAlt,"Speed and picture in picture",tint=Color.White)
+                            }
+                        BasicTextField(reply,{reply=it.take(4096)},Modifier.weight(1f).background(Color.White.copy(.18f),RoundedCornerShape(22.dp))
+                            .heightIn(min=44.dp).padding(horizontal=15.dp,vertical=10.dp),maxLines=if(compact)1 else 3,enabled=!sending,
+                            cursorBrush=androidx.compose.ui.graphics.SolidColor(Color(0xff25d366)),
+                            textStyle=LocalTextStyle.current.copy(color=Color.White,fontSize=16.sp,lineHeight=21.sp),
+                            decorationBox={edit->Box(contentAlignment=Alignment.CenterStart){
+                                if(reply.isEmpty())Text("Reply",fontSize=16.sp,color=Color.White.copy(.72f));edit()
+                            }})
+                        IconButton(modifier=Modifier.size(44.dp).background(if(reply.isBlank())Color.White.copy(.18f) else Color(0xff25d366),CircleShape),
+                            enabled=!sending && reply.isNotBlank(),onClick={
+                            sending=true
+                            scope.launch{
+                                val ok=runCatching{
+                                    val author=if(m.fromMe)ExwaPrefs(ctx).phone.first().filter{it.isDigit()}+"@s.whatsapp.net" else m.sender.ifBlank{m.chatId}
+                                    Outbox.enqueue(ctx,"messages.reply",JSONObject().put("to",m.chatId).put("text",reply.trim())
+                                        .put("quoteId",m.id).put("quoteAuthor",author).put("quoteBody",m.body.ifBlank{m.kind}))
+                                }.isSuccess
+                                if(ok){reply="";close()}else ctx.notice("Couldn’t save reply")
+                                sending=false
+                            }
+                        }){Icon(Icons.Filled.Send,"Send reply",tint=if(reply.isBlank())Color.LightGray else Color.Black)}
+                    }
+                }
+                }
+            },modifier=Modifier.fillMaxSize()){children,limits->
+                val w=limits.maxWidth
+                val h=limits.maxHeight
+                val controlsWidth=if(side)rail.roundToPx().coerceAtMost(w) else w
+                val available=limits.copy(minWidth=controlsWidth,maxWidth=controlsWidth,minHeight=0)
+                val footer=children[2].measure(available.copy(maxHeight=if(side)h else minOf(h,maxOf(62.dp.roundToPx(),h/2))))
+                val header=children[0].measure(available.copy(maxHeight=(h-footer.height).coerceAtLeast(0)))
+                val mw=if(side)w-controlsWidth else w
+                val mh=if(side)h else (h-header.height-footer.height).coerceAtLeast(0)
+                val media=children[1].measure(androidx.compose.ui.unit.Constraints.fixed(mw,mh))
+                layout(w,h){
+                    media.placeRelative(0,if(side)0 else header.height)
+                    header.placeRelative(w-controlsWidth,0)
+                    footer.placeRelative(w-controlsWidth,h-footer.height)
+                }
+            }
+        }
+        }
+        if(sticker)StickerEditor(m){sticker=false}
+        if(forward)ForwardMessage(m){forward=false}
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun InlineClip(file:File?,bytes:ByteArray?,active:Boolean){
+    val ctx=LocalContext.current
+    val player=remember(file,bytes){
+        ExoPlayer.Builder(ctx).build().apply{
+            setAudioAttributes(AudioAttributes.DEFAULT,true)
+            if(file!=null)setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.fromFile(file)))
+            else setMediaSource(ProgressiveMediaSource.Factory{ByteArrayDataSource(requireNotNull(bytes))}
+                .createMediaSource(androidx.media3.common.MediaItem.fromUri("memory:///video.mp4")))
+            prepare();play()
+        }
+    }
+    DisposableEffect(player){onDispose{player.release()}}
+    LaunchedEffect(active){if(!active)player.pause()}
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP){player.pause()}
+    androidx.compose.ui.viewinterop.AndroidView(factory={PlayerView(it).also{v->v.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT);v.player=player}},modifier=Modifier.fillMaxSize())
+
 }
 
 // Only the private activity can claim this single-use, short-lived in-memory video.
@@ -228,14 +533,14 @@ internal fun StoryMedia(m:Message,canSave:Boolean,speed:Boolean) {
         else->{Text("Unsupported status media");return}
     }
     val story=m.copy(kind=type)
-    var bytes by remember(m.id){mutableStateOf<ByteArray?>(null)}
+    var bytes by remember(m.id){mutableStateOf<File?>(null)}
     var error by remember(m.id){mutableStateOf(false)}
     var busy by remember(m.id){mutableStateOf(false)}
     val writer=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(requireNotNull(mime))) {uri->
         if(uri!=null)scope.launch {
             val ok=withContext(Dispatchers.IO){runCatching {
                 check(System.currentTimeMillis()-m.ts in 0L until 86400000L)
-                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {it.write(requireNotNull(bytes))}
+                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {out->requireNotNull(bytes).inputStream().use{it.copyTo(out,65536)}}
             }.isSuccess}
             ctx.notice(if(ok)"Saved status" else "Status unavailable")
         }
@@ -244,16 +549,32 @@ internal fun StoryMedia(m:Message,canSave:Boolean,speed:Boolean) {
         TextButton(enabled=!busy,onClick={
             scope.launch {
                 busy=true
-                try { bytes=StickerMedia.mediaBytes(ctx,story) }
+                try { bytes=StickerMedia.mediaFile(ctx,story) }
                 catch(e:CancellationException){throw e}
                 catch(_:Exception){error=true}
                 finally {busy=false}
             }
-        }){Text(when {busy->"Loading…";error->"Unavailable or over 12 MB · Retry";else->"Load "+type})}
+        }){Text(when {busy->"Loading…";error->"Unavailable · Retry";else->"Load "+type})}
     } else {
         if(type=="image") coil.compose.AsyncImage(bytes,"Image update",Modifier.fillMaxWidth().heightIn(max=280.dp))
-        if(type=="video") TextButton(onClick={ClipPlayer.open(ctx,null,bytes,false,speed,m.ts+86400000L)}){Text("Play video")}
-        if(type=="audio") VoicePlayer(MaterialTheme.colorScheme.primary,0){requireNotNull(bytes)}
+        if(type=="video") TextButton(onClick={ClipPlayer.open(ctx,bytes,null,false,speed,m.ts+86400000L)}){Text("Play video")}
+        if(type=="audio") VoicePlayer(MaterialTheme.colorScheme.primary,0,fileSource={requireNotNull(bytes)})
         if(canSave) TextButton(onClick={writer.launch("status."+mime.substringAfter('/'))}){Text("Save "+type)}
     }
+}
+
+// Bound panning to the displayed picture instead of the entire dialog.
+internal fun useSideViewer(width:Float,height:Float,ratio:Float,typing:Boolean):Boolean{
+    if(width<620f || width<=height*1.28f || height<=0f)return false
+    if(typing)return true
+    val available=width-(width*.38f).coerceIn(286f,356f)
+    // Choose the layout that shows the larger uncropped photo.
+    return ratio>0f && minOf(available,height*ratio)>minOf(width,(height-110f)*ratio)
+}
+
+internal fun clampPhotoPan(p:Offset,w:Float,h:Float,ratio:Float,zoom:Float):Offset{
+    if(w<=0f || h<=0f || ratio<=0f || zoom<=1f)return Offset.Zero
+    val x=maxOf(0f,(minOf(w,h*ratio)*zoom-w)*.5f)
+    val y=maxOf(0f,(minOf(h,w/ratio)*zoom-h)*.5f)
+    return Offset(if(x==0f)0f else p.x.coerceIn(-x,x),if(y==0f)0f else p.y.coerceIn(-y,y))
 }

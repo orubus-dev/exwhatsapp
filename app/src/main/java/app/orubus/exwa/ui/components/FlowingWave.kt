@@ -1,9 +1,6 @@
 package app.orubus.exwa.ui.components
 
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,25 +31,22 @@ import kotlin.math.sin
 fun Modifier.flowingWave(
     ink: Color,
     edge: Color,
-    phase: Float,
+    phase: androidx.compose.runtime.State<Float>,
     amplitude: Dp = 20.dp,
     base: Dp = 66.dp,
     edgeWidth: Dp = 2.5.dp
 ): Modifier = drawBehind {
-    drawWaveShape(ink, edge, phase, amplitude.toPx(), base.toPx(), edgeWidth.toPx())
+    drawWaveShape(ink, edge, phase.value, amplitude.toPx(), base.toPx(), edgeWidth.toPx())
 }
 
-/** Infinite, linear phase 0..2pi that drives the flowing edge. */
+/** Animate on entry and after a pairing state change, then leave the form idle. */
 @Composable
-fun rememberWavePhase(periodMs: Int = 2600): Float {
-    val transition = rememberInfiniteTransition(label = "flowing wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(periodMs, easing = LinearEasing)),
-        label = "wave phase"
-    )
-    return phase
+fun rememberWavePhase(key:Any?,motion:Boolean): androidx.compose.runtime.State<Float> {
+    val phase=androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(key,motion) {
+        if(motion)phase.animateTo(phase.value+(2*PI).toFloat(),tween(3200,easing=LinearEasing))
+    }
+    return phase.asState()
 }
 
 private fun DrawScope.drawWaveShape(

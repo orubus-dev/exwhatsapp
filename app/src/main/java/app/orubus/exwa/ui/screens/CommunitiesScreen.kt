@@ -1,5 +1,11 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,25 +44,31 @@ import org.json.JSONObject
 fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings: () -> Unit) {
     val groups = remember(chats) { chats.filter { it.isGroup } }
 
+    var query by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
     Column(Modifier.fillMaxSize()) {
         ExwaTopBar(
-            title = "Communities",
+            title = "Groups",
             onSettings = onSettings
         )
-        if (groups.isEmpty()) {
+        androidx.compose.material3.OutlinedTextField(query,{query=it},singleLine=true,
+            placeholder={Text("Search groups")},shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp))
+        val matches=groups.filter { it.name.contains(query.trim(),true) }
+        if(groups.isNotEmpty() && matches.isEmpty()) {
+            EmptyState("No matching groups")
+        } else if (groups.isEmpty()) {
             EmptyState("No groups yet — group chats arrive with history sync once your account is linked.")
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
                 item {
                     Text(
-                        "Groups",
+                        "Group chats",
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
                     )
                 }
-                items(groups, key = { it.id }) { g ->
+                items(matches, key = { it.id }) { g ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -67,25 +79,28 @@ fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings:
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                g.name.ifBlank { g.id.substringBefore("@") },
+                                g.name.ifBlank { "Group" },maxLines=1,overflow=TextOverflow.Ellipsis,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 15.sp,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                g.lastMessage.ifBlank { "no messages yet" } + " · " + TimeFmt.short(g.ts),
-                                fontSize = 12.sp,
+                                g.lastMessage.ifBlank { "No messages yet" },
+                                fontSize = 14.sp,overflow=TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
                             )
                         }
+                        Column(horizontalAlignment=Alignment.End) {
+                        Text(TimeFmt.short(g.ts),fontSize=13.sp,color=if(g.unread>0)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         if (g.unread > 0) {
                             Text(
-                                g.unread.toString(),
+                                g.unread.toString(),Modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal=7.dp),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
+                        }
                         }
                     }
                 }

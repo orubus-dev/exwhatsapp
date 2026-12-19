@@ -5,6 +5,14 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.3.22 — Solstice
+
+- Show outgoing text immediately, wake the account sender on new work and reconnect, and keep one message row as its receipt changes.
+- Improve Status reception, sequential uploads, saved privacy choices and variable-speed playback.
+- Add ordered media selection, inline previews, adaptive photo viewing, richer quoted replies and local sticker management.
+- Separate composer preferences for each interface, soften scrolling behind controls and improve notification replies, mute durations and background voice playback.
+- See [Solstice release notes](https://github.com/orubus-dev/exwhatsapp/releases/tag/v0.3.22) for upgrade instructions and limitations.
+
 ## 0.3.1.2 — Eclipse
 
 - Recover interrupted pairing transfers for the same installation and account slot. Erase encrypted retry data on confirmation or expiry.

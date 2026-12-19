@@ -1,37 +1,34 @@
-# exwa 0.3.1.2 — Eclipse
+# exwa 0.3.22 — Solstice
 
-Switch between up to three WhatsApp accounts without signing out. Each account keeps its own chats, drafts, settings and connection. Open **Settings → Switch account → Add account** to link another number. On the linking screen, tap **Accounts**.
+Send a message and it appears in the conversation immediately. A small clock stays beside it until the service confirms receipt. Solstice also brings a new photo viewer, two interface layouts, and more control over Status playback.
 
-This release brings together the changes since v0.2.5.4, including the latest fixes for interrupted linking and repeat deliveries.
+## Chats and media
 
-## What's new
+- **Quick sends.** Text and quoted replies appear before the network round trip. Offline sends wait on the device, in account order. Hold a waiting text to cancel. When confirmation is uncertain, check the conversation before choosing Retry.
+- **Two layouts.** Choose ExWhatsApp or iOS WhatsApp under Appearance. The iOS layout puts Plus on the left and the sticker button in the text field. Each layout remembers its own control alignment.
+- **Photos and videos.** Preview attachments in the conversation. Tap a photo to open it, double-tap to zoom, or rotate the phone for more room. The viewer can place controls alongside the picture. Send original files as documents when retaining every byte matters.
+- **Voice and stickers.** Listen outside the chat, change playback speed up to 3×, and manage saved stickers and local packs. Eligible incoming stickers are saved once.
+- **Notifications.** Reply from a message alert or mute a chat for a preset or custom time.
 
-- **Voice and video calls inside exwa.** Open a direct chat or the Calls tab. Both people need a compatible exwa build. Keep exwa open during the call. You can mute, switch cameras, turn video off and change audio output.
-- **A customizable glass dock.** Chats, Updates, Communities and Calls share one bar. Orubus AI has a separate shortcut. Choose visible tabs, labels, motion, colors, wallpapers, bubbles and launcher icons under **Settings → Customize exwa**.
-- **Privacy controls.** Ghost mode combines hidden presence, typing, recording, read and played receipts, anonymous status viewing and inactive delivery receipts. Adjust them individually in **Settings → Privacy**. Direct chat headers show online or last-seen information when shared.
-- **Chat tools.** Swipe to reply, copy part of a message, pin messages, organize collections, set reminders and undo a local deletion. Groups can run simple polls by quoting the poll and replying with a number.
-- **Media and voice notes.** Download ordinary attachments from the viewer or long-press a message to save a permanent copy. Export a conversation's available media as a ZIP, transcribe supported English voice notes offline, compress videos and create photo collages.
-- **Orubus AI and quick replies.** Ask for translations, summaries and suggested replies. Review prompts before sending them to Orubus. Set up keyword replies for individual chats or groups.
+## Status
 
-## What we fixed
+- Add another update while an earlier one is uploading. Review pending posts in Updates and manage your audience in Status privacy.
+- Hold the left or right side for two seconds to reach 2×. Keep holding for 2.5× and 3×. Drag down to keep the speed across updates. Hold the center to pause.
+- More incoming Status formats are recognized. The feed depends on what the service sends to this linked device. A post acknowledgment does not guarantee every intended viewer received it.
 
-- **Linking interrupted during import.** Reopen the same account on the same installation within five minutes to resume a supported transfer. The relay erases the encrypted retry copy after confirmation or expiry. Older consumed transfers may still need a new code.
-- **Messages missing on linked devices.** Direct sends include separate encrypted copies for your devices and the recipient's devices. Group sends also distribute the keys needed by participants. Sending, edits, reactions and delete-for-everyone actions now wait for acknowledgment.
-- **History and live sync.** Labelling a repeat delivery as a duplicate now checks the chat and sender. Status delivery is acknowledged separately from viewing. Startup can continue when the network version check stalls.
-- **Contacts and voice playback.** Saved numbers, verified identity pairs and profile photos improve chat and group labels. Missing numbers stay unassigned. Voice recordings are checked and repackaged for compatible playback.
-- **Deleted attachments.** Anti-delete keeps eligible incoming text and attachment details on this device. Save a copy before a file becomes unavailable. View-once content is excluded.
+## Choose your update
 
-## Before you update
+Install the matching package over your existing app. Keep the existing installation and its data.
 
-Choose the APK that matches your installed app. Install it over the existing copy to keep local data.
-
-| Installed app | Download |
+| Installed app | Signed Android download |
 | --- | --- |
-| exwa | [exwa-0.3.1.2.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.1.2/exwa-0.3.1.2.apk) |
-| exwa2 | [exwa2-0.3.1.2.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.1.2/exwa2-0.3.1.2.apk) |
+| exwa | [exwa-0.3.22.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.22/exwa-0.3.22.apk) |
+| exwa2 | [exwa2-0.3.22.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.22/exwa2-0.3.22.apk) |
 
-Each APK has a matching SHA-256 file below. **Lab users should keep Lab installed.** These signed packages have separate app identities and cannot inherit Lab's linked sessions.
+Each APK comes with a SHA-256 checksum. **Lab users should keep Lab installed.** These two packages have separate app identities and cannot inherit Lab’s linked sessions.
 
-The linking relay temporarily processes session credentials and readable chat history. Only link your own account. WhatsApp controls how much history is transferred. Other linked devices can still report presence, deliveries or reads, so one tick is never guaranteed.
+## Limits and privacy
 
-Direct exwa calls use WebRTC. Setup messages may appear in WhatsApp, and the other caller and Google's STUN service can see your network address. Some networks prevent direct connections. Calls originating in regular WhatsApp still require WhatsApp to answer.
+Direct calls require compatible exwa peers. Standard WhatsApp calling, group calls and full sticker-pack mirroring remain unavailable. Linked devices and the service can affect the receipts other people see. Avoid relying on view-once behavior for sensitive media until you have confirmed how the receiving client handles it.
+
+The linking relay temporarily processes session credentials and readable history. Only link your own accounts. Direct calls use WebRTC. Setup messages may appear in WhatsApp, and the other participant and the STUN service can see your network address.

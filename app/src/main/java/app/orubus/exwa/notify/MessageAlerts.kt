@@ -1,0 +1,176 @@
+package app.orubus.exwa.notify
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.lifecycle.lifecycleScope
+import app.orubus.exwa.Accounts
+import app.orubus.exwa.R
+import app.orubus.exwa.data.*
+import app.orubus.exwa.ui.screens.MuteDuration
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal object MessageAlerts {
+    val pendingChat=MutableStateFlow<String?>(null)
+    private val group get()=Accounts.scoped("messages-group")
+    private val summary get()=Accounts.scoped("messages-summary")
+    private fun key(chat:String)=java.security.MessageDigest.getInstance("SHA-256").digest(chat.toByteArray()).joinToString(""){"%02x".format(it)}
+    private fun owner(ctx:Context)=Accounts.profiles(ctx).firstOrNull{it.number==Accounts.slot && it.linked}?.fingerprint
+    private fun Context.manager()=getSystemService(NotificationManager::class.java)
+    private fun children(ctx:Context)=ctx.manager()?.activeNotifications.orEmpty().filter{it.notification.group==group && it.id==2}
+    private fun summarize(ctx:Context){
+        val nm=ctx.manager() ?: return
+        val cards=children(ctx)
+        if(cards.size<2){nm.cancel(summary,3);return}
+        val n=cards.sumOf{it.notification.number.coerceAtLeast(1)}
+        val label=n.toString()+" messages from "+cards.size+" chats"
+        val tap=PendingIntent.getActivity(ctx,802,Intent(ctx,Accounts.activity()),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        nm.notify(summary,3,NotificationCompat.Builder(ctx,"messages")
+            .setSmallIcon(R.drawable.ic_exwa_chat).setContentTitle(label).setContentText("Account "+Accounts.slot)
+            .setContentIntent(tap).setGroup(group).setGroupSummary(true).setOnlyAlertOnce(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN).setAutoCancel(true).build())
+    }
+
+    @Synchronized fun cancel(ctx:Context,chat:String){
+        val nm=ctx.manager() ?: return
+        children(ctx).filter{chat.isBlank() || it.notification.extras.getString("thread")==key(chat)}.forEach{nm.cancel(it.tag,it.id)}
+        summarize(ctx)
+    }
+    @Synchronized fun revoke(ctx:Context,id:String){
+        val nm=ctx.manager() ?: return
+        if(id.isEmpty()){summarize(ctx);return}
+        nm.cancel(Accounts.scoped("msg-"+id),2)
+        children(ctx).filter{it.notification.extras.getStringArray("messagesSeen")?.contains(id)==true}.forEach{nm.cancel(it.tag,it.id)}
+        summarize(ctx)
+    }
+    private fun avatar(title:String):Bitmap {
+        val bmp=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        val canvas=Canvas(bmp)
+        paint.color=0xff006b57.toInt()
+        canvas.drawCircle(64f,64f,64f,paint)
+        paint.color=android.graphics.Color.WHITE
+        paint.textSize=56f
+        paint.textAlign=Paint.Align.CENTER
+        canvas.drawText(title.trim().take(1).uppercase(),64f,64f-(paint.descent()+paint.ascent())/2,paint)
+        return bmp
+    }
+    @Synchronized fun show(ctx:Context,id:String,chat:String,title:String,body:String,channel:String,hidden:Boolean){
+        if(chat.isBlank())return
+        val nm=ctx.manager() ?: return
+        val thread=key(chat)
+        val previous=children(ctx).firstOrNull{it.notification.extras.getString("thread")==thread}
+        val old=previous?.notification
+        val ids=old?.extras?.getStringArray("messagesSeen").orEmpty().toList().plus(id).takeLast(8)
+        val safe=!hidden && old?.extras?.getBoolean("redacted")!=true
+        val lines=(if(safe)old?.extras?.getStringArray("lines").orEmpty().toList() else emptyList())+body.take(500)
+        val last=lines.takeLast(8)
+        val extras=Bundle().apply{
+            putString("thread",thread);putBoolean("redacted",hidden)
+            putStringArray("messagesSeen",ids.toTypedArray());putStringArray("lines",last.toTypedArray())
+        }
+        val tag=Accounts.scoped("msg-"+id)
+        val fingerprint=owner(ctx).orEmpty()
+        fun route(type:String):PendingIntent {
+            val receiver=when(Accounts.slot){2->ReplySecond::class.java;3->ReplyThird::class.java;else->ReplyAction::class.java}
+            val activity=when(Accounts.slot){2->AlertSecond::class.java;3->AlertThird::class.java;else->AlertPage::class.java}
+            val intent=Intent(ctx,if(type=="reply")receiver else activity)
+                .setAction(ctx.packageName+"."+type+"."+thread+"."+key(id))
+                .putExtra("thread",chat).putExtra("owner",fingerprint).putExtra("type",type).putExtra("tag",tag)
+            return if(type=="reply")PendingIntent.getBroadcast(ctx,10,intent,PendingIntent.FLAG_UPDATE_CURRENT or
+                if(android.os.Build.VERSION.SDK_INT>=31)PendingIntent.FLAG_MUTABLE else 0)
+            else PendingIntent.getActivity(ctx,11,intent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        val builder=NotificationCompat.Builder(ctx,channel).setSmallIcon(R.drawable.ic_exwa_chat)
+            .setColor(0xff00a56a.toInt()).setContentTitle(title).setContentText(body.take(500))
+            .setSubText("Account "+Accounts.slot).setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup(group).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true).setContentIntent(route("open"))
+            .setNumber((old?.number ?: 0)+1).addExtras(extras)
+        if(!hidden){
+            val person=Person.Builder().setName(title).build()
+            val style=NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
+            last.forEachIndexed{i,line->style.addMessage(line,System.currentTimeMillis()-last.size+i,person)}
+            builder.setLargeIcon(avatar(title)).setStyle(style)
+            val reply=RemoteInput.Builder("text").setLabel("Reply").build()
+            builder.addAction(NotificationCompat.Action.Builder(0,"Reply",route("reply")).addRemoteInput(reply)
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).setAuthenticationRequired(true).build())
+            builder.addAction(NotificationCompat.Action.Builder(0,"Mute",route("mute")).setAuthenticationRequired(true).build())
+        }
+        nm.notify(tag,2,builder.build())
+        if(previous!=null && previous.tag!=tag)nm.cancel(previous.tag,2)
+        summarize(ctx)
+    }
+    suspend fun checked(ctx:Context,intent:Intent,reply:Boolean):String? {
+        val chat=intent.getStringExtra("thread") ?: return null
+        val fingerprint=owner(ctx)?.takeIf{it.isNotBlank()} ?: return null
+        if(intent.getStringExtra("owner")!=fingerprint || chat.isBlank() || chat=="status@broadcast")return null
+        val prefs=ExwaPrefs(ctx)
+        if(!prefs.linked.first())return null
+        val opts=prefs.options.first()
+        val vault=JSONArray(prefs.vaultChats.first())
+        if(opts.concealed(chat) || (0 until vault.length()).any{vault.optString(it)==chat})return null
+        if(reply && (prefs.appLock.first() || prefs.hiddenPreviews.first() || opts.on("previews",chat) ||
+            opts.silenced(chat) || ctx.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked!=false))return null
+        return chat
+    }
+}
+
+open class ReplyAction:BroadcastReceiver(){
+    override fun onReceive(ctx:Context,intent:Intent){
+        val text=RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString()?.trim()?.takeIf{it.isNotEmpty()} ?: return
+        val token=goAsync()
+        CoroutineScope(Dispatchers.IO).launch{
+            try{
+                val chat=MessageAlerts.checked(ctx,intent,true) ?: error("Unlock to reply")
+                require(text.length<=4096)
+                Outbox.enqueue(ctx,"messages.send",JSONObject().put("to",chat).put("text",text))
+                ctx.getSystemService(NotificationManager::class.java)?.cancel(intent.getStringExtra("tag"),2)
+                MessageAlerts.revoke(ctx,"")
+            }catch(_:Exception){
+                withContext(Dispatchers.Main){android.widget.Toast.makeText(ctx,"Reply not queued. Open EXWA to reply.",android.widget.Toast.LENGTH_LONG).show()}
+            }finally{token.finish()}
+        }
+    }
+}
+class ReplySecond:ReplyAction()
+class ReplyThird:ReplyAction()
+
+open class AlertPage:ComponentActivity(){
+    override fun onCreate(state:Bundle?){
+        super.onCreate(state)
+        lifecycleScope.launch{
+            val chat=withContext(Dispatchers.IO){runCatching{MessageAlerts.checked(this@AlertPage,intent,false)}.getOrNull()}
+            if(intent.getStringExtra("type")=="mute"){
+                if(chat==null || ExwaPrefs(this@AlertPage).appLock.first()){finish();return@launch}
+                setContent{androidx.compose.material3.MaterialTheme(colorScheme=if(androidx.compose.foundation.isSystemInDarkTheme())
+                    androidx.compose.material3.darkColorScheme() else androidx.compose.material3.lightColorScheme()){
+                    MuteDuration(ExwaPrefs(this@AlertPage),chat){finish()}
+                }}
+            }else{
+                MessageAlerts.pendingChat.value=chat
+                if(chat!=null)MessageAlerts.cancel(this@AlertPage,chat)
+                startActivity(Intent(this@AlertPage,Accounts.activity()).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                finish()
+            }
+        }
+    }
+}
+class AlertSecond:AlertPage()
+class AlertThird:AlertPage()

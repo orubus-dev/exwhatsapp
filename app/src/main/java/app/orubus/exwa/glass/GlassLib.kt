@@ -3,8 +3,6 @@ package app.orubus.exwa.glass
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 
 import androidx.compose.foundation.background
@@ -138,19 +136,15 @@ private object BuildCompat {
 @Composable
 fun Modifier.liquidSheen(enabled: Boolean = true, tint: Color = Color.White): Modifier {
     if (!enabled) return this
-    val anim = rememberInfiniteTransition(label = "exwa-glass-sheen")
-    val sweep by anim.animateFloat(
-        initialValue = -0.6f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "exwa-glass-sheen-x"
-    )
+    // The setup preview illustrates the effect once. Reading animation state
+    // during drawing avoids recomposing the wizard on every frame.
+    val sweep = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(-0.6f) }
+    androidx.compose.runtime.LaunchedEffect(sweep) {
+        sweep.animateTo(1.6f,tween(1400,easing=LinearEasing))
+    }
     return this.drawWithContent {
         drawContent()
-        val start = Offset(size.width * sweep, -size.height * 0.2f)
+        val start = Offset(size.width * sweep.value, -size.height * 0.2f)
         drawRect(
             brush = Brush.linearGradient(
                 colors = listOf(

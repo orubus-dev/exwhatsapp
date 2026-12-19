@@ -34,27 +34,27 @@ val LocalPal = staticCompositionLocalOf<Pal> { DarkPal }
 /** iOS WhatsApp dark replica — the original exact palette. */
 private val DarkPal = Pal(
     dark = true,
-    bg = Color(0xFF0B0F0D),
-    surface = Color(0xFF101418),
-    surfaceHi = Color(0xFF161B20),
-    pill = Color(0xFF1E2320),
+    bg = Color(0xFF0A0A0A),
+    surface = Color(0xFF121214),
+    surfaceHi = Color(0xFF1C1C1E),
+    pill = Color(0xFF202122),
     rowPressed = Color(0xFF161A18),
-    text = Color(0xFFF3F6F4),
-    textDim = Color(0xFF9AA6A0),
-    textFaint = Color(0xFF6B7280),
+    text = Color(0xFFF6F7F8),
+    textDim = Color(0xFFABAEB1),
+    textFaint = Color(0xFF909399),
     divider = Color.White.copy(alpha = 0.08f),
     outline = Color(0xFF232B38),
-    bubbleIn = Color(0xFF1E2320),
-    bubbleOut = Color(0xFF144D3B),
+    bubbleIn = Color(0xFF202122),
+    bubbleOut = Color(0xFF004D33),
 )
 
 /** iOS WhatsApp light replica — real paper surfaces, AA contrast. */
 private val LightPal = Pal(
     dark = false,
-    bg = Color(0xFFEFF3F0),
-    surface = Color(0xFFFAFBFA),
-    surfaceHi = Color(0xFFF1F4F1),
-    pill = Color(0xFFE3E8E3),
+    bg = Color(0xFFFDFDFD),
+    surface = Color(0xFFFFFFFF),
+    surfaceHi = Color(0xFFF3F3F5),
+    pill = Color(0xFFF1F2F2),
     rowPressed = Color(0xFFE4E9E4),
     text = Color(0xFF131714),
     textDim = Color(0xFF5B6660),
@@ -62,7 +62,7 @@ private val LightPal = Pal(
     divider = Color.Black.copy(alpha = 0.09f),
     outline = Color(0xFFD6DDD6),
     bubbleIn = Color(0xFFE8EDE8),
-    bubbleOut = Color(0xFFD3F2E0),
+    bubbleOut = Color(0xFFCFFDCD),
 )
 
 fun palFor(dark: Boolean): Pal = if (dark) DarkPal else LightPal

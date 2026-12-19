@@ -1,0 +1,191 @@
+package app.orubus.exwa.ui.screens
+
+import android.content.Context
+import android.graphics.*
+import android.media.MediaMetadataRetriever
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import app.orubus.exwa.Accounts
+import app.orubus.exwa.data.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import org.json.JSONObject
+import java.io.*
+import java.security.MessageDigest
+
+internal fun folder(ctx:Context)=Accounts.files(ctx).resolve("stickers").apply{mkdirs()}
+
+internal object StickerPack {
+    private fun hex(bytes:ByteArray)=java.math.BigInteger(1,bytes).toString(16).padStart(64,'0')
+    fun id(bytes:ByteArray)=hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    fun fileId(file:File):String{
+        val digest=MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { stream ->
+            val buffer=ByteArray(16384)
+            while(true){
+                val n=stream.read(buffer)
+                if(n<0)break
+                digest.update(buffer,0,n)
+            }
+        }
+        return hex(digest.digest())
+    }
+    @Synchronized fun index(dir:File):Map<String,File>{
+        val files=linkedMapOf<String,File>()
+        dir.listFiles().orEmpty().filter{it.isFile && it.extension=="webp" && it.length()>0L}
+            .sortedByDescending{it.lastModified()}.forEach{file->
+                val key=if(file.nameWithoutExtension.length==64)file.nameWithoutExtension
+                    else runCatching{fileId(file)}.getOrNull()?:return@forEach
+                files.putIfAbsent(key,file)
+            }
+        return files
+    }
+    @Synchronized fun importFile(dir:File,file:File,expected:String=""):String{
+        if(expected.length==64 && expected.all{it in 'a'..'f' || it in '0'..'9'} &&
+            dir.resolve(expected+".webp").isFile)return expected
+        val hash=fileId(file)
+        require(expected.isBlank() || expected==hash)
+        if(dir.resolve(hash+".webp").isFile || hash in index(dir))return hash
+        val tmp=File.createTempFile("received-",".part",dir)
+        try{
+            file.inputStream().buffered().use{input->
+                val header=ByteArray(12)
+                java.io.DataInputStream(input).readFully(header)
+                check(String(header,0,4,Charsets.US_ASCII)=="RIFF" && String(header,8,4,Charsets.US_ASCII)=="WEBP")
+                tmp.outputStream().use{it.write(header);input.copyTo(it,65536)}
+            }
+            check(fileId(tmp)==hash)
+            check(tmp.renameTo(dir.resolve(hash+".webp")))
+            return hash
+        }finally{tmp.delete()}
+    }
+    @Synchronized fun save(dir:File,image:ByteArray):Boolean {
+        require(image.isNotEmpty())
+        val key=id(image)
+        if(key in index(dir))return false
+        val temp=File.createTempFile("sticker-",".part",dir)
+        try {
+            temp.writeBytes(image)
+            check(temp.renameTo(dir.resolve(key+".webp")))
+            return true
+        } finally {temp.delete()}
+    }
+}
+
+@Composable
+internal fun ForwardMessage(m:Message,close:()->Unit){
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var busy by remember{mutableStateOf(false)}
+    if(m.viewOnce || m.deleted)return
+    if(busy)AlertDialog(onDismissRequest={},confirmButton={},text={LinearProgressIndicator()})
+    else Audience(close){ids->
+        busy=true
+        scope.launch{
+            val ok=runCatching{withContext(Dispatchers.IO){
+                val file=if(m.kind=="text")null else StickerMedia.mediaFile(ctx,m)
+                for(id in ids)if(file==null){
+                    require(m.body.isNotBlank())
+                    Outbox.enqueue(ctx,"messages.send",JSONObject().put("to",id).put("text",m.body))
+                }else {
+                    val meta=JSONObject(m.meta)
+                    val kind=if(m.kind=="ptt")"voice" else m.kind
+                    val mime=meta.optString("mimetype").ifBlank{when(kind){
+                        "image"->"image/jpeg";"video"->"video/mp4";"voice","audio"->"audio/ogg";"sticker"->"image/webp";else->"application/octet-stream"
+                    }}
+                    val payload=JSONObject().put("kind",kind).put("mime",mime).put("name",meta.optString("fileName","Attachment"))
+                        .put("seconds",meta.optInt("seconds")).put("text",m.body)
+                    val staged=Uploads.fresh(ctx,payload)
+                    try{
+                        file.inputStream().use{input->staged.outputStream().use{input.copyTo(it,65536)}}
+                        Uploads.checkRoom(staged,staged.length())
+                        Uploads.queue(ctx,id,payload)
+                    }catch(e:Exception){staged.delete();throw e}
+                }
+            }}.isSuccess
+            ctx.notice(if(ok)"Added to outbox" else "Couldn’t forward everything. Check the outbox.")
+            close()
+        }
+    }
+}
+
+internal fun videoStill(file:File):Bitmap?{
+    val reader=MediaMetadataRetriever()
+    return try{reader.setDataSource(file.absolutePath);reader.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,512,512)}
+        finally{reader.release()}
+}
+
+internal fun videoStill(data:ByteArray):Bitmap?{
+    val reader=MediaMetadataRetriever()
+    return try{reader.setDataSource(VoiceSource(data));reader.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,512,512)}
+        finally{reader.release()}
+}
+
+@Suppress("DEPRECATION")
+internal fun makeSticker(bytes:ByteArray,video:Boolean,rotate:Int,mirror:Boolean):ByteArray{
+    val bitmap=if(video)requireNotNull(videoStill(bytes)) else {
+        val options=BitmapFactory.Options().apply{inJustDecodeBounds=true;inSampleSize=1}
+        BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
+        while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>1024)options.inSampleSize*=2
+        options.inJustDecodeBounds=false
+        requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,options))
+    }
+    val dest=Bitmap.createBitmap(512,512,Bitmap.Config.ARGB_8888)
+    try{
+        val canvas=Canvas(dest)
+        canvas.translate(256f,256f)
+        canvas.rotate(rotate.toFloat())
+        val k=500f/maxOf(bitmap.width,bitmap.height)
+        canvas.scale(if(mirror)-k else k,k)
+        canvas.drawBitmap(bitmap,-bitmap.width/2f,-bitmap.height/2f,Paint(Paint.FILTER_BITMAP_FLAG))
+        return ByteArrayOutputStream().use{check(dest.compress(Bitmap.CompressFormat.WEBP,84,it));it.toByteArray()}
+    }finally{bitmap.recycle();dest.recycle()}
+}
+
+@Composable
+internal fun StickerEditor(m:Message,initial:ByteArray?=null,close:()->Unit){
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var rotation by remember{mutableIntStateOf(0)}
+    var mirror by remember{mutableStateOf(false)}
+    var busy by remember{mutableStateOf(false)}
+    var error by remember{mutableStateOf(false)}
+    val data by produceState<ByteArray?>(null,m.id){value=runCatching{initial ?: if(m.kind=="video")withContext(Dispatchers.IO){
+        val still=requireNotNull(videoStill(StickerMedia.mediaFile(ctx,m)))
+        try{ByteArrayOutputStream().use{check(still.compress(Bitmap.CompressFormat.PNG,100,it));it.toByteArray()}}finally{still.recycle()}
+    }else StickerMedia.mediaBytes(ctx,m)}.onFailure{error=true}.getOrNull()}
+    val preview by produceState<ByteArray?>(null,data,rotation,mirror){
+        value=null
+        data?.let{bytes->value=withContext(Dispatchers.Default){runCatching{
+            if(m.kind=="sticker" && rotation==0 && !mirror)bytes else makeSticker(bytes,false,rotation,mirror)
+        }.getOrNull()};error=value==null}
+    }
+    val saved by key(preview) { produceState<Boolean?>(null){
+        val image=preview?:return@produceState
+        value=withContext(Dispatchers.IO){StickerPack.id(image) in StickerPack.index(folder(ctx))}
+    } }
+    AlertDialog(onDismissRequest=close,title={Text(if(saved==true)"In My stickers" else if(m.kind=="video")"Sticker from first frame" else "Save sticker")},text={
+        Column(horizontalAlignment=Alignment.CenterHorizontally){
+            if(error)Text("Sticker unavailable") else if(preview==null)LinearProgressIndicator()
+            else coil.compose.AsyncImage(preview,"Sticker preview",Modifier.size(192.dp))
+            Row{
+                TextButton(onClick={rotation=(rotation+90)%360}){Text("Rotate")}
+                TextButton(onClick={mirror=!mirror}){Text("Mirror")}
+            }
+        }
+    },confirmButton={TextButton(enabled=preview!=null && saved==false && !busy,onClick={
+        val image=preview?:return@TextButton
+        busy=true
+        scope.launch{
+            val added=withContext(Dispatchers.IO){runCatching{StickerPack.save(folder(ctx),image)}.getOrNull()}
+            ctx.notice(when(added){true->"Saved to My stickers";false->"Already saved";null->"Can’t save sticker"})
+            if(added!=null)close() else busy=false
+        }
+    }){Text(if(saved==true)"Already saved" else "Add to pack")}},dismissButton={TextButton(onClick=close){Text("Cancel")}})
+}

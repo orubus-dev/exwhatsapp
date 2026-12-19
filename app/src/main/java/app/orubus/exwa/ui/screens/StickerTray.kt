@@ -1,0 +1,297 @@
+package app.orubus.exwa.ui.screens
+
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import app.orubus.exwa.data.*
+import app.orubus.exwa.ui.theme.LocalPal
+import kotlinx.coroutines.*
+import java.io.File
+import org.json.JSONObject
+
+@Composable
+private fun creator(onReady:(ByteArray)->Unit):()->Unit{
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
+        if(uri!=null)scope.launch{
+            try{
+                val item=Uploads.stage(ctx,uri,force="image")
+                val file=requireNotNull(Outbox.file(ctx,item))
+                try{onReady(withContext(Dispatchers.IO){file.readBytes()})}finally{file.delete()}
+            }catch(_:Exception){ctx.notice("Couldn’t open this photo")}
+        }
+    }
+    return {runCatching{picker.launch("image/*")}.onFailure{ctx.notice("No photo picker available")}}
+}
+
+@Composable
+private fun NewSticker(bytes:ByteArray,close:()->Unit){
+    StickerEditor(Message("new","",true,0,"","image"),bytes,close)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=false,close:()->Unit){
+    val ctx=LocalContext.current
+    val p=LocalPal.current
+    val prefs=remember{ExwaPrefs(ctx)}
+    val options by prefs.options.collectAsState(initial=null)
+    val scope=rememberCoroutineScope()
+    var failed by remember{mutableStateOf(false)}
+    var editing by remember{mutableStateOf(false)}
+    var naming by remember{mutableStateOf(false)}
+    var viewing by remember{mutableStateOf(false)}
+    var custom by remember{mutableStateOf<ByteArray?>(null)}
+    val create=creator{custom=it}
+    val bytes by produceState<ByteArray?>(initial,m.id){
+        if(initial==null)value=runCatching{StickerMedia.mediaBytes(ctx,m)}.onFailure{failed=true}.getOrNull()
+    }
+    val id=remember(bytes){bytes?.let{StickerPack.id(it)}?:""}
+    val key="sticker:"+id
+    val favorite=options?.on("star",key)==true
+    val pack=options?.get("pack",key).orEmpty()
+    var name by remember(pack){mutableStateOf(pack.ifBlank{"My pack"})}
+    var saving by remember{mutableStateOf(false)}
+    fun change(field:String,value:String){
+        val image=bytes?:return
+        if(saving)return
+        saving=true
+        scope.launch{
+            try{
+                withContext(Dispatchers.IO){StickerPack.save(folder(ctx),image)}
+                prefs.saveOption(field,value,key)
+                ctx.notice(if(value.isBlank())"Removed" else "Saved")
+                close()
+            }catch(_:Exception){ctx.notice("Couldn’t save the sticker")}
+            finally{saving=false}
+        }
+    }
+    if(editing){StickerEditor(m,bytes,close);return}
+    custom?.let{NewSticker(it,close);return}
+    if(naming)AlertDialog(onDismissRequest={naming=false},title={Text("Sticker pack")},text={
+        OutlinedTextField(name,{name=it.take(36)},singleLine=true,label={Text("Pack name")})
+    },confirmButton={TextButton(enabled=name.isNotBlank() && name.trim()!=pack && !saving,onClick={change("pack",name.trim())}){Text("Save")}},
+        dismissButton={TextButton(onClick={if(pack.isBlank())naming=false else change("pack","")}){Text(if(pack.isBlank())"Cancel" else "Remove from pack")}})
+    ModalBottomSheet(onDismissRequest=close,containerColor=p.bg,contentColor=p.text,
+        sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp)){
+        if(viewing){
+            StickerShelf(m.chatId,{},close,pack,true)
+        }else Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=12.dp)){
+            Box(Modifier.fillMaxWidth()){
+                IconButton(onClick=close,modifier=Modifier.padding(start=12.dp)){Icon(Icons.Default.Close,"Close")}
+                Box(Modifier.size(160.dp).align(Alignment.Center),contentAlignment=Alignment.Center){
+                    if(failed)Text("Sticker unavailable")
+                    else if(bytes==null)CircularProgressIndicator()
+                    else coil.compose.AsyncImage(bytes,"Sticker preview",Modifier.fillMaxSize())
+                }
+            }
+            Text(pack.ifBlank{if(m.fromMe)"My stickers" else "Incoming"},Modifier.fillMaxWidth().padding(vertical=16.dp),
+                fontSize=15.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
+            HorizontalDivider(color=p.divider,thickness=Dp.Hairline)
+            val actions=listOf(
+                (if(favorite)"Remove from Favorites" else "Add to Favorites") to (if(favorite)Icons.Default.Star else Icons.Default.StarBorder),
+                (if(pack.isEmpty())"Add to sticker pack" else "Change sticker pack") to Icons.Default.LibraryAdd,
+                "Edit" to Icons.Default.Edit,"Create your own" to Icons.Default.AddBox,
+                "View sticker pack" to Icons.Default.GridView)
+            actions.forEachIndexed{i,(label,icon)->
+                if(i==4 && inPack)return@forEachIndexed
+                val enabled=(i>=3 || bytes!=null && options!=null) && !saving
+                Row(Modifier.fillMaxWidth().heightIn(min=62.dp).clickable(enabled=enabled){
+                    when(i){
+                        0->change("star",if(favorite)"" else "true")
+                        1->naming=true
+                        2->editing=true
+                        3->create()
+                        else->viewing=true
+                    }
+                }.padding(horizontal=25.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
+                    if(i==3)LineSymbol("sticker",p.textDim) else Icon(icon,null,tint=p.textDim,modifier=Modifier.size(23.dp))
+                    Text(label,Modifier.padding(start=22.dp),fontSize=17.sp,color=if(enabled)p.text else p.textDim)
+                }
+            }
+        }
+    }
+}
+
+private val emojiChoices=listOf("😀","😃","😄","😁","😆","😅","😂","🤣","🥲","😊","😇","🙂","🙃","😉","😍","😘","😎","🥳","🤔","😴","🥹","🫶","👏","👍","👎","🙏","❤️","🔥","✨","🎉","💯","🙌","😭","🤝","👀","🤗")
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialPack:String="",browse:Boolean=false){
+    val ctx=LocalContext.current
+    val p=LocalPal.current
+    val scope=rememberCoroutineScope()
+    val supported=remember{val paint=android.graphics.Paint();emojiChoices.filter{paint.hasGlyph(it)}}
+    val prefs=remember{ExwaPrefs(ctx)}
+    val options by prefs.options.collectAsState(initial=null)
+    val hidden by prefs.vaultChats.collectAsState(initial=null)
+    var files by remember{mutableStateOf(emptyMap<String,File>())}
+    var synced by remember{mutableStateOf(emptyList<Message>())}
+    var busy by remember{mutableStateOf(false)}
+    var loading by remember{mutableStateOf(true)}
+    var query by remember{mutableStateOf("")}
+    var search by remember{mutableStateOf(false)}
+    var manage by remember{mutableStateOf(browse)}
+    var tab by remember{mutableIntStateOf(2)}
+    var filter by remember{mutableStateOf(if(initialPack.isEmpty())"all" else "pack:"+initialPack)}
+    var custom by remember{mutableStateOf<ByteArray?>(null)}
+    var selected by remember{mutableStateOf<Pair<Message,ByteArray>?>(null)}
+    val create=creator{custom=it}
+    val shown=remember{mutableMapOf<String,String>()}
+    val redundant=remember{mutableStateMapOf<String,Boolean>()}
+    val openGif=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
+        if(uri!=null)scope.launch{
+            try{Uploads.queue(ctx,to,Uploads.stage(ctx,uri,force="document"));ctx.notice("GIF queued as a document");close()}
+            catch(_:Exception){ctx.notice("Can’t attach this GIF")}
+        }
+    }
+    custom?.let{NewSticker(it){custom=null}}
+    selected?.let{(m,image)-> StickerActions(m,image,browse){selected=null}}
+    LaunchedEffect(options,hidden,custom,selected){
+        val o=options?:return@LaunchedEffect
+        val vault=hidden?:return@LaunchedEffect
+        if(custom!=null || selected!=null)return@LaunchedEffect
+        files=withContext(Dispatchers.IO){StickerPack.index(folder(ctx))}
+        files.keys.forEach{shown[it]="saved"}
+        synced=runCatching{HistoryReader(ctx).recentStickers(o,vault)}.getOrDefault(emptyList())
+            .filterNot{runCatching{JSONObject(it.meta).optString("digest")}.getOrNull() in files.keys}
+        loading=false
+    }
+    fun pick(file:File,m:Message?,edit:Boolean){
+        if(busy)return
+        busy=true
+        scope.launch{
+            try{
+                if(edit || manage || browse){
+                    val bytes=withContext(Dispatchers.IO){require(file.length()<=Runtime.getRuntime().maxMemory()/10);file.readBytes()}
+                    selected=(m?:Message(file.name,to,true,0,"","sticker")) to bytes
+                }else{
+                    withContext(Dispatchers.IO){
+                        val info=JSONObject().put("mime","image/webp").put("kind","sticker").put("text","")
+                        val staged=Uploads.fresh(ctx,info)
+                        try{
+                            file.inputStream().use{input->staged.outputStream().use{input.copyTo(it,65536)}}
+                            Uploads.checkRoom(staged,staged.length())
+                            info.put("stagedHash",StickerPack.fileId(file))
+                            Uploads.queue(ctx,to,info)
+                        }catch(e:Exception){staged.delete();throw e}
+                    }
+                    ctx.notice("Added to outbox")
+                    close()
+                }
+            }catch(_:Exception){ctx.notice("Sticker unavailable")}finally{busy=false}
+        }
+    }
+    val packs=files.keys.mapNotNull{options?.get("pack","sticker:"+it)?.takeIf(String::isNotBlank)}.distinct()
+    val local=files.filterKeys{id->
+        val pack=options?.get("pack","sticker:"+id).orEmpty()
+        val star=options?.on("star","sticker:"+id)==true
+        (filter=="all" || filter=="star" && star || filter=="pack:"+pack) &&
+            (query.isBlank() || pack.contains(query,true) || star && "favorites".contains(query,true) || "my stickers".contains(query,true))
+    }
+    val refs=synced.filter{m->
+        val favorite=m.id.startsWith("pack:favorite:")
+        (filter=="all" || favorite && filter=="star") && redundant[m.id]!=true &&
+            (query.isBlank() || (if(favorite)"synced favorites" else "recent stickers").contains(query,true))
+    }
+    val height=(LocalConfiguration.current.screenHeightDp*.39f).dp.coerceIn(210.dp,375.dp)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=25.dp,topEnd=25.dp)).background(p.bg)
+        .navigationBarsPadding().then(if(search)Modifier.imePadding() else Modifier).height(if(browse)410.dp else height)){
+        Box(Modifier.align(Alignment.CenterHorizontally).padding(top=8.dp,bottom=3.dp).size(32.dp,4.dp).background(p.textDim,CircleShape))
+        Row(Modifier.fillMaxWidth().heightIn(min=46.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+            IconButton(onClick={search=!search;query="";tab=2}){Icon(if(search)Icons.Default.Close else Icons.Default.Search,"Search stickers",tint=p.text)}
+            if(search){
+                Box(Modifier.weight(1f)){
+                    if(query.isBlank())Text("Pack name or Favorites",color=p.textDim)
+                    BasicTextField(query,{query=it},singleLine=true,modifier=Modifier.fillMaxWidth(),textStyle=LocalTextStyle.current.copy(color=p.text),cursorBrush=SolidColor(p.text))
+                }
+            }else if(browse)Text(initialPack.ifBlank{"My stickers"},Modifier.weight(1f),color=p.text)
+            else Row(Modifier.weight(1f).clip(CircleShape).border(1.dp,p.divider,CircleShape),verticalAlignment=Alignment.CenterVertically){
+                repeat(3){i->
+                    Box(Modifier.weight(1f).background(if(tab==i)p.pill else Color.Transparent).clickable{tab=i}.height(34.dp),contentAlignment=Alignment.Center){
+                        when(i){
+                            0->Icon(Icons.Default.EmojiEmotions,"Emoji",tint=p.textDim)
+                            1->Icon(Icons.Default.Gif,"GIF",tint=p.textDim)
+                            else->LineSymbol("sticker",p.text,"Stickers")
+                        }
+                    }
+                }
+            }
+            TextButton(onClick={if(browse)close() else {manage=!manage;tab=2}}){Text(if(manage)"Done" else "Manage",color=p.text)}
+        }
+        if(busy || loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(tab==0)LazyVerticalGrid(GridCells.Fixed(7),Modifier.weight(1f)){
+            items(supported){value->Text(value,Modifier.clickable{emoji(value)}.padding(vertical=7.dp),textAlign=TextAlign.Center,fontSize=25.sp)}
+        }else if(tab==1)Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
+            TextButton(onClick={openGif.launch("image/gif")}){Text("Send a GIF as a document")}
+        }else{
+            LazyVerticalGrid(GridCells.Fixed(5),Modifier.weight(1f).padding(horizontal=4.dp)){
+                if(query.isBlank() && filter=="all")item{
+                    Column(Modifier.aspectRatio(1f).padding(4.dp).clip(RoundedCornerShape(10.dp)).background(p.pill).clickable{create()},
+                        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                        Icon(Icons.Default.AddBox,null,tint=p.text,modifier=Modifier.size(22.dp))
+                        Text("Create\nsticker",fontSize=11.sp,lineHeight=12.sp,color=p.text,textAlign=TextAlign.Center)
+                    }
+                }
+                items(local.entries.toList(),key={it.key}){(_,file)->
+                    coil.compose.AsyncImage(file,if(manage)"Manage sticker" else "Send sticker",
+                        Modifier.aspectRatio(1f).combinedClickable(onClick={pick(file,null,false)},onLongClick={pick(file,null,true)}).padding(4.dp))
+                }
+                items(refs,key={"synced:"+it.id}){m->
+                    var attempt by remember(m.id){mutableIntStateOf(0)}
+                    var failed by remember(m.id){mutableStateOf(false)}
+                    val file by produceState<File?>(null,m.id,attempt){
+                        failed=false
+                        try{
+                            val source=StickerMedia.mediaFile(ctx,m)
+                            val hash=withContext(Dispatchers.IO){StickerPack.fileId(source)}
+                            ensureActive()
+                            val expected=JSONObject(m.meta).optString("digest")
+                            require(expected.isBlank() || expected==hash)
+                            if(shown.getOrPut(hash){m.id}!=m.id)redundant[m.id]=true else value=source
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){failed=true}
+                    }
+                    Box(Modifier.aspectRatio(1f),contentAlignment=Alignment.Center){
+                        if(failed)TextButton(onClick={attempt++}){Text("Retry")}
+                        else if(file==null)CircularProgressIndicator(Modifier.size(20.dp))
+                        else coil.compose.AsyncImage(file,"Synced sticker",Modifier.fillMaxSize().combinedClickable(
+                            onClick={pick(requireNotNull(file),m,false)},onLongClick={pick(requireNotNull(file),m,true)}).padding(4.dp))
+                    }
+                }
+                if(local.isEmpty() && refs.isEmpty() && !loading && (query.isNotBlank() || filter!="all"))
+                    item(span={GridItemSpan(maxLineSpan)}){Text("No stickers here yet",Modifier.padding(16.dp),color=p.textDim)}
+            }
+            HorizontalDivider(color=p.divider,thickness=Dp.Hairline)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
+                IconButton(onClick={filter="all";query=""}){Icon(Icons.Default.Schedule,"Recent",tint=if(filter=="all")p.text else p.textDim)}
+                IconButton(onClick={filter="star";query=""}){Icon(if(filter=="star")Icons.Default.Star else Icons.Default.StarBorder,"Favorites",tint=p.text)}
+                packs.forEach{name->
+                    val cover=files.entries.firstOrNull{options?.get("pack","sticker:"+it.key)==name}?.value
+                    IconButton(onClick={filter="pack:"+name;query=""}){
+                        coil.compose.AsyncImage(cover,name,Modifier.size(39.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if(filter=="pack:"+name)p.pill else Color.Transparent).padding(2.dp))
+                    }
+                }
+                IconButton(onClick=create){Icon(Icons.Default.LibraryAdd,"Create a sticker",tint=p.text)}
+            }
+        }
+    }
+}

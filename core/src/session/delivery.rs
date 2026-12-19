@@ -23,10 +23,20 @@ pub(super) fn ack(n: &Node) -> Option<Node> {
 }
 
 pub(super) fn receipt(n: &Node, m: &MsgRef, inactive:bool) -> Option<Node> {
-    if m.is_status || n.attr("category") == Some("peer") {
+    if n.attr("category")==Some("peer") {return None;}
+    let id = n.attr("id")?;
+    if m.is_status {
+        // Delivery does not mark a post viewed. Preserve the wire destination.
+        if m.from_me || id.is_empty() || !valid_status_sender(&m.author) {return None;}
+        let to=n.attr("from")?;
+        if to=="status@broadcast" && n.attr("participant")==Some(m.author.as_str()){
+            return Some(crate::pipeline::build_receipt(to,id,&m.author,""));
+        }
+        if n.tag=="status" && to==m.author {
+            return Some(crate::pipeline::build_receipt(to,id,to,""));
+        }
         return None;
     }
-    let id = n.attr("id")?;
     if m.from_me && !m.is_group {
         return Some(Node::new(
             "receipt",
@@ -46,14 +56,22 @@ pub(super) fn receipt(n: &Node, m: &MsgRef, inactive:bool) -> Option<Node> {
     ))
 }
 
-/// Status delivery has no ordinary chat receipt. Acknowledge transport
-/// separately from a user's explicit status view.
-pub(super) fn status_ack(n:&Node,m:&MsgRef,me:&str)->Option<Node>{
-    if !m.is_status || n.tag!="message" || n.attr("from")!=Some("status@broadcast") ||
-       n.attr("category")==Some("peer") || me.is_empty() {return None;}
-    let mut out=ack(n)?;
-    out.attrs.push(("from".into(),me.into()));
-    Some(out)
+#[test]
+fn separate_status_envelopes_are_routed_without_creating_chat_rows(){
+    for (from,author) in [("status@broadcast","12:2@lid"),("55:3@s.whatsapp.net","55:3@s.whatsapp.net")]{
+        let n=Node::new("status",vec![("from",from),("participant","12:2@lid"),("id","abc")]);
+        let m=crate::pipeline::decode_message_node(&n,"9@lid").unwrap();
+        assert!(m.is_status && !m.from_me && !m.is_group);
+        assert_eq!(m.chat_id,"status@broadcast");
+        assert_eq!(m.author,author);
+        let r=receipt(&n,&m,false).unwrap();
+        assert_eq!(r.attr("to"),Some(from));
+        assert_eq!(r.attr("type"),None);
+    }
+    for from in ["99@g.us","23@newsletter","garbage","9:3@lid","status@broadcast"]{
+        let n=Node::new("status",vec![("from",from),("id","abc")]);
+        assert!(crate::pipeline::decode_message_node(&n,"9@lid").is_none());
+    }
 }
 
 pub(super) fn stored(db: &Store, n: &Node, m: &MsgRef) -> bool {
@@ -70,13 +88,15 @@ pub(super) fn stored(db: &Store, n: &Node, m: &MsgRef) -> bool {
 fn status_delivery_is_not_a_view_and_does_not_match_another_sender() {
     let n=Node::new("message",vec![("from","status@broadcast"),("participant","12:2@lid"),("id","abc"),("type","media")]);
     let mut reference=crate::pipeline::decode_message_node(&n,"9@lid").unwrap();
-    let a=status_ack(&n,&reference,"9:3@s.whatsapp.net").unwrap();
-    assert_eq!(a.tag,"ack");
-    assert_eq!(a.attr("class"),Some("message"));
+    let a=receipt(&n,&reference,true).unwrap();
+    assert_eq!(a.tag,"receipt");
+    assert_eq!(a.attr("class"),Some("status"));
+    assert_eq!(a.attr("to"),Some("status@broadcast"));
     assert_eq!(a.attr("participant"),Some("12:2@lid"));
-    assert_eq!(a.attr("type"),Some("media"));
-    assert_eq!(a.attr("from"),Some("9:3@s.whatsapp.net"));
-    assert!(receipt(&n,&reference,false).is_none());
+    assert!(a.attr("type").is_none() && a.attr("t").is_none());
+    let viewed=crate::pipeline::build_receipt("status@broadcast","abc","12@lid","read");
+    assert_eq!(viewed.attr("class"),Some("status"));
+    assert_eq!(viewed.attr("type"),Some("read"));
     let db=Store::open(":memory:").unwrap();
     db.insert_message(&crate::store::MessageRow {
         id:"abc".into(),chat_id:"status@broadcast".into(),from_me:false,ts:1,body:"".into(),
@@ -191,4 +211,35 @@ fn offline_queue_requests_follow_on_batches_until_end() {
     sync.observe(&ib);
     sync.observe(&pending);
     assert!(!sync.active && sync.deadline.is_none());
+}
+
+/// Always acknowledge successful transport. Only withhold a user-facing
+/// delivery receipt on explicit opt-in for incoming direct messages.
+pub(super) fn confirmation(n:&Node,m:&MsgRef,thread:&str,flags:&crate::PrivacyFlags)->Option<Node>{
+    if !m.from_me && !m.is_group && !m.is_status && n.attr("category")!=Some("peer") &&
+       flags.transport_only(thread) {
+        return ack(n);
+    }
+    receipt(n,m,flags.inactive_for(thread))
+}
+
+#[test]
+fn receipt_default_and_per_chat_overrides_keep_transport_ack(){
+    let n=Node::new("message",vec![("from","45:1@lid"),("id","a")]);
+    let m=crate::pipeline::decode_message_node(&n,"9@lid").unwrap();
+    let mut flags=crate::PrivacyFlags::default();
+    flags.receipt_chats=Some([("*".into(),"read".into()),("45@lid".into(),"quiet".into()),
+        ("12@lid".into(),"delivery".into())].into());
+    let a=confirmation(&n,&m,"45@lid",&flags).unwrap();
+    assert_eq!(a.tag,"ack");
+    assert_eq!(a.attr("class"),Some("message"));
+    assert_eq!(a.attr("to"),Some("45:1@lid"));
+    assert!(!flags.reads_for("45@lid") && !flags.reads_for("12@lid"));
+    assert!(flags.reads_for("99@lid") && !flags.reads_for("status@broadcast"));
+    let d=confirmation(&n,&m,"12@lid",&flags).unwrap();
+    assert_eq!(d.tag,"receipt");
+    assert_eq!(d.attr("type"),None);
+    flags.receipt_chats=Some([("*".into(),"quiet".into())].into());
+    assert!(!flags.transport_only("45@g.us") && !flags.reads_for("45@g.us"));
+    assert!(flags.transport_only("99@lid"));
 }

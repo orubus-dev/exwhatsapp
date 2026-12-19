@@ -1,5 +1,6 @@
 package app.orubus.exwa.data
 
+import kotlinx.coroutines.flow.first
 import app.orubus.exwa.Accounts
 
 import android.content.Context
@@ -141,7 +142,7 @@ class ExwaPrefs(private val context: Context) {
 
     val linked: Flow<Boolean> = safeData.map { it[K.linked] ?: false }
     val phone: Flow<String> = safeData.map { it[K.phone] ?: "" }
-    val accent: Flow<String> = safeData.map { it[K.accent] ?: "blurple" }
+    val accent: Flow<String> = safeData.map { it[K.accent] ?: "whatsapp" }
     val darkMode: Flow<String> = safeData.map { it[K.darkMode] ?: "dark" }
     val uiMode: Flow<String> = safeData.map { it[K.uiMode] ?: "glass" }
     val wizardDone: Flow<Boolean> = safeData.map { it[K.wizardDone] ?: (Accounts.slot>1) }
@@ -160,12 +161,59 @@ class ExwaPrefs(private val context: Context) {
         fun get(key:String, chat:String="") = data.optString("$chat|$key","")
         fun on(key:String, chat:String="", default:Boolean=false) =
             get(key,chat).toBooleanStrictOrNull() ?: default
+        // The original setting belongs to ExWhatsApp. The iOS composer has its own layout.
+        fun composerKey(ios:Boolean=get("interface")=="ios")=if(ios)"iosRightControls" else "rightControls"
+        fun rightComposer(ios:Boolean=get("interface")=="ios")=on(composerKey(ios))
         fun concealed(chat:String) = on("locked",chat) || on("hidden",chat)
         fun quiet(chat:String) = on("ghost") || on("private",chat) || concealed(chat)
+        fun receiptMode(chat:String)=get("receipt",chat).ifBlank{get("everyone").ifBlank{"inactive"}}
+        fun receiptChats(vault:String):Map<String,String> {
+            if(on("ghost"))return emptyMap()
+            val allowed=setOf("quiet","read","delivery","inactive")
+            val fallback=get("everyone").takeIf{it in allowed}?:"inactive"
+            val modes=mutableMapOf<String,String>()
+            if(fallback!="inactive")modes["*"]=fallback
+            fun valid(id:String)=id.substringAfter('@',"") in setOf("lid","s.whatsapp.net") &&
+                id.substringBefore('@').let{it.length in 1..20 && it.all{c->c in '0'..'9'}}
+            val ids=data.keys().asSequence().map{it.substringBefore('|')}.filter(::valid).toMutableSet()
+            val hidden=runCatching{org.json.JSONArray(vault)}.getOrNull()?:return emptyMap()
+            for(i in 0 until hidden.length())hidden.optString(i).takeIf(::valid)?.let(ids::add)
+            for(id in ids){
+                val mode=if(quiet(id) || vault.contains(id))"inactive" else get("receipt",id)
+                if(mode in allowed && mode!=fallback)modes[id]=mode
+            }
+            return modes
+        }
         fun category(chat:String) = get("category",chat)
         fun muted(chat:String,sender:String) = on("mute:"+HistoryReader.base(sender),chat)
+        fun muteUntil(chat:String,legacy:Boolean=false):Long=
+            get("muteUntil",chat).toLongOrNull() ?: if(legacy || on("silence",chat))Long.MAX_VALUE else 0L
+        fun silenced(chat:String,legacy:Boolean=false,now:Long=System.currentTimeMillis())=
+            muteUntil(chat,legacy)>now || muteUntil("")>now
     }
     val options = safeData.map { it[K.options] ?: "{}" }.distinctUntilChanged().map { Options(it) }
+    // Used when the UI must keep the editor open on write failure.
+    suspend fun saveOption(key:String,value:String,chat:String="") {
+        context.dataStore.edit {
+            val obj=org.json.JSONObject(it[K.options] ?: "{}")
+            if(value.isEmpty())obj.remove("$chat|$key") else obj.put("$chat|$key",value)
+            it[K.options]=obj.toString()
+        }
+    }
+
+    suspend fun stageReply(chat:String,text:String):Boolean {
+        if(text.isBlank())return false
+        var saved=false
+        context.dataStore.edit { data->
+            val prior=data[draftKey(chat)] ?: data[legacyDraft(chat)]
+            if(prior.isNullOrBlank()){
+                data[draftKey(chat)]=text
+                saved=true
+            }
+        }
+        return saved
+    }
+
     suspend fun option(key:String,value:Any,chat:String="") {
         edit {
             val json=org.json.JSONObject(it[K.options] ?: "{}")
@@ -174,7 +222,7 @@ class ExwaPrefs(private val context: Context) {
         }
     }
     data class DeliveryPrivacy(val antiDelete:Boolean, val hideReceipts:Boolean, val presence:Boolean,
-        val keepStatus:Boolean,val anonymous:Boolean,val hideTyping:Boolean,val hideRecording:Boolean,val hidePlayed:Boolean,val inactive:Boolean)
+        val keepStatus:Boolean,val anonymous:Boolean,val hideTyping:Boolean,val hideRecording:Boolean,val hidePlayed:Boolean,val inactive:Boolean,val selective:Boolean,val receiptChats:Map<String,String>)
     val deliveryPrivacy = safeData.map { p ->
         val o=Options(p[K.options] ?: "{}")
         val ghost=o.on("ghost")
@@ -182,7 +230,14 @@ class ExwaPrefs(private val context: Context) {
             ghost || (p[K.ghostLastSeen] ?: true),o.on("keepStatus",default=true),
             ghost || o.on("anonymous",default=true),ghost || o.on("typing",default=true),
             ghost || o.on("recording",default=true),ghost || o.on("played",default=true),
-            ghost || o.on("inactive",default=true))
+            ghost || o.on("inactive",default=true),o.on("selective"),
+            if(o.on("selective"))o.receiptChats(p[K.vaultChats] ?: "[]") else emptyMap())
+    }
+    suspend fun privateRead(chat:String):Boolean {
+        val p=safeData.first()
+        val o=Options(p[K.options] ?: "{}")
+        return o.quiet(chat) || (p[K.vaultChats] ?: "[]").contains(chat) ||
+            if(o.on("selective")) !(chat.endsWith("@lid") || chat.endsWith("@s.whatsapp.net")) || o.receiptMode(chat)!="read" else (p[K.hideReceipts] ?: true)
     }
     val antiDelete: Flow<Boolean> = safeData.map { it[K.antiDelete] ?: true }
     val viewOnce: Flow<Boolean> = safeData.map { it[K.viewOnce] ?: true }
@@ -243,12 +298,14 @@ class ExwaPrefs(private val context: Context) {
     }
 
     suspend fun setLinked(v: Boolean, phone: String = "") {
+        if(!v)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){StatusQueue(context).use{it.clear()};Outbox(context).use{it.clear()};context.cacheDir.resolve(Accounts.scoped("status_art")).deleteRecursively(); Accounts.files(context).resolve("stickers").deleteRecursively();context.cacheDir.resolve(Accounts.scoped("portraits")).deleteRecursively();context.cacheDir.resolve(Accounts.scoped("playback")).deleteRecursively()}
         edit {
             it[K.linked] = v
             if (!v) {
                 it[K.aiEnabled]=false
                 val opts=org.json.JSONObject(it[K.options] ?: "{}")
                 opts.put("|business","false")
+                opts.keys().asSequence().filter { key -> key.endsWith("|receipt") || key=="|selective" || key=="|everyone" || key=="|statusAudience" || key.endsWith("|muteUntil") || key.startsWith("sticker:") }.toList().forEach { key -> opts.remove(key) }
                 it[K.options]=opts.toString()
                 it.remove(K.draftStatus)
                 it.remove(K.syncSummary)
@@ -279,6 +336,13 @@ class ExwaPrefs(private val context: Context) {
     suspend fun setUiTab(v: Int) { edit { it[K.uiTab] = v } }
 
     /** Per-chat composer draft, saved as the user types. */
+    val draftPreviews = safeData.map { prefs ->
+        prefs.asMap().entries.mapNotNull { (k,v) ->
+            if(k.name.startsWith("draft_v2_") && v is String && v.isNotBlank())
+                k.name.removePrefix("draft_v2_") to v.take(160).replace('\n',' ') else null
+        }.toMap()
+    }.distinctUntilChanged()
+
     fun chatDraft(chatId: String): Flow<String> =
         safeData.map { it[draftKey(chatId)] ?: it[legacyDraft(chatId)] ?: "" }
 
@@ -291,6 +355,7 @@ class ExwaPrefs(private val context: Context) {
     }
 
     /** Status composer draft. */
+    suspend fun clearSubmittedDraft(value:String){edit{if(it[K.draftStatus]==value)it.remove(K.draftStatus)}}
     suspend fun setStatusDraft(v: String) { edit { it[K.draftStatus] = v } }
 
     /** Persist the pairing attempt so it survives the app going to the background. */

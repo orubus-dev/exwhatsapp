@@ -13,10 +13,19 @@ import java.util.Date
 
 internal fun sharedActivity(data:JSONObject, chat:String, now:Long):String? {
     if(!CallWire.direct(chat) || data.optString("chatId")!=chat)return null
-    if(data.optBoolean("online")) return "Online"
+    if(data.optBoolean("online")) return "online"
     val seconds=data.optLong("last")
     if(seconds !in 1..(now/1000))return ""
-    return "Last seen "+DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(seconds*1000))
+    val zone=java.time.ZoneId.systemDefault()
+    val day=java.time.Instant.ofEpochSecond(seconds).atZone(zone).toLocalDate()
+    val today=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val date=Date(seconds*1000)
+    val label=when(day){
+        today->"today"
+        today.minusDays(1)->"yesterday"
+        else->DateFormat.getDateInstance(DateFormat.MEDIUM).format(date)
+    }
+    return "last seen "+label+" at "+DateFormat.getTimeInstance(DateFormat.SHORT).format(date)
 }
 
 @Composable
@@ -24,10 +33,12 @@ internal fun contactActivity(chat:String,enabled:Boolean):String {
     if(!enabled || !CallWire.direct(chat)) return ""
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var label by remember(chat){mutableStateOf("")}
+    var transient by remember(chat){mutableStateOf("")}
     LaunchedEffect(chat,lifecycle){
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             label=""
             var expiry:Job?=null
+            var timeout:Job?=null
             launch(start=CoroutineStart.UNDISPATCHED) {
                 CoreBus.events.collect {event->
                     val data=event.optJSONObject("data") ?:return@collect
@@ -35,10 +46,20 @@ internal fun contactActivity(chat:String,enabled:Boolean):String {
                         "presence.contact"->{
                             val text=sharedActivity(data,chat,System.currentTimeMillis()) ?: return@collect
                             label=text
+                            if(text!="online")transient=""
                             expiry?.cancel()
                             expiry=launch {delay(90000);label=""}
                         }
-                        "connection.state"->if(data.optString("state")!="open") label=""
+                        "presence.activity"->if(data.optString("chatId")==chat){
+                            timeout?.cancel()
+                            transient=when(data.optString("state")){
+                                "typing"->"typing…"
+                                "recording"->"recording audio…"
+                                else->""
+                            }
+                            timeout=launch{delay(7000);transient=""}
+                        }
+                        "connection.state"->if(data.optString("state")!="open"){label="";transient=""}
                     }
                 }
             }
@@ -47,8 +68,8 @@ internal fun contactActivity(chat:String,enabled:Boolean):String {
                     val result=runCatching {CoreBus.request("presence.watch",JSONObject().put("chatId",chat))}
                     delay(if(result.getOrNull()?.optBoolean("ok")==true)60000 else 15000)
                 }
-            } finally {label=""}
+            } finally {label="";transient=""}
         }
     }
-    return label
+    return transient.ifBlank{label}
 }

@@ -1,0 +1,536 @@
+package app.orubus.exwa.ui.screens
+
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.border
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.LazyRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.orubus.exwa.data.*
+import app.orubus.exwa.ui.components.*
+import app.orubus.exwa.ui.theme.LocalPal
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import java.io.File
+
+@Composable
+internal fun ChatPattern(){
+    val color=LocalPal.current.text.copy(alpha=if(LocalPal.current.dark).078f else .084f)
+    Canvas(Modifier.fillMaxSize()) {
+        val step=36.dp.toPx()
+        val pen=Stroke(1.dp.toPx())
+        for(i in 0..(size.width/step).toInt()+1) for(j in 0..(size.height/step).toInt()+1) {
+            val center=Offset((i+if(j%2==0).15f else .65f)*step,(j+.3f)*step)
+            val r=step*(.21f+((i*3+j*7)%4)*.034f)
+            rotate((i*71+j*37)%90-45f,center) {
+                when((i*i+3*j+i*j+2*i)%8){
+                    0 -> {
+                        drawCircle(color,r,center,style=pen)
+                        drawArc(color,20f,140f,false,center-Offset(r*.55f,r*.5f),Size(r*1.1f,r*1.1f),style=pen)
+                        for(x in listOf(-.38f,.38f))drawCircle(color,r*.12f,center+Offset(r*x,-r*.28f))
+                    }
+                    1 -> {
+                        drawRoundRect(color,center-Offset(r,r*.7f),Size(r*2,r*1.4f),androidx.compose.ui.geometry.CornerRadius(r*.27f),style=pen)
+                        for(x in listOf(-1f,1f))drawLine(color,center+Offset(x*r,-.6f*r),center+Offset(0f,r*.15f),pen.width)
+                    }
+                    2 -> {
+                        drawCircle(color,r*.76f,center,style=pen)
+                        drawOval(color,center-Offset(r*1.35f,r*.31f),Size(r*2.7f,r*.62f),style=pen)
+                    }
+                    3 -> {
+                        for(x in 0..2)rotate(60f*x,center){drawLine(color,center-Offset(0f,r),center+Offset(0f,r),pen.width)}
+                    }
+                    4 -> {
+                        drawRoundRect(color,center-Offset(r,.77f*r),Size(2*r,r*1.54f),androidx.compose.ui.geometry.CornerRadius(r*.24f),style=pen)
+                        drawCircle(color,r*.44f,center,style=pen)
+                        drawCircle(color,r*.10f,center+Offset(.68f*r,-.46f*r))
+                    }
+                    5 -> {
+                        for(x in listOf(-.43f,.43f))drawCircle(color,.29f*r,center+Offset(x*r,r*.5f))
+                        for(x in listOf(-.19f,.67f))drawLine(color,center+Offset(x*r,r*.5f),center+Offset(x*r,-r*.8f),pen.width)
+                        drawLine(color,center-Offset(r*.19f,r*.8f),center+Offset(r*.67f,-r*.8f),pen.width)
+                    }
+                    6 -> {
+                        drawArc(color,-35f,260f,false,center-Offset(r,r),Size(2*r,2*r),style=pen)
+                        drawCircle(color,r*.45f,center,style=pen)
+                    }
+                    else->{
+                        drawCircle(color,r*.78f,center,style=pen)
+                        drawLine(color,center,center+Offset(r*.48f,0f),pen.width)
+                        drawLine(color,center,center-Offset(0f,r*.51f),pen.width)
+                    }
+                }
+                drawCircle(color,1.6.dp.toPx(),center+Offset(step*.37f,step*.26f))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close:()->Unit,poll:(()->Unit)?){
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val ios=LocalIos.current
+    var browse by remember{mutableStateOf(camera)}
+    var hd by remember{mutableStateOf(false)}
+    val gallery=remember{GalleryState()}
+    var film by remember{mutableStateOf(false)}
+    var once by remember {mutableStateOf(false)}
+    var original by remember{mutableStateOf(false)}
+    var copied by remember{mutableStateOf(0L)}
+    var document by remember {mutableStateOf(false)}
+    var file by remember {mutableStateOf<File?>(null)}
+    var selected by remember {mutableStateOf(listOfNotNull(pasted))}
+    var index by remember {mutableIntStateOf(0)}
+    var caption by remember {mutableStateOf(draft)}
+    var busy by remember {mutableStateOf(false)}
+    fun cancel(){file?.delete();close()}
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){
+        busy=false
+        val files=it.distinct().filter{u->u.scheme=="content"}
+        if(files.isEmpty()){if(!browse)cancel()} else {selected=files;index=0}
+    }
+    val take=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){
+        busy=false
+        if(!it){file?.delete();file=null;selected=emptyList();if(!browse)cancel()}
+    }
+    val record=rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()){
+        busy=false
+        if(!it){file?.delete();file=null;selected=emptyList();if(!browse)cancel()}
+    }
+    fun takePhoto(){
+        busy=true
+        runCatching {
+            val dir=File(ctx.cacheDir,"captures").apply{mkdirs()}
+            dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000L}?.forEach{it.delete()}
+            val temp=File.createTempFile("capture-",if(film)".mp4" else ".jpg",dir)
+            file=temp
+            val dest=androidx.core.content.FileProvider.getUriForFile(ctx,ctx.packageName+".fileprovider",temp)
+            selected=listOf(dest)
+            if(film)record.launch(dest) else take.launch(dest)
+        }.onFailure {ctx.notice("No camera available.");cancel()}
+    }
+    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){
+        if(it)takePhoto() else {ctx.notice("Allow camera access to take a photo.");cancel()}
+    }
+    fun capture(video:Boolean=false){
+        film=video
+        busy=true
+        if(ctx.checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED) takePhoto()
+        else permission.launch(android.Manifest.permission.CAMERA)
+    }
+    fun returnToGallery(){
+        if(!browse){cancel();return}
+        file?.delete();file=null;selected=emptyList();index=0
+        caption="";original=false;once=false;document=false
+    }
+    fun dismiss(){
+        if(busy)return
+        if(browse && selected.isNotEmpty())returnToGallery()
+        else if(browse && !camera)browse=false else cancel()
+    }
+    val captions=remember{mutableStateMapOf<Uri,String>()}
+    fun submit(visual:Boolean){
+        if(busy || selected.isEmpty())return
+        busy=true
+        scope.launch{
+            try {
+                while(selected.isNotEmpty()){
+                    copied=0L
+                    val item=Uploads.stage(ctx,selected.first(),if(visual && !original)captions[selected.first()] ?: caption else "",
+                        once && visual && !original,if(document || original)"document" else "",hd=hd){copied=it}
+                    Uploads.queue(ctx,to,item)
+                    selected=selected.drop(1);index=0
+                    caption=""
+                }
+                ctx.notice("Added to outbox")
+                cancel()
+            }catch(e:Exception){
+                ctx.notice(if(e is IllegalArgumentException && (e.message?.startsWith("Choose")==true || e.message?.startsWith("Free up")==true))e.message!! else "Couldn’t attach this file. Check its format and size.")
+            }finally{busy=false}
+        }
+
+    }
+    val current=selected.getOrNull(index)
+    val typeNow=remember(current){current?.let{runCatching{ctx.contentResolver.getType(it)}.getOrNull()}.orEmpty()}
+    if(ios && !document && current!=null && (typeNow.startsWith("image/") || typeNow.startsWith("video/"))){
+        fun leave(){
+            if(!busy){captions.clear();returnToGallery()}
+        }
+        MediaWindow({leave()}){
+            val controls=Color.White.copy(.16f)
+            val note=captions[current]?:caption
+            val short=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<480
+            Column(Modifier.fillMaxSize().background(Color(0xff141920)).safeDrawingPadding().imePadding()){
+                Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconButton(enabled=!busy,onClick={leave()}){Icon(Icons.Filled.Close,"Back",tint=Color.White)}
+                    Text(if(selected.size==1)if(typeNow.startsWith("image"))"Photo" else "Video" else (index+1).toString()+" of "+selected.size,
+                        Modifier.weight(1f),color=Color.White,fontSize=14.sp,maxLines=1)
+                    if(typeNow.startsWith("image") && !original)IconButton(enabled=!busy,onClick={hd=!hd;ctx.notice(if(hd)"HD photos" else "Standard photos")}){
+                        Icon(Icons.Filled.Hd,"HD photos",tint=if(hd)MaterialTheme.colorScheme.primary else Color.White)
+                    }
+                    if(selected.size>1)IconButton(enabled=!busy,onClick={
+                        captions.remove(current);selected=selected.filterNot{it==current};index=index.coerceAtMost(selected.lastIndex)
+                    }){Icon(Icons.Filled.DeleteOutline,"Remove from selection",tint=Color.White)}
+                    Box{
+                        var more by remember{mutableStateOf(false)}
+                        IconButton(enabled=!busy,onClick={more=true}){Icon(Icons.Filled.MoreHoriz,"Quality and sending options",tint=Color.White)}
+                        DropdownMenu(expanded=more,onDismissRequest={more=false}){
+                            DropdownMenuItem(enabled=captions.values.all{it.isBlank()} && caption.isBlank(),text={
+                                Text(if(original)"Send as media" else "Send original as document")
+                            },onClick={original=!original;once=false;more=false})
+                            if(!original && selected.size==1)DropdownMenuItem(text={Text(if(once)"Turn off view once" else "View once")},
+                                onClick={once=!once;more=false})
+                        }
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                    if(typeNow.startsWith("image/"))coil.compose.AsyncImage(current,"Photo preview",Modifier.fillMaxSize(),
+                        contentScale=androidx.compose.ui.layout.ContentScale.Fit)
+                    else key(current){PickedVideo(current,Modifier.fillMaxSize())}
+                }
+                if(busy){
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Preparing · "+android.text.format.Formatter.formatFileSize(ctx,copied),Modifier.padding(16.dp),color=Color.White)
+                }else{
+                    if(selected.size>1)LazyRow(Modifier.fillMaxWidth().padding(6.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                        items(selected.size){n->
+                            Box(Modifier.size(if(short)34.dp else 54.dp).clip(RoundedCornerShape(7.dp))
+                                .border(if(n==index)2.dp else 0.dp,if(n==index)Color.White else Color.Transparent,RoundedCornerShape(7.dp))
+                                .clickable{index=n},contentAlignment=Alignment.BottomEnd){
+                                coil.compose.AsyncImage(selected[n],null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+                                Text((n+1).toString(),Modifier.background(Color.Black.copy(.7f),CircleShape).padding(horizontal=5.dp),
+                                    color=Color.White,fontSize=10.sp)
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal=9.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){
+                        if(original)Text("Original as document",Modifier.weight(1f),color=Color.White,fontSize=14.sp)
+                        else Row(Modifier.weight(1f).background(controls,RoundedCornerShape(22.dp)).padding(start=14.dp,end=4.dp),
+                            verticalAlignment=Alignment.CenterVertically){
+                            androidx.compose.foundation.text.BasicTextField(note,{captions[current]=it.take(4096)},
+                                Modifier.weight(1f).heightIn(min=42.dp).padding(vertical=9.dp),maxLines=if(short)1 else 3,
+                                textStyle=LocalTextStyle.current.copy(color=Color.White,fontSize=14.sp,lineHeight=18.sp),
+                                cursorBrush=androidx.compose.ui.graphics.SolidColor(Color.White),
+                                decorationBox={edit->Box(contentAlignment=Alignment.CenterStart){
+                                    if(note.isEmpty())Text("Add a caption…",color=Color.White.copy(.72f),fontSize=14.sp,maxLines=1)
+                                    edit()
+                                }})
+                            if(selected.size==1)IconButton(onClick={once=!once}){
+                                Icon(Icons.Filled.LooksOne,if(once)"Turn off view once" else "View once",
+                                    tint=if(once)MaterialTheme.colorScheme.primary else Color.White)
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box{
+                            IconButton(modifier=Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary,CircleShape),
+                                onClick={submit(true)}){Icon(Icons.Filled.Send,"Send",tint=MaterialTheme.colorScheme.onPrimary)}
+                            if(selected.size>1)Text(selected.size.toString(),Modifier.align(Alignment.TopEnd).offset(x=3.dp,y=(-6).dp)
+                                .background(Color(0xff162329),CircleShape).padding(horizontal=5.dp),fontSize=10.sp,lineHeight=14.sp,color=Color.White)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    ModalBottomSheet(onDismissRequest={if(!busy)cancel()},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        containerColor=if(ios && LocalPal.current.dark)Color(0xff161618) else MaterialTheme.colorScheme.surface,
+        shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp)) {
+        val sheetView=androidx.compose.ui.platform.LocalView.current
+        val immersive=LocalImmersive.current
+        LaunchedEffect(sheetView,immersive){
+            var view:android.view.View?=sheetView
+            while(view!=null){
+                val dialog=view as? androidx.compose.ui.window.DialogWindowProvider
+                if(dialog!=null){edgeWindow(dialog.window,immersive);break}
+                view=view.parent as? android.view.View
+            }
+        }
+        if(browse && selected.isEmpty() && !busy){
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.82f).navigationBarsPadding()){
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.SpaceBetween){
+                    IconButton(onClick={if(gallery.folder!=null)gallery.folder=null else dismiss()}){
+                        Icon(if(gallery.folder!=null)Icons.Filled.ChevronLeft else Icons.Filled.Close,"Back")
+                    }
+                    val folder=gallery.folder
+                    if(folder!=null)Text(folder.album?.name.orEmpty(),Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    else Row(Modifier.background(LocalPal.current.pill,CircleShape).padding(3.dp)){
+                        listOf("Photos","Albums").forEachIndexed{i,label->
+                            val active=gallery.albums==(i==1)
+                            Text(label,Modifier.clip(CircleShape).background(if(active)LocalPal.current.text.copy(.14f) else Color.Transparent)
+                                .clickable{gallery.show(i==1)}.padding(horizontal=10.dp,vertical=6.dp),
+                                fontSize=12.sp,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                    IconButton(onClick={hd=!hd;ctx.notice(if(hd)"HD photos" else "Standard photos")}){
+                        Icon(Icons.Filled.Hd,"HD photos",tint=if(hd)MaterialTheme.colorScheme.primary else LocalPal.current.text)
+                    }
+                }
+                if(!gallery.albums)Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly){
+                    TextButton(onClick={capture()}){LineSymbol("camera",LocalPal.current.text,modifier=Modifier.size(20.dp));Text(" Photo",fontSize=12.sp)}
+                    TextButton(onClick={capture(true)}){LineSymbol("video",LocalPal.current.text,modifier=Modifier.size(20.dp));Text(" Video",fontSize=12.sp)}
+                    TextButton(onClick={
+                        busy=true
+                        runCatching{picker.launch(arrayOf("image/*","video/*"))}.onFailure{busy=false;ctx.notice("File picker unavailable.")}
+                    }){Text("Files",fontSize=12.sp)}
+                }
+                RecentPhotos(true,state=gallery,chatGrid=true){selected=it;index=0;document=false}
+            }
+            return@ModalBottomSheet
+        }
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=if(ios && selected.isEmpty())8.dp else 20.dp).padding(bottom=24.dp)) {
+            if(selected.isNotEmpty()) Text("Preview",fontSize=21.sp,fontWeight=FontWeight.Bold)
+            val picked=selected.getOrNull(index)
+            if(busy) {
+                if(copied>0L)Text("Preparing file · "+android.text.format.Formatter.formatFileSize(ctx,copied))
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical=20.dp))
+            }
+            else if(picked==null){
+                if(!ios)RecentPhotos{selected=it;index=0;document=false}
+                val buttons=listOf("Photos" to Icons.Filled.PhotoLibrary,"Camera" to Icons.Filled.PhotoCamera,"Paste" to Icons.Filled.ContentPaste,
+                    "Video" to Icons.Filled.Videocam,"Document" to Icons.Filled.Description,"Audio" to Icons.Filled.Headphones)+
+                    if(poll==null)emptyList() else listOf("Reply poll" to Icons.Filled.Poll)
+                val columns=if(ios)4 else 3
+                val actions=if(ios)buttons+("Albums" to Icons.Filled.PhotoAlbum) else buttons
+                actions.chunked(columns).forEach { line->
+                    Row(Modifier.fillMaxWidth()) {
+                        line.forEach{(label,icon)->
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable{
+                                when(label){
+                                    "Camera"->capture()
+                                    "Albums"->{gallery.show(true);browse=true}
+                                    "Photos"->if(ios){gallery.show(false);browse=true}else{
+                                        document=false;busy=true
+                                        runCatching{picker.launch(arrayOf("image/*"))}.onFailure{ctx.notice("File picker unavailable.");cancel()}
+                                    }
+                                    "Paste"->{
+                                        val clip=ctx.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+                                        val uri=clip?.takeIf{it.itemCount>0 && it.description.hasMimeType("image/*")}?.getItemAt(0)?.uri
+                                        if(uri?.scheme=="content") selected=listOf(uri) else ctx.notice("Copy an image first.")
+                                    }
+                                    "Reply poll"->{close();poll?.invoke()}
+                                    else->{
+                                        document=label=="Document";busy=true
+                                        runCatching{picker.launch(arrayOf(when(label){"Photos"->"image/*";"Video"->"video/*";"Audio"->"audio/*";else->"*/*"}))}
+                                            .onFailure{ctx.notice("File picker unavailable.");cancel()}
+                                    }
+                                }
+                            }.padding(vertical=if(ios)9.dp else 16.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                                val hue=androidx.compose.ui.graphics.Color(when(label){
+                                    "Photos"->0xFF287BF5;"Camera"->0xFF555A65;"Paste"->0xFF00A675
+                                    "Video"->0xFFE14E72;"Document"->0xFF7464D9;"Audio"->0xFFED8429
+                                    else->0xFF1498BA
+                                })
+                                if(ios)Icon(icon,null,Modifier.size(50.dp,34.dp).background(LocalPal.current.text.copy(.09f),CircleShape)
+                                    .padding(5.dp),tint=if(label=="Camera")LocalPal.current.text else hue)
+                                else Icon(icon,null,Modifier.size(50.dp).background(hue,CircleShape).padding(12.dp),tint=Color.White)
+                                Spacer(Modifier.height(6.dp))
+                                Text(if(ios && label=="Reply poll")"Poll" else label,fontSize=if(ios)10.sp else 14.sp,
+                                    lineHeight=if(ios)13.sp else 18.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
+                        repeat(columns-line.size){Spacer(Modifier.weight(1f))}
+                    }
+                }
+                if(ios)Box(Modifier.fillMaxWidth().height(240.dp)){RecentPhotos(true,chatGrid=true){selected=it;index=0;document=false}}
+            }else{
+                if(selected.size>1) {
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                        IconButton(enabled=index>0,onClick={index--}){Icon(Icons.Filled.ChevronLeft,"Previous file")}
+                        Text("File "+(index+1)+" of "+selected.size)
+                        IconButton(enabled=index<selected.lastIndex,onClick={index++}){Icon(Icons.Filled.ChevronRight,"Next file")}
+                        IconButton(onClick={
+                            selected=selected.filterNot{it==picked}
+                            index=index.coerceAtMost(selected.lastIndex)
+                        }){Icon(Icons.Filled.DeleteOutline,"Remove from selection")}
+                    }
+                }
+                val type=remember(picked){runCatching{ctx.contentResolver.getType(picked)}.getOrNull()?:"application/octet-stream"}
+                if(type.startsWith("image/"))coil.compose.AsyncImage(picked,"Photo preview",Modifier.fillMaxWidth().height(215.dp))
+                else if(type.startsWith("video/") && !document)PickedVideo(picked)
+                else {
+                    val name by produceState(type,picked) {
+                        value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching{ctx.contentResolver.query(picked,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                null,null,null)?.use {if(it.moveToFirst())it.getString(0) else null}}.getOrNull()?:type
+                        }
+                    }
+                    Text(name,Modifier.padding(vertical=14.dp),maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
+                val visual=!document && (type.startsWith("image/") || type.startsWith("video/"))
+                if(visual && !once && caption.isBlank())Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(original,{original=it})
+                    Text(if(selected.size==1)"Send original as a document" else "Send originals as documents")
+                }
+                if(visual && !original && selected.size==1)Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(once,{once=it});Text("View once")
+                }
+                if(visual && !original)OutlinedTextField(caption,{caption=it},Modifier.fillMaxWidth(),label={Text("Caption")},maxLines=4)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                    TextButton(onClick={returnToGallery()}){Text(if(browse)"Back" else "Cancel")}
+                    Button(onClick={
+                        submit(visual)
+                    }){Text(if(selected.size>1)"Send "+selected.size else "Send")}
+                }
+            }
+        }
+    }
+}
+
+internal fun sharedType(types:List<String>):String {
+    if(types.isEmpty() || types.any{ !it.contains('/') })return "*/*"
+    if(types.distinct().size==1)return types.first()
+    val main=types.map{it.substringBefore('/')}.distinct()
+    return if(main.size==1)main.first()+"/*" else "*/*"
+}
+
+internal fun <T> toggleMedia(items:List<T>,entry:T):List<T> =
+    if(entry in items)items-entry else items+entry
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun RecentPhotos(gallery:Boolean=false,existing:List<Uri> = emptyList(),state:GalleryState=remember{GalleryState()},chatGrid:Boolean=false,select:(List<Uri>)->Unit){
+    var chosen by remember{mutableStateOf(existing)}
+    val haptic=androidx.compose.ui.platform.LocalHapticFeedback.current
+    androidx.activity.compose.BackHandler(enabled=chosen.isNotEmpty()){chosen=emptyList()}
+    val ctx=LocalContext.current
+    val level=android.os.Build.VERSION.SDK_INT
+    val perms=when{
+        level>=34->arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES,android.Manifest.permission.READ_MEDIA_VIDEO,android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        level>=33->arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES,android.Manifest.permission.READ_MEDIA_VIDEO)
+        else->arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    fun allowed()=perms.any{ctx.checkSelfPermission(it)==android.content.pm.PackageManager.PERMISSION_GRANTED}
+    var access by remember{mutableStateOf(allowed())}
+    var resumed by remember{mutableStateOf(false)}
+    val ask=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){access=allowed();state.invalidate()}
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME){access=allowed();if(resumed)state.invalidate();resumed=true}
+    if(!access){
+        TextButton(onClick={ask.launch(perms)}){Text("Show recent photos and videos")}
+        return
+    }
+    val page=state.current
+    val data=page.items
+    val browsing=gallery && state.albums && state.folder==null
+    if(gallery && state.albums)androidx.activity.compose.BackHandler{
+        if(state.folder!=null)state.folder=null else state.show(false)
+    }
+    val nearEnd by remember(page){derivedStateOf{
+        val last=if(gallery)page.grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+            else page.rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+        data.isEmpty() || (last?:0)>=data.size-24
+    }}
+    LaunchedEffect(page,page.retry,nearEnd,data.size,browsing){
+        if(!nearEnd || browsing || !page.more || page.failure)return@LaunchedEffect
+        try{
+            val entries=galleryPage(ctx,page.album?.key,data.lastOrNull())
+            page.more=entries.size==PAGE_SIZE
+            data.addAll(entries)
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+         catch(_:Exception){page.failure=true}
+    }
+    @Composable fun cell(item:GalleryEntry){
+        val (uri,video)=item
+        val order=chosen.indexOf(uri)+1
+        val green=Color(0xff00a96e)
+        val shape=RoundedCornerShape(if(gallery)0.dp else 10.dp)
+        Box((if(gallery)Modifier.fillMaxWidth().aspectRatio(1f) else Modifier.size(100.dp))
+            .clip(shape).background(LocalPal.current.pill)
+            .semantics{stateDescription=if(order>0)"Selected "+order+" of "+chosen.size else "Not selected"}
+            .combinedClickable(onLongClickLabel="Select multiple",onLongClick={
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                chosen=toggleMedia(chosen,uri)
+            },onClick={if(chosen.isEmpty())select(listOf(uri)) else chosen=toggleMedia(chosen,uri)})){
+            if(video){
+                val thumbnail by produceState<android.graphics.Bitmap?>(null,uri){
+                    value=withContext(Dispatchers.IO){runCatching{
+                        if(level>=29)ctx.contentResolver.loadThumbnail(uri,android.util.Size(300,300),null)
+                        else android.provider.MediaStore.Video.Thumbnails.getThumbnail(ctx.contentResolver,
+                            android.content.ContentUris.parseId(uri),android.provider.MediaStore.Video.Thumbnails.MINI_KIND,null)
+                    }.getOrNull()}
+                }
+                coil.compose.AsyncImage(thumbnail,"Video",Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+                Row(Modifier.align(Alignment.BottomStart).padding(4.dp).background(Color.Black.copy(.55f),RoundedCornerShape(5.dp))
+                    .padding(horizontal=4.dp,vertical=1.dp),verticalAlignment=Alignment.CenterVertically){
+                    Icon(Icons.Filled.Videocam,"Select video",Modifier.size(16.dp),tint=Color.White)
+                    item.seconds.takeIf{it>0}?.let{sec->Text(" %d:%02d".format(sec/60,sec%60),color=Color.White,fontSize=12.sp)}
+                }
+            }else coil.compose.AsyncImage(uri,"Select photo",Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+            if(order>0)Box(Modifier.fillMaxSize().background(Color.White.copy(.47f)))
+            if(chosen.isNotEmpty())Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(27.dp)
+                .background(if(order>0)green else Color.Black.copy(.32f),CircleShape).border(1.5.dp,Color.White,CircleShape),
+                contentAlignment=Alignment.Center){
+                if(order>0)Text(order.toString(),color=Color.White,fontSize=if(order<100)13.sp else 10.sp,fontWeight=FontWeight.Bold)
+            }
+        }
+    }
+    Column(if(gallery)Modifier.fillMaxSize() else Modifier.fillMaxWidth()){
+        if(!browsing && page.failure)TextButton(onClick={page.failure=false;page.retry++}){Text("Retry loading media")}
+        if(browsing)AlbumBrowser(state,Modifier.fillMaxWidth().weight(1f))
+        else if(gallery)LazyVerticalGrid(state=page.grid,columns=GridCells.Fixed(if(chatGrid && LocalIos.current)4 else 3),horizontalArrangement=Arrangement.spacedBy(2.dp),
+            verticalArrangement=Arrangement.spacedBy(2.dp),modifier=Modifier.fillMaxWidth().weight(1f)){
+            items(data,key={it.id}){cell(it)}
+        }else if(data.isNotEmpty())LazyRow(state=page.rail,horizontalArrangement=Arrangement.spacedBy(4.dp),modifier=Modifier.fillMaxWidth().height(104.dp)){
+            items(data,key={it.id}){cell(it)}
+        }
+        if(chosen.isNotEmpty()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick={chosen=emptyList()}){Text("Clear")}
+                Text(chosen.size.toString()+" selected",Modifier.weight(1f),textAlign=androidx.compose.ui.text.style.TextAlign.Center,
+                    color=if(gallery)Color.White else LocalPal.current.text,fontSize=14.sp)
+                Button(onClick={select(chosen)}){Text("Next")}
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PickedVideo(uri:Uri,modifier:Modifier=Modifier.fillMaxWidth().height(208.dp)){
+    val ctx=LocalContext.current
+    val still by produceState<android.graphics.Bitmap?>(null,uri){
+        value=withContext(Dispatchers.IO){runCatching{
+            val reader=android.media.MediaMetadataRetriever()
+            try{
+                reader.setDataSource(ctx,uri)
+                reader.getScaledFrameAtTime(0,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,720,720)
+            }finally{reader.release()}
+        }.getOrNull()}
+    }
+    Box(modifier.background(LocalPal.current.pill,RoundedCornerShape(16.dp)),contentAlignment=Alignment.Center){
+        if(still!=null)coil.compose.AsyncImage(still,"Video preview",Modifier.fillMaxSize())
+        else Text("MP4 video selected")
+    }
+}

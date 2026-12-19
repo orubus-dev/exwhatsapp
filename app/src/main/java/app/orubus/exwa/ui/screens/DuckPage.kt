@@ -1,0 +1,159 @@
+package app.orubus.exwa.ui.screens
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.webkit.*
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import app.orubus.exwa.Accounts
+
+private const val home="https://duck.ai/"
+internal fun duckTrusted(uri:Uri):Boolean=uri.scheme=="https" &&
+    uri.encodedAuthority in setOf("duck.ai","duckduckgo.com","www.duckduckgo.com")
+
+// Each account's Activity runs in a separate process. Chromium must never
+// open another account's profile, even if initialisation has already failed.
+private object DuckProfile{
+    val ready by lazy {
+        Build.VERSION.SDK_INT>=28 && runCatching {
+            WebView.setDataDirectorySuffix("duck_slot_"+Accounts.slot)
+        }.isSuccess
+    }
+}
+
+@Composable
+internal fun DuckPage(draft:String,change:(String)->Unit){
+    val context=LocalContext.current
+    var opened by remember{mutableStateOf(false)}
+    val external=LocalUriHandler.current
+    fun browser(){runCatching{external.openUri(home)}.onFailure{context.notice("Browser unavailable")}}
+    if(!opened){
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(15.dp)){
+            Spacer(Modifier.height(16.dp))
+            CompanionFace(Modifier.size(104.dp))
+            Text(if(draft.isBlank())"Chat with Duck.ai" else "Review your draft",style=MaterialTheme.typography.headlineSmall)
+            if(draft.isNotBlank()){
+                OutlinedTextField(draft,{change(it.take(4000))},Modifier.fillMaxWidth(),maxLines=6)
+                Text("Copy only the details you want to paste into Duck.ai.")
+                OutlinedButton(onClick={
+                    val clip=ClipData.newPlainText("Draft",draft)
+                    clip.description.extras=android.os.PersistableBundle().apply{putBoolean("android.content.extra.IS_SENSITIVE",true)}
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                    context.notice("Draft copied")
+                }){Text("Copy draft")}
+            }else Text("Use Duck.ai directly on this phone. Choose New Image or voice mode there when available.",
+                color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick={opened=true}){Text("Open Duck.ai")}
+        }
+        return
+    }
+    var reload by remember{mutableIntStateOf(0)}
+    var loading by remember(reload){mutableStateOf(true)}
+    var failed by remember(reload){mutableStateOf(false)}
+    var pending by remember{mutableStateOf<PermissionRequest?>(null)}
+    var mic by remember{mutableStateOf(false)}
+    var resumed by remember{mutableStateOf(true)}
+    var linkedView by remember{mutableStateOf<WebView?>(null)}
+    fun decide(allow:Boolean){
+        val request=pending?:return
+        pending=null
+        val current=linkedView?.url?.let(Uri::parse)
+        if(allow && resumed && current!=null && duckTrusted(current) && request.origin.encodedAuthority==current.encodedAuthority){
+            mic=true
+            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+        }else request.deny()
+    }
+    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){decide(it)}
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME){resumed=true;linkedView?.onResume()}
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE){resumed=false;linkedView?.onPause()}
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP){decide(false);if(mic){opened=false;mic=false}}
+    BackHandler{
+        val v=linkedView
+        if(v!=null && v.canGoBack())v.goBack() else opened=false
+    }
+    if(pending!=null)AlertDialog(onDismissRequest={decide(false)},title={Text("Voice chat")},
+        text={Text("Allow Duck.ai to use your microphone during this session?")},
+        confirmButton={TextButton(onClick={
+            if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)decide(true)
+            else permission.launch(Manifest.permission.RECORD_AUDIO)
+        }){Text("Allow")}},dismissButton={TextButton(onClick={decide(false)}){Text("Cancel")}})
+    val view=remember(reload){
+        if(!DuckProfile.ready)null else runCatching{WebView(context)}.getOrNull()
+    }
+    if(view==null || failed){
+        Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Text("Duck.ai couldn’t load in this window.")
+            OutlinedButton(onClick={reload++}){Text("Retry")}
+            TextButton(onClick={browser()}){Text("Open Duck.ai in browser")}
+        }
+        return
+    }
+    DisposableEffect(view){
+        linkedView=view
+        onDispose{
+            decide(false)
+            linkedView=null
+            view.stopLoading()
+            view.webChromeClient=null
+            view.webViewClient=WebViewClient()
+            view.destroy()
+        }
+    }
+    Column(Modifier.fillMaxSize()){
+        if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+        AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={
+            view.apply{
+                settings.apply{
+                    javaScriptEnabled=true
+                    domStorageEnabled=true
+                    allowContentAccess=false
+                    allowFileAccess=false
+                    setGeolocationEnabled(false)
+                    mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                }
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this,false)
+                webViewClient=object:WebViewClient(){
+                    override fun shouldOverrideUrlLoading(v:WebView,req:WebResourceRequest):Boolean=
+                        req.isForMainFrame && !duckTrusted(req.url)
+                    override fun onPageStarted(v:WebView,url:String,icon:android.graphics.Bitmap?){
+                        if(!duckTrusted(Uri.parse(url))){v.stopLoading();failed=true}
+                        loading=true
+                    }
+                    override fun onPageFinished(v:WebView,url:String){loading=false}
+                    override fun onReceivedError(v:WebView,req:WebResourceRequest,e:WebResourceError){
+                        if(req.isForMainFrame)failed=true
+                    }
+                    override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean{failed=true;return true}
+                }
+                webChromeClient=object:WebChromeClient(){
+                    override fun onPermissionRequest(request:PermissionRequest){
+                        if(resumed && pending==null && duckTrusted(request.origin) &&
+                            request.resources.toList()==listOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))pending=request
+                        else request.deny()
+                    }
+                    override fun onPermissionRequestCanceled(request:PermissionRequest){if(pending===request)pending=null}
+                }
+                loadUrl(home)
+            }
+        })
+    }
+}

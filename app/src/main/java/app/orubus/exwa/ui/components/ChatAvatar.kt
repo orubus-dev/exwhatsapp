@@ -1,5 +1,9 @@
 package app.orubus.exwa.ui.components
 
+import coil.imageLoader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import app.orubus.exwa.Accounts
 import androidx.compose.runtime.*
 import androidx.compose.ui.unit.Dp
 import app.orubus.exwa.data.Chat
@@ -15,7 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 internal class Portraits {
-    private val slots = Semaphore(2)
+    private val slots = Semaphore(4)
     private val recent = android.util.LruCache<String, Pair<Long,String?>>(128)
 
     fun cached(id: String) = recent.get(id)?.takeIf { it.first > android.os.SystemClock.elapsedRealtime() }
@@ -49,19 +53,35 @@ internal val LocalPortraits = staticCompositionLocalOf<Portraits?> { null }
 internal fun ChatAvatar(chat: Chat, size: Dp) {
     if(chat.customPhoto) { Avatar(chat.name,size,chat.id.hashCode(),chat.photoUri);return }
     val portraits = LocalPortraits.current
+    val ctx=androidx.compose.ui.platform.LocalContext.current.applicationContext
     var picture by remember(chat.id, portraits) { mutableStateOf(portraits?.cached(chat.id)?.second) }
     LaunchedEffect(chat.id, portraits, chat.hasContent) {
         if (portraits == null || !chat.hasContent) return@LaunchedEffect
-        delay(350)
-        while (!CoreBus.connected) delay(800)
+        val cached=withContext(Dispatchers.IO){
+            val token=java.util.UUID.nameUUIDFromBytes(chat.id.toByteArray())
+            ctx.cacheDir.resolve(Accounts.scoped("portraits")).resolve(token.toString()+".jpg")
+        }
+        if(withContext(Dispatchers.IO){cached.isFile && System.currentTimeMillis()-cached.lastModified() in 0..86400000L}){
+            picture=android.net.Uri.fromFile(cached).toString()
+            if(withContext(Dispatchers.IO){System.currentTimeMillis()-cached.lastModified()<600000})return@LaunchedEffect
+        }
+        delay(65)
+        while (!CoreBus.connected) delay(250)
         try {
-            picture = portraits.preview(chat.id)
-            if (picture == null) {
-                delay(61000)
-                picture = portraits.preview(chat.id)
+            val url=portraits.preview(chat.id)?:run{delay(61000);portraits.preview(chat.id)}?:return@LaunchedEffect
+            val image=ctx.imageLoader.execute(coil.request.ImageRequest.Builder(ctx).data(url).size(160,160)
+                .diskCachePolicy(coil.request.CachePolicy.DISABLED).allowHardware(false).build())
+            val bitmap=(image.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?:return@LaunchedEffect
+            picture=withContext(Dispatchers.IO){
+                cached.parentFile?.mkdirs()
+                val temp=java.io.File.createTempFile("avatar-",".jpg",cached.parentFile)
+                try{
+                    temp.outputStream().use{check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,90,it))}
+                    if(temp.renameTo(cached))android.net.Uri.fromFile(cached).toString() else url
+                }finally{temp.delete()}
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { picture = null }
+        catch (_: Exception) { /* Keep the local thumbnail on transient errors. */ }
     }
     Avatar(chat.name, size, chat.id.hashCode(), picture ?: chat.photoUri)
 }

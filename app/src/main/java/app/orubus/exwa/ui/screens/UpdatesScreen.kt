@@ -1,5 +1,21 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.*
+import app.orubus.exwa.data.*
+import app.orubus.exwa.ui.theme.LocalPal
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.clickable
@@ -47,25 +63,44 @@ import org.json.JSONObject
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
-fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit) {
-    var composerOpen by remember { mutableStateOf(false) }
+internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit, openChat:(String)->Unit, contacts:List<Chat>,ownPhoto:String,fullScreen:(Boolean)->Unit,launchComposer:(StatusSeed)->Unit) {
     var loading by remember { mutableStateOf(true) }
     var statuses by remember { mutableStateOf(listOf<Message>()) }
 
     // real statuses: everything the account's contacts post, synced by the
     // session (chat status@broadcast, message kind = status)
-    LaunchedEffect(Unit) {
-        suspend fun reload() {
+    var request by remember {mutableIntStateOf(0)}
+    var failed by remember {mutableStateOf(false)}
+    val hostContext=androidx.compose.ui.platform.LocalContext.current
+    val reader=remember(hostContext){HistoryReader(hostContext)}
+    LaunchedEffect(request) {
+        loading=true
+        val guard=kotlinx.coroutines.sync.Mutex()
+        suspend fun reload()=guard.withLock {
             runCatching {
-                val res = withContext(Dispatchers.IO) {
-                    CoreBus.request("status.list", JSONObject())
+                val cached=runCatching { reader.statusFeed(System.currentTimeMillis()) }.getOrElse{
+                    if(it is kotlinx.coroutines.CancellationException)throw it
+                    emptyList()
                 }
-                val arr = res.optJSONObject("result")?.optJSONArray("statuses")
-                if (arr != null) statuses = Json.messages(arr)
-            }
+                statuses=if(cached.isNotEmpty())cached.distinctBy{it.storyKey()} else{
+                    val pages=mutableListOf<Message>()
+                    do {
+                        val res=CoreBus.request("status.list",JSONObject().put("offset",pages.size))
+                        val page=requireNotNull(res.optJSONObject("result"))
+                        val batch=Json.messages(requireNotNull(page.optJSONArray("statuses")))
+                        pages+=batch
+                    }while(page.optBoolean("more") && batch.isNotEmpty())
+                    pages.distinctBy{it.storyKey()}
+                }
+                failed=false
+            }.onFailure { if(it is kotlinx.coroutines.CancellationException)throw it else failed=true }
             loading = false
         }
         reload()
+        // The socket can reconnect without replaying events to a mounted tab.
+        launch {
+            while(true) { kotlinx.coroutines.delay(30000L); reload() }
+        }
         CoreBus.events.collect { ev ->
             when (ev.optString("event")) {
                 "message.new", "history.progress","message.update" -> {
@@ -77,159 +112,371 @@ fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit
         }
     }
 
-    var viewing by remember { mutableStateOf<String?>(null) }
-    var position by remember { mutableStateOf(0) }
-    val options=prefs?.options?.collectAsStateWithLifecycle(initialValue=null)?.value
-    val chronological=options?.on("timeline",default=true)==true
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while(true){kotlinx.coroutines.delay(15000);now=System.currentTimeMillis()} }
-    val active=statuses.filter { (!it.deleted || it.body.isNotBlank()) && !it.viewOnce &&
-        options?.concealed(it.sender)==false && now-it.ts in 0L until 86_400_000L }
-    val bySender = (if(chronological) active.sortedByDescending { it.ts } else active)
-        .groupBy { if(chronological) it.id else if (it.fromMe) "My status" else it.sender.ifBlank { "Status" } }
-    val stories = bySender[viewing].orEmpty().sortedBy { it.ts }
-    stories.getOrNull(position)?.let { item ->
-        val ctx=androidx.compose.ui.platform.LocalContext.current
-        val owner=if(item.fromMe) "My status" else app.orubus.exwa.data.HistoryReader.title(item.sender,item.senderName)
-        LaunchedEffect(item.id) {
-            if(!item.deleted && !item.fromMe && options?.quiet(item.sender)==false && !options.on("anonymous",default=true))
-                runCatching { CoreBus.request("status.viewed",JSONObject().put("id",item.id).put("chatId",item.chatId)) }
+    var viewing by remember {mutableStateOf<String?>(null)}
+    var query by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
+    val options=prefs?.options?.collectAsStateWithLifecycle(initialValue=null)?.value ?: return
+    var now by remember {mutableLongStateOf(System.currentTimeMillis())}
+    // Refresh at story boundaries, with an occasional clock correction.
+    LaunchedEffect(statuses){
+        while(true){
+            now=System.currentTimeMillis()
+            val next=statuses.minOfOrNull {
+                val age=now-it.ts
+                when {age<0 -> -age;age<86400000L -> 86400000L-age;else -> 60000L}
+            } ?: 60000L
+            kotlinx.coroutines.delay(next.coerceIn(1L,60000L))
         }
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { viewing = null },
-            title = { Text("$owner  ·  ${position + 1}/${stories.size}") },
-            text = {
-                androidx.compose.foundation.lazy.LazyColumn {
-                    if(item.deleted) item { Text("Deleted by sender · retained locally") }
-                    if(item.body.isNotBlank() && options?.on("saveStatus",default=true)==true)
-                        item { ExportText(item.body,"Save status") }
-                    if(!item.deleted && item.meta.contains("directPath")) item {
-                        key(item.id){StoryMedia(item,options?.on("saveStatus",default=true)==true,options?.on("speed",default=true)==true)}
+    }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME){
+        now=System.currentTimeMillis()
+        request++
+    }
+    val vault=prefs.vaultChats.collectAsStateWithLifecycle(initialValue=null).value
+    val excluded=remember(vault){runCatching {
+        val ids=org.json.JSONArray(requireNotNull(vault))
+        (0 until ids.length()).mapTo(hashSetOf()){HistoryReader.base(ids.optString(it))}
+    }.getOrNull()}
+    val active=statuses.filter { excluded!=null && it.visibleStory(now,options,excluded) }
+    val addressBook=remember(contacts){contacts.associateBy { HistoryReader.base(it.id) }}
+    val named=remember(active,addressBook){active.map {m->
+        addressBook[m.ownerKey()]?.let {m.copy(senderName=it.name)} ?: m
+    }}
+    val retained=remember(named){named.filter{it.deleted}.sortedByDescending{it.ts}}
+    val live=remember(named){named.filterNot{it.deleted}}
+    val scope=rememberCoroutineScope()
+    val ctx=androidx.compose.ui.platform.LocalContext.current
+    var mutedOnly by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val muted=remember(live,options){live.filter{!it.fromMe && options.on("mutedStatus",it.ownerKey())}}
+    val feed=remember(live,mutedOnly,muted){if(mutedOnly)muted else live.filterNot{!it.fromMe && options.on("mutedStatus",it.ownerKey())}}
+    val groups=remember(feed){storyGroups(feed)}
+    val timeline=options.on("timeline")
+    var listOpen by remember{mutableStateOf(false)}
+    var menu by remember{mutableStateOf(false)}
+    var privacy by remember{mutableStateOf(false)}
+    fun composeStatus(mode:String){
+        launchComposer(StatusSeed(if(mode=="media" && !options.on("statusMedia",default=true))"text" else mode))
+    }
+    val seen=androidx.compose.runtime.saveable.rememberSaveable(saver=androidx.compose.runtime.saveable.listSaver<androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>, String>(
+        save={it.keys.toList()},restore={keys->mutableStateMapOf<String,Boolean>().apply{keys.forEach{put(it,true)}}})){mutableStateMapOf<String,Boolean>()}
+    val current=viewing?.let {id->(feed+retained).firstOrNull{it.storyKey()==id}}
+    if(current!=null) {
+        DisposableEffect(Unit){
+            fullScreen(true)
+            onDispose{fullScreen(false)}
+        }
+        val queue=if(current.deleted)listOf(current) else groups.flatten()
+        val stories=if(current.deleted)listOf(current) else groups.first{it.first().ownerKey()==current.ownerKey()}
+        val index=queue.indexOf(current)
+        val move:(Int)->Unit={delta->viewing=queue.getOrNull(index+delta)?.storyKey()}
+        StoryViewport(options.on("statusHoldSpeed",default=true),move){gestures->
+        key(current.storyKey()){
+            StoryPage(gestures,current,stories.indexOf(current),stories.size,options,addressBook[current.ownerKey()],
+                reshare={seed->viewing=null;launchComposer(seed)},
+                mute={
+                    val owner=current.ownerKey()
+                    val next=!options.on("mutedStatus",owner)
+                    scope.launch {
+                        try {
+                            prefs.saveOption("mutedStatus",if(next)"true" else "",owner)
+                            viewing=null
+                            if(!next && muted.all{it.ownerKey()==owner})mutedOnly=false
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(_:Exception){ctx.notice("Couldn’t change status alerts.")}
                     }
-                    if(item.body.isNotBlank()) item { Text(item.body, fontSize=21.sp) }
+                },prefs=prefs,
+                viewed={seen[current.storyKey()]=true},
+                step=move,
+                close={viewing=null},chat={viewing=null;openChat(current.ownerKey())})
+        }
+        }
+    }else if(viewing!=null)LaunchedEffect(viewing){viewing=null}
+    if(privacy)StatusPrivacySheet(prefs){privacy=false}
+    var checking by remember{mutableStateOf(false)}
+    var diagnostic by remember{mutableStateOf<String?>(null)}
+    if(checking){
+        LaunchedEffect(Unit){
+            diagnostic=try{
+                val audience=prefs.statusDirectory(ctx).targets
+                if(audience.isEmpty())"No eligible contacts in your saved audience."
+                else{
+                    val reply=CoreBus.request("status.check",JSONObject().put("audience",org.json.JSONArray(audience)))
+                    val data=reply.optJSONObject("result")
+                    if(!reply.optBoolean("ok") || data==null)statusFailure(reply.optString("error"))
+                    else{
+                        val total=data.getInt("total")
+                        val unavailable=data.getInt("unavailable")
+                        "Found devices for "+(total-unavailable)+" of "+total+" contacts. "+
+                        (if(unavailable==0)"" else "Unavailable contacts will be skipped. ")+
+                        "Nothing was posted."
+                    }
                 }
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    if (position < stories.lastIndex) position++ else viewing = null
-                }) { Text(if (position < stories.lastIndex) "Next" else "Done") }
-            },
-            dismissButton = {
-                if (position > 0) androidx.compose.material3.TextButton(onClick = { position-- }) { Text("Previous") }
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){"Couldn’t check your connection. Nothing was posted."}
+            checking=false
+        }
+    }
+    if(checking || diagnostic!=null)AlertDialog(onDismissRequest={checking=false;diagnostic=null},
+        title={Text("Status connection")},text={
+            if(checking)Column{Text("Checking linked devices…");LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=12.dp))}
+            else Text(diagnostic.orEmpty())
+        },confirmButton={TextButton(onClick={checking=false;diagnostic=null}){Text(if(checking)"Cancel" else "Done")}})
+    val p=LocalPal.current
+    val green=if(p.dark)Color(0xff21d887) else Color(0xff008748)
+    val visible=groups.filter{it.last().displayName().contains(query.trim(),true)}
+    val mine=visible.firstOrNull{it.first().fromMe}
+    val others=visible.filterNot{it.first().fromMe}.sortedBy{batch->batch.all{seen[it.storyKey()]==true}}
+    val matches=retained.filter{it.displayName().contains(query.trim(),true) && mutedOnly==options.on("mutedStatus",it.ownerKey())}
+    val channels=contacts.filter{it.id.endsWith("@newsletter") && it.id !in excluded.orEmpty() && it.name.contains(query.trim(),true)}
+    fun open(batch:List<Message>){viewing=(batch.firstOrNull{seen[it.storyKey()]!=true}?:batch.first()).storyKey()}
+    fun back(){mutedOnly=false;listOpen=false}
+    val expanded=listOpen || mutedOnly
+    androidx.activity.compose.BackHandler(enabled=expanded && current==null && !privacy){back()}
+    key(expanded,mutedOnly){
+        LazyColumn(Modifier.fillMaxSize().then(if(current==null)Modifier else Modifier.clearAndSetSemantics{}),contentPadding=PaddingValues(bottom=24.dp)){
+            item{
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).height(46.dp),verticalAlignment=Alignment.CenterVertically){
+                    if(expanded)IconButton(onClick={back()}){Icon(Icons.Default.ChevronLeft,"Back",Modifier.size(30.dp))}
+                    Box{
+                        IconButton(onClick={menu=true}){
+                            Icon(Icons.Default.MoreHoriz,"Updates menu",Modifier.size(32.dp).background(p.pill,CircleShape).padding(5.dp))
+                        }
+                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                            DropdownMenuItem(text={Text("See all updates")},onClick={menu=false;listOpen=true})
+                            DropdownMenuItem(text={Text("Status privacy")},onClick={menu=false;privacy=true})
+                            DropdownMenuItem(text={Text("Check status connection")},onClick={menu=false;checking=true})
+                            DropdownMenuItem(text={Text("New voice status")},onClick={menu=false;composeStatus("voice")})
+                            if(muted.isNotEmpty() || mutedOnly)DropdownMenuItem(text={Text(if(mutedOnly)"Recent updates" else "Muted updates")},
+                                onClick={menu=false;mutedOnly=!mutedOnly;listOpen=true})
+                            DropdownMenuItem(text={Text("Settings")},onClick={menu=false;onSettings()})
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                Text(when{mutedOnly->"Muted updates";expanded->"Status";else->"Updates"},
+                    Modifier.padding(start=16.dp,top=1.dp,bottom=8.dp),fontSize=33.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.7).sp)
+                if(!LocalIos.current || query.isNotEmpty() || expanded)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).background(p.pill,RoundedCornerShape(11.dp))
+                    .padding(horizontal=10.dp).height(37.dp),verticalAlignment=Alignment.CenterVertically){
+                    Icon(Icons.Filled.Search,null,Modifier.size(19.dp),tint=p.textDim)
+                    Spacer(Modifier.width(6.dp))
+                    androidx.compose.foundation.text.BasicTextField(query,{query=it},singleLine=true,
+                        textStyle=androidx.compose.ui.text.TextStyle(color=p.text,fontSize=17.sp),
+                        cursorBrush=androidx.compose.ui.graphics.SolidColor(green),modifier=Modifier.weight(1f),
+                        decorationBox={inner->if(query.isEmpty())Text("Search",fontSize=17.sp,color=p.textDim);inner()})
+                    if(query.isNotBlank())IconButton(onClick={query=""}){Icon(Icons.Filled.Close,"Clear search")}
+                }
+                if(failed)TextButton(onClick={request++},enabled=!loading){Text(if(loading)"Trying again…" else "Couldn’t refresh updates · Retry")}
+                if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=16.dp))
             }
-        )
-    }
-    if (composerOpen) {
-        androidx.activity.compose.BackHandler { composerOpen = false }
-        StatusComposer(onDismiss = { composerOpen = false }, prefs = prefs)
-        return
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            ExwaTopBar(
-                title = "Updates",
-                onSettings = onSettings
-            )
-
-            LazyColumn(Modifier.fillMaxSize()) {
-                item {
-                    Text(
-                        "Status",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-                    )
+            if(!expanded){
+                item{
+                    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=6.dp,top=15.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text("Status",Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=21.sp)
+                        if(options.on("statusMedia",default=true))
+                            IconButton(onClick={composeStatus("media")}){Icon(Icons.Default.PhotoCamera,"Photo or video status",Modifier.size(32.dp).background(p.pill,CircleShape).padding(6.dp))}
+                        IconButton(onClick={composeStatus("text")}){Icon(Icons.Default.Edit,"Write status",Modifier.size(32.dp).background(p.pill,CircleShape).padding(7.dp))}
+                    }
+                    PendingStatuses(prefs){request++}
+                    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        if(query.isBlank() || mine!=null)item("self"){
+                            StatusTile(mine?.last(),null,ownPhoto,true,false,request,{if(mine==null)composeStatus("media") else open(mine)}){composeStatus("media")}
+                        }
+                        items(others,key={it.last().ownerKey()}){batch->
+                            val m=batch.last()
+                            StatusTile(m,addressBook[m.ownerKey()],"",false,batch.any{seen[it.storyKey()]!=true},request,{open(batch)}){}
+                        }
+                    }
+                    if(query.isNotBlank() && visible.isEmpty())Text("No matching updates",Modifier.padding(16.dp),color=p.textDim)
+                    Spacer(Modifier.height(32.dp))
+                    HorizontalDivider(color=p.textDim.copy(.16f),thickness=.5.dp)
+                    Text("Channels",Modifier.padding(start=16.dp,top=18.dp,bottom=8.dp),fontSize=21.sp,fontWeight=FontWeight.Bold)
+                    if(channels.isEmpty())Text(if(query.isBlank())"No synced channels yet." else "No matching channels",
+                        Modifier.padding(horizontal=16.dp,vertical=6.dp),fontSize=15.sp,color=p.textDim)
                 }
-                item {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { composerOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box {
-                            Avatar("My status", size = 52.dp)
-                            Box(
-                                Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Filled.Add,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(12.dp)
-                                )
+                items(channels,key={it.id}){c->
+                    Row(Modifier.fillMaxWidth().clickable{openChat(c.id)}.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
+                        app.orubus.exwa.ui.components.ChatAvatar(c,52.dp)
+                        Column(Modifier.weight(1f).padding(horizontal=12.dp)){
+                            Text(c.name,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(c.lastMessage,maxLines=2,color=p.textDim,overflow=TextOverflow.Ellipsis)
+                        }
+                        Text(TimeFmt.short(c.ts),fontSize=13.sp,color=if(c.unread>0)green else p.textDim)
+                    }
+                }
+            }
+            if(expanded || timeline){
+                if(expanded && !mutedOnly && query.isBlank())item{
+                    Row(Modifier.fillMaxWidth().clickable{composeStatus("media")}.padding(16.dp),verticalAlignment=Alignment.CenterVertically){
+                        Icon(Icons.Default.Add,null,Modifier.size(46.dp).background(p.pill,CircleShape).padding(8.dp),tint=green)
+                        Text("Add status",Modifier.padding(start=12.dp),fontSize=17.sp,fontWeight=FontWeight.SemiBold)
+                    }
+                }
+                val batches=if(timeline)visible.flatten().sortedByDescending{it.ts}.map{listOf(it)} else listOfNotNull(mine)+others
+                val sections=if(timeline)listOf("Timeline" to batches) else listOf(
+                    "Recent updates" to batches.filter{it.any{m->seen[m.storyKey()]!=true}},
+                    "Viewed updates" to batches.filter{it.all{m->seen[m.storyKey()]==true}})
+                for((title,rows) in sections+listOf("Retained on this device" to matches.map{listOf(it)})){
+                    if(rows.isNotEmpty())item{Text(title,Modifier.padding(start=16.dp,top=20.dp,bottom=8.dp),fontWeight=FontWeight.SemiBold,color=p.textDim)}
+                    items(rows,key={it.last().storyKey()}){batch->
+                        val m=batch.last()
+                        Row(Modifier.fillMaxWidth().clickable{open(batch)}.padding(horizontal=16.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+                            Box(Modifier.border(2.dp,if(batch.all{seen[it.storyKey()]==true})p.textDim else green,CircleShape).padding(4.dp)){
+                                val contact=addressBook[m.ownerKey()]
+                                if(contact==null)Avatar(m.displayName(),43.dp,imageUrl=if(m.fromMe)ownPhoto else null)
+                                else app.orubus.exwa.ui.components.ChatAvatar(contact,43.dp)
                             }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("Add status", fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
-                                color = MaterialTheme.colorScheme.onBackground)
-                            Text(
-                                "Write a text update",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                if (bySender.isEmpty()) {
-                    item {
-                        EmptyState(if (loading) "Loading updates…" else "No recent status updates")
-                    }
-                } else {
-                    item {
-                        Text(
-                            "Recent updates",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                        )
-                    }
-                    items(bySender.entries.toList(), key = { it.key }) { (sender, msgs) ->
-                        val latest = msgs.maxByOrNull { it.ts }
-                        val name=if(latest?.fromMe==true) "My status" else app.orubus.exwa.data.HistoryReader.title(latest?.sender.orEmpty(),latest?.senderName.orEmpty())
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { position = 0; viewing = sender }.padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Avatar(name, accentIndex = name.hashCode())
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                                    color = MaterialTheme.colorScheme.onBackground)
-                                Text(
-                                    "${msgs.size} update${if (msgs.size > 1) "s" else ""} · ${TimeFmt.short(latest?.ts ?: 0)}",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Column(Modifier.padding(start=12.dp).weight(1f)){
+                                Text(m.displayName(),fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text(if(m.deleted)"Retained on this device" else TimeFmt.short(m.ts),fontSize=14.sp,color=p.textDim)
                             }
+                            if(batch.size>1)Text(batch.size.toString(),color=p.textDim)
                         }
                     }
                 }
-                item { Spacer(Modifier.height(80.dp)) }
+                if(batches.isEmpty() && matches.isEmpty() && !loading)item{Text("No recent updates",Modifier.padding(16.dp),color=p.textDim)}
+                if(expanded && !mutedOnly && muted.isNotEmpty())item{
+                    TextButton(onClick={mutedOnly=true}){Text("Muted updates · "+muted.distinctBy{it.ownerKey()}.size)}
+                }
             }
         }
+    }
+}
 
-        GlassFab(
-            onClick = { composerOpen = true },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(20.dp)
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = "add status",
-                tint = MaterialTheme.colorScheme.onPrimary)
+// Older posts often have a media pointer but no byte count or embedded JPEG.
+// Bound the actual stream even when the declared size is missing or incorrect.
+internal fun storyPreviewBudget(m:Message,meta:JSONObject,unmetered:Boolean):Long {
+    if(m.viewOnce || m.deleted || m.kind!="status" || m.chatId!="status@broadcast")return 0
+    val type=meta.optString("mimetype").substringBefore('/')
+    val path=meta.optString("directPath")
+    if(type !in setOf("image","video") || !path.startsWith("/") || path.startsWith("//") ||
+        meta.optString("mediaKey").isBlank())return 0
+    val length=meta.optLong("fileLength")
+    val budget=when{
+        unmetered -> 16L*1024*1024
+        length==0L -> 1024L*1024
+        else -> AUTO_PREVIEW_BYTES
+    }
+    return if(length in 0L..budget)budget else 0L
+}
+
+@Composable
+private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen:Boolean,refresh:Int,open:()->Unit,add:()->Unit){
+    val p=LocalPal.current
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val meta=remember(m?.meta){runCatching{JSONObject(m?.meta.orEmpty())}.getOrNull()}
+    val kind=meta?.optString("mimetype").orEmpty().substringBefore('/')
+    val preview by produceState<Any?>(null,m?.storyKey(),m?.meta,refresh){
+        value=null
+        if(m==null || meta==null || m.viewOnce || m.deleted || kind !in setOf("video","image"))return@produceState
+        val item=m.copy(kind=kind)
+        value=withContext(Dispatchers.IO){
+            (StoryArtwork.get(m) ?: StoryArtwork.read(context,m))?.let{return@withContext it}
+            val thumb=chatThumbnail(item,meta)
+            if(thumb!=null){
+                // Reject an invalid embedded JPEG before handing it to the image loader.
+                val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                android.graphics.BitmapFactory.decodeByteArray(thumb,0,thumb.size,opts)
+                if(opts.outWidth in 1..2048 && opts.outHeight in 1..2048)return@withContext thumb
+            }
+            val local=StickerMedia.cached(context,item,meta)
+            if(local!=null)StoryArtwork.save(m,local,kind)?.let{return@withContext it}
+            val network=context.getSystemService(android.net.ConnectivityManager::class.java)
+            if(network==null || network.restrictBackgroundStatus==android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)
+                return@withContext null
+            val budget=storyPreviewBudget(m,meta,!network.isActiveNetworkMetered)
+            if(budget<=0)return@withContext null
+            // Avoid starting downloads for cards scrolled past, and let the engine publish local artwork.
+            kotlinx.coroutines.delay(250)
+            StoryArtwork.read(context,m)?.let{return@withContext it}
+            try{
+                val file=StickerMedia.mediaFile(context,item,previewOnly=true,previewBudget=budget)
+                StoryArtwork.save(m,file,kind)
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){null}
         }
     }
+    val ios=LocalIos.current
+    val green=if(ios)Color(0xff1eb55a) else Color(0xff11c976)
+    val addTile=self && m==null
+    Box(Modifier.size(100.dp,if(ios)182.dp else 160.dp).clip(RoundedCornerShape(if(ios)13.dp else 17.dp)).background(if(m==null)p.pill else storyColor(m)).clickable{open()}){
+        if(m!=null){
+            if(preview!=null)coil.compose.AsyncImage(preview,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+            else if(kind in listOf("image","video","audio")){
+                Icon(when(kind){"image"->Icons.Default.Photo;"video"->Icons.Default.PlayArrow;else->Icons.Default.Mic},
+                    kind,Modifier.size(32.dp).align(Alignment.Center),tint=Color.White)
+            }else Text(m.body,Modifier.align(Alignment.Center).padding(horizontal=6.dp,vertical=32.dp),color=Color.White,
+                fontSize=if(m.body.length<28)12.sp else 10.sp,lineHeight=14.sp,fontWeight=FontWeight.Medium,
+                maxLines=5,overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+            Box(Modifier.fillMaxWidth().height(52.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(.64f)))))
+        }
+        Box(Modifier.align(if(ios && addTile)Alignment.TopCenter else Alignment.TopStart)
+            .padding(top=if(ios && addTile)24.dp else 6.dp,start=if(ios)0.dp else 7.dp).size(if(ios)50.dp else 44.dp)){
+            Box(Modifier.border(2.dp,when{unseen->green;m==null->Color.Transparent;else->Color.White.copy(.76f)},CircleShape).padding(4.dp)){
+                if(contact!=null)app.orubus.exwa.ui.components.ChatAvatar(contact,if(ios)38.dp else 31.dp)
+                else if(self && photo.isEmpty())Icon(Icons.Default.Person,null,Modifier.size(if(ios)41.dp else 32.dp).background(p.textDim.copy(.25f),CircleShape).padding(4.dp),tint=p.text)
+                else Avatar(m?.displayName()?:"Me",if(ios)40.dp else 31.dp,imageUrl=photo)
+            }
+            if(self)Icon(Icons.Default.Add,"Add status",Modifier.align(Alignment.BottomEnd).size(20.dp).clip(CircleShape)
+                .background(Color(0xff008c52)).clickable{add()}.padding(2.dp),tint=Color.White)
+        }
+        Text(m?.displayName()?:"Add status",Modifier.align(if(ios && addTile)Alignment.BottomCenter else Alignment.BottomStart)
+            .padding(horizontal=if(ios)5.dp else 8.dp,vertical=9.dp),
+            color=if(m==null)p.text else Color.White,fontSize=if(ios)12.sp else 13.sp,lineHeight=15.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+    }
+}
+
+internal fun Message.ownerKey()=if(fromMe)"self" else sender.takeIf{it.isNotBlank()}?.let(HistoryReader::base)?:"unknown-$id"
+internal fun Message.storyKey()=ownerKey()+":"+id
+internal fun Message.displayName()=if(fromMe)"My status" else if(sender.isBlank())"Unknown contact" else HistoryReader.title(ownerKey(),senderName)
+internal fun storyGroups(rows:List<Message>)=rows.distinctBy{it.storyKey()}.groupBy{it.ownerKey()}.values
+    .map{it.sortedBy{m->m.ts}}.sortedByDescending {it.last().ts}
+internal fun storyColor(m:Message)=listOf(Color(0xFF214E52),Color(0xFF55407A),Color(0xFF883E4B),
+    Color(0xFF305178),Color(0xFF165744))[Math.floorMod(m.ownerKey().hashCode(),5)]
 
 
+internal fun Message.visibleStory(now:Long, options:ExwaPrefs.Options, excluded:Set<String>)=
+    (!deleted || body.isNotBlank()) && !viewOnce && ownerKey() !in excluded &&
+        !options.concealed(sender) && !options.concealed(ownerKey()) && now-ts in 0L until 86400000L
+
+// Small account-specific thumbnails. Never cache a raw status in the photo library.
+internal object StoryArtwork{
+    private val posters=android.util.LruCache<String,android.graphics.Bitmap>(32)
+    private fun key(m:Message)=app.orubus.exwa.Accounts.scoped(m.storyKey()+":"+m.ts)
+    private fun valid(m:Message)=!m.deleted && !m.viewOnce && m.kind=="status" &&
+        System.currentTimeMillis()-m.ts in 0L until 86400000L
+    private fun artwork(ctx:android.content.Context,m:Message):java.io.File{
+        val folder=ctx.cacheDir.resolve(app.orubus.exwa.Accounts.scoped("status_art")).apply{mkdirs()}
+        val digest=java.security.MessageDigest.getInstance("SHA-256").digest(key(m).toByteArray())
+        return folder.resolve(android.util.Base64.encodeToString(digest,android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE))
+    }
+    fun publish(ctx:android.content.Context,m:Message,b:android.graphics.Bitmap){
+        if(!valid(m))return
+        val file=artwork(ctx,m)
+        file.parentFile?.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>=86400000L}?.forEach{it.delete()}
+        file.outputStream().use{b.compress(android.graphics.Bitmap.CompressFormat.JPEG,85,it)}
+    }
+    fun read(ctx:android.content.Context,m:Message):android.graphics.Bitmap?{
+        if(!m.fromMe || !valid(m))return null
+        val file=artwork(ctx,m)
+        return if(file.isFile)android.graphics.BitmapFactory.decodeFile(file.path) else null
+    }
+    fun get(m:Message)=if(valid(m))posters.get(key(m)) else null
+    fun save(m:Message,file:java.io.File,kind:String):android.graphics.Bitmap? {
+        if(!valid(m) || kind !in listOf("image","video"))return null
+        get(m)?.let{return it}
+        return runCatching {
+            val original=if(kind=="video")videoStill(file) else {
+                val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true;inSampleSize=1}
+                android.graphics.BitmapFactory.decodeFile(file.path,opts)
+                while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>600)opts.inSampleSize*=2
+                opts.inJustDecodeBounds=false
+                android.graphics.BitmapFactory.decodeFile(file.path,opts)
+            } ?:return null
+            val scale=minOf(1f,360f/maxOf(original.width,original.height))
+            val small=android.graphics.Bitmap.createScaledBitmap(original,maxOf(1,(original.width*scale).toInt()),
+                maxOf(1,(original.height*scale).toInt()),true)
+            if(small!==original)original.recycle()
+            posters.put(key(m),small)
+            small
+        }.getOrNull()
+    }
 }

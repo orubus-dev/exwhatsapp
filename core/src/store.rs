@@ -76,6 +76,9 @@ impl Store {
                 status TEXT NOT NULL DEFAULT 'sent'
             );
             CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, ts);
+            CREATE TABLE IF NOT EXISTS message_timers(id TEXT PRIMARY KEY, chat TEXT NOT NULL, due INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS timers_due ON message_timers(due);
+            CREATE TRIGGER IF NOT EXISTS drop_timer AFTER DELETE ON messages BEGIN DELETE FROM message_timers WHERE id=OLD.id; END;
             CREATE TABLE IF NOT EXISTS prefs (k TEXT PRIMARY KEY, v TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS identity (k INTEGER PRIMARY KEY CHECK (k = 1), data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions (jid TEXT PRIMARY KEY, data BLOB NOT NULL);",
@@ -144,6 +147,7 @@ impl Store {
                 "keep_status" => flags.keep_status = b,
                 "view_once" => flags.view_once = b,
                 "hide_read_receipts" => flags.hide_read_receipts = b,
+                "receipt_chats" => flags.receipt_chats = serde_json::from_str(&v).unwrap_or(Some(Default::default())),
                 "inactive_receipts" => flags.inactive_receipts = b,
                 "ghost_last_seen" => flags.ghost_last_seen = b,
                 "status_bypass" => flags.status_bypass = b,
@@ -155,6 +159,8 @@ impl Store {
     }
 
     pub fn save_privacy(&self, flags: &crate::PrivacyFlags) -> Result<(), rusqlite::Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.save_pref("receipt_chats", &serde_json::to_string(&flags.receipt_chats).unwrap())?;
         for (k, v) in [
             ("anti_delete", flags.anti_delete),
             ("hide_recording", flags.hide_recording),
@@ -175,7 +181,7 @@ impl Store {
                 params![k, if v { "1" } else { "0" }],
             )?;
         }
-        Ok(())
+        tx.commit()
     }
 
     pub fn upsert_chat(&self, chat: &ChatRow) -> Result<(), rusqlite::Error> {
@@ -391,7 +397,30 @@ impl Store {
                 m.reactions,
             ],
         )?;
+        if m.meta.contains("expiration") && !m.view_once && !m.deleted && m.ts>0 {
+            if let Some(sec)=serde_json::from_str::<serde_json::Value>(&m.meta).ok().and_then(|v|v["expiration"].as_i64()).filter(|v|matches!(v,86400|604800|7776000)){
+                self.conn.execute("INSERT OR IGNORE INTO message_timers(id,chat,due)
+                    SELECT id,chat_id,?3 FROM messages WHERE id=?1 AND chat_id=?2 AND ts=?4 AND deleted=0",
+                    params![m.id,m.chat_id,m.ts.saturating_add(sec*1000),m.ts])?;
+            }
+        }
         Ok(())
+    }
+
+    pub fn expire(&mut self,now:i64)->Result<Vec<(String,String)>,rusqlite::Error>{
+        let tx=self.conn.transaction()?;
+        let ids={
+            let mut stmt=tx.prepare("SELECT id,chat FROM message_timers WHERE due<=?1 LIMIT 512")?;
+            let ids=stmt.query_map([now],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
+            ids
+        };
+        for (id,chat) in &ids {
+            tx.execute("UPDATE chats SET last_message='' WHERE jid=?1 AND ts=(SELECT ts FROM messages WHERE id=?2 AND chat_id=?1)",params![chat,id])?;
+            tx.execute("DELETE FROM messages WHERE id=?1 AND chat_id=?2",params![id,chat])?;
+            tx.execute("DELETE FROM message_timers WHERE id=?1",[id])?;
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     /// Search messages by substring across chats.
@@ -442,6 +471,15 @@ impl Store {
     }
 
     /// Message rows of a kind across chats (call log, statuses...).
+    pub fn status_page(&self,now:i64,offset:i64) -> rusqlite::Result<Vec<MessageRow>> {
+        let mut stmt=self.conn.prepare(
+            "SELECT id,chat_id,from_me,ts,body,kind,deleted,view_once,status,meta,sender,edited,reactions
+             FROM messages WHERE kind='status' AND chat_id='status@broadcast' AND view_once=0
+             AND ts>?1 AND ts<=?2 ORDER BY ts DESC,rowid DESC LIMIT 64 OFFSET ?3")?;
+        let rows=stmt.query_map(params![now-86400000,now,offset],Self::map_message)?;
+        rows.collect()
+    }
+
     pub fn messages_of_kind(&self, kind: &str, limit: i64) -> Result<Vec<MessageRow>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, chat_id, from_me, ts, body, kind, deleted, view_once, status, meta, sender, edited, reactions
@@ -811,4 +849,17 @@ mod history_regressions {
         assert!(db.remember_number("12:1@lid", "12025550122:2@s.whatsapp.net"));
         assert_eq!(db.load_pref("number:12@lid").unwrap(), "12025550122@s.whatsapp.net");
     }
+}
+
+#[test]
+fn only_due_timed_messages_expire(){
+    let mut db=Store::open(":memory:").unwrap();
+    let mut row=MessageRow{id:"timed".into(),chat_id:"123@s.whatsapp.net".into(),ts:1000,body:"test".into(),kind:"text".into(),
+        deleted:false,view_once:false,from_me:true,status:"sent".into(),meta:r#"{"expiration":86400}"#.into(),sender:String::new(),edited:false,reactions:String::new()};
+    db.insert_message(&row).unwrap();
+    row.id="ordinary".into();row.meta="{}".into();db.insert_message(&row).unwrap();
+    assert!(db.expire(86400999).unwrap().is_empty());
+    assert_eq!(db.expire(86401000).unwrap().len(),1);
+    assert!(db.message_by_id("ordinary").unwrap().is_some());
+    assert!(db.message_by_id("timed").unwrap().is_none());
 }

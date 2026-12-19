@@ -98,7 +98,7 @@ object NotificationEngine {
             }
             "message.update" -> {
                 if (data.optBoolean("deleted") && !data.optBoolean("kept"))
-                    ctx.getSystemService(NotificationManager::class.java)?.cancel(Accounts.scoped("msg-" + data.optString("id")),2)
+                    MessageAlerts.revoke(ctx,data.optString("id"))
             }
             "call.alert", "message.new" -> {
                 val signal=data.optString("body").startsWith(CallWire.PREFIX)
@@ -119,14 +119,12 @@ object NotificationEngine {
                     return
                 }
                 if (status && !prefs.statusAlerts.first()) return
-                if (!status && data.optBoolean("muted")) return
                 val id = if (call) "call-$rawId" else rawId
                 val chatId = data.optString("chatId")
                 val body = data.optString("body")
                 val sender = data.optString("sender", chatId)
                 val kind = data.optString("kind", "text")
                 if (id.isNotBlank() && id !in postedIds) {
-                    remember(id)
                     val flags = runCatching { snapshot(prefs) }.getOrNull() ?: return
                     // Do Not Disturb / scheduled profiles / focus session hold
                     // the notification (silent log only)
@@ -150,14 +148,15 @@ object NotificationEngine {
                     val vaultChat = chatId in hiddenChats
 
                     val author = app.orubus.exwa.data.HistoryReader.base(sender.ifBlank { chatId })
-                    if (holdAll || vaultChat || author in hiddenChats ||
-                        app.orubus.exwa.data.ChatLocal(prefs).flags(if (status) author else chatId).muted) {
+                    val options=prefs.options.first()
+                    val legacy=data.optBoolean("muted") || app.orubus.exwa.data.ChatLocal(prefs).flags(if(status)author else chatId).muted
+                    if (holdAll || vaultChat || author in hiddenChats || (!status && !call && options.silenced(chatId,legacy))) {
                         // held: no system notification at all
                         return
                     }
-                    val options=prefs.options.first()
-                    if(options.concealed(chatId) || options.concealed(author) || options.muted(chatId,author) ||
-                        options.on("silence",chatId) && !call) return
+                    if(status && options.on("mutedStatus",author))return
+                    if(options.concealed(chatId) || options.concealed(author) || options.muted(chatId,author)) return
+                    remember(id)
                     val hidePreview = flags.hiddenPreviews || prefs.appLock.first() || options.on("previews",chatId) ||
                         (kind!="text" && options.on("hideMedia")) || data.optBoolean("viewOnce")
                     if (call) {
@@ -177,7 +176,7 @@ object NotificationEngine {
                             return
                         }
                         post(ctx,id,if (video) "Incoming video call" else "Incoming voice call",
-                            "Open WhatsApp to answer","calls")
+                            "Incoming call · alert only","calls")
                         return
                     }
                     if (status) {
@@ -192,14 +191,8 @@ object NotificationEngine {
                         kind != "text" && body.isBlank() -> "[$kind]"
                         else -> body
                     }
-                    post(
-                        ctx,
-                        id = "msg-$id",
-                        title = title,
-                        text = bodyText.ifBlank { "New message" },
-                        channel = options.get("channel",chatId).ifBlank { "messages" },
-                        icon=if(options.on("chatIcon")) R.drawable.ic_exwa_chat else R.mipmap.ic_launcher
-                    )
+                    runCatching { MessageAlerts.show(ctx,id,chatId,title,bodyText.ifBlank{"New message"},
+                        options.get("channel",chatId).ifBlank{"messages"},hidePreview) }.onFailure { android.util.Log.w("MessageAlerts", "Unable to post message alert") }
                     if (hidePreview) return
                     if(kind=="text" && body.isNotBlank() && options.on("respond",chatId)) scope?.launch {
                         try { BusinessRules.respond(prefs,chatId,body,data.optLong("ts"),id) }
@@ -289,7 +282,6 @@ object NotificationEngine {
     ) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         val call = channel == "calls"
-        val destination = if (call && !id.startsWith("rtc-")) ctx.packageManager.getLaunchIntentForPackage("com.whatsapp") else null
         val notification: Notification = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(icon)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -303,7 +295,7 @@ object NotificationEngine {
             .setContentIntent(
                 PendingIntent.getActivity(
                     ctx, id.hashCode(),
-                    destination ?: Intent(ctx, Accounts.activity()),
+                    Intent(ctx, Accounts.activity()),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             )

@@ -1,0 +1,414 @@
+package app.orubus.exwa.ui.screens
+
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.orubus.exwa.data.*
+import app.orubus.exwa.ui.components.*
+import app.orubus.exwa.ui.theme.LocalPal
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.Lifecycle
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.Player
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+internal fun playStory(ready:Boolean,foreground:Boolean,holding:Boolean,paused:Boolean,panel:Boolean)=
+    ready && foreground && !holding && !paused && !panel
+
+@Composable
+internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,options:ExwaPrefs.Options,contact:app.orubus.exwa.data.Chat?,
+                       reshare:(StatusSeed)->Unit,mute:()->Unit,prefs:ExwaPrefs,viewed:()->Unit, step:(Int)->Unit,close:()->Unit,chat:()->Unit) {
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val meta=remember(m.meta){runCatching{JSONObject(m.meta)}.getOrNull()}
+    val media=!m.deleted && (meta?.has("directPath")==true || meta?.has("localPath")==true)
+    val mime=meta?.optString("mimetype")?.substringBefore(';').orEmpty()
+    val kind=mime.substringBefore('/')
+    val clip=media && kind in listOf("video","audio")
+    var bytes by remember {mutableStateOf<java.io.File?>(null)}
+    DisposableEffect(bytes){
+        val temp=bytes
+        onDispose{if(temp?.parentFile==ctx.cacheDir.resolve(app.orubus.exwa.Accounts.scoped("playback")))temp.delete()}
+    }
+    var ready by remember {mutableStateOf(!media)}
+    var error by remember {mutableStateOf(false)}
+    var attempt by remember {mutableIntStateOf(0)}
+    var progress by remember {mutableFloatStateOf(0f)}
+    val holding=gestures.held && !gestures.edge
+    var paused by remember {mutableStateOf(m.body.length>350 || m.deleted)}
+    var foreground by remember {mutableStateOf(true)}
+    var menu by remember {mutableStateOf(false)}
+    val speed=gestures.rate
+    val liveSpeed by rememberUpdatedState(speed)
+    var exporting by remember {mutableStateOf(false)}
+    val save=androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(mime.ifBlank{"application/octet-stream"})){uri->
+        if(uri==null)exporting=false else scope.launch {
+            val saved=withContext(Dispatchers.IO){runCatching {
+                check(System.currentTimeMillis()-m.ts in 0L until 86400000L)
+                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use{out->requireNotNull(bytes).inputStream().use{it.copyTo(out,65536)}}
+            }.isSuccess}
+            ctx.notice(if(saved)"Saved status" else "Couldn’t save status")
+            exporting=false
+        }
+    }
+    val advance by rememberUpdatedState(step)
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE){foreground=false}
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME){foreground=true}
+    var replying by remember {mutableStateOf(false)}
+    var draft by remember {mutableStateOf("")}
+    var saving by remember {mutableStateOf(false)}
+    val playing=playStory(ready,foreground,holding,paused,menu||exporting||error||replying)
+    LaunchedEffect(attempt) {
+        if(!media)return@LaunchedEffect
+        error=false
+        ready=false
+        bytes=null
+        progress=0f
+        if(kind !in setOf("image","video","audio")){error=true;return@LaunchedEffect}
+        try {bytes=StickerMedia.mediaFile(ctx,m.copy(kind=kind))}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){error=true}
+    }
+    LaunchedEffect(ready,bytes) {
+        val file=bytes
+        if(ready && file!=null)withContext(Dispatchers.IO){StoryArtwork.save(m,file,kind)}
+    }
+    LaunchedEffect(ready) {
+        if(!ready)return@LaunchedEffect
+        viewed()
+        if(!m.deleted && !m.fromMe && !options.quiet(m.ownerKey()) && !options.quiet(m.sender) && !options.on("anonymous",default=true))
+            runCatching {CoreBus.request("status.viewed",JSONObject().put("id",m.id).put("chatId",m.chatId))}
+    }
+    LaunchedEffect(playing) {
+        if(!playing || clip)return@LaunchedEffect
+        var last=android.os.SystemClock.elapsedRealtime()
+        val duration=(5000+m.body.length*47).coerceAtMost(30000)
+        while(progress<1f){
+            delay(32)
+            val now=android.os.SystemClock.elapsedRealtime()
+            progress+= (now-last).toFloat()*liveSpeed/duration
+            last=now
+        }
+        advance(1)
+    }
+    val peer=m.ownerKey()
+    val canReply=!m.fromMe && !m.deleted && app.orubus.exwa.call.CallWire.direct(peer)
+    var sticker by remember{mutableStateOf(false)}
+    var attach by remember{mutableIntStateOf(0)}
+    var recording by remember{mutableStateOf(false)}
+    val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focus=remember{androidx.compose.ui.focus.FocusRequester()}
+    fun collapse(){
+        if(recording || saving)return
+        keyboard?.hide()
+        sticker=false
+        replying=false
+    }
+    fun send(reply:String){
+        if(saving || !canReply || reply.isBlank() || reply.length>4096)return
+        saving=true
+        val body=reply.trim()
+        scope.launch{
+            try{
+                check(System.currentTimeMillis()-m.ts in 0L until 86400000L)
+                Outbox.enqueue(ctx,"messages.reply",JSONObject().put("to",peer).put("text",body)
+                    .put("quoteId",m.id).put("quoteAuthor",peer)
+                    .put("quoteBody",m.body.take(4096).ifBlank{"Status"}))
+                if(body==draft.trim())draft=""
+                saving=false
+                collapse()
+                ctx.notice("Reply queued")
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){ctx.notice("Couldn’t queue reply. Try again.")}
+            finally{saving=false}
+        }
+    }
+    androidx.activity.compose.BackHandler{
+        when{sticker -> sticker=false;replying -> collapse();else -> close()}
+    }
+    val ime=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+    var hadKeyboard by remember{mutableStateOf(false)}
+    LaunchedEffect(ime,replying,sticker,attach,recording){
+        if(!replying || sticker || attach!=0 || recording)hadKeyboard=false
+        else if(ime)hadKeyboard=true
+        else if(hadKeyboard){hadKeyboard=false;collapse()}
+    }
+    val host=ctx as? android.app.Activity
+    DisposableEffect(host){
+        val bars=host?.let{androidx.core.view.WindowCompat.getInsetsController(it.window,it.window.decorView)}
+        val top=bars?.isAppearanceLightStatusBars
+        val bottom=bars?.isAppearanceLightNavigationBars
+        bars?.isAppearanceLightStatusBars=false
+        bars?.isAppearanceLightNavigationBars=false
+        onDispose{
+            if(top!=null)bars.isAppearanceLightStatusBars=top
+            if(bottom!=null)bars.isAppearanceLightNavigationBars=bottom
+        }
+    }
+    Box(Modifier.fillMaxSize().zIndex(5f)){
+        Box(Modifier.fillMaxSize().background(if(media) Color.Black else storyColor(m))) {
+            val data=bytes
+            val eligible=m.canReshare(options,System.currentTimeMillis()) && (!media || ready && data!=null) && !exporting
+            fun repost(){
+                if(!eligible || exporting)return
+                menu=false
+                paused=true
+                exporting=true
+                scope.launch{
+                    try{
+                        val seed=prepareReshare(ctx,m,kind,data)
+                        reshare(seed)
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){ctx.notice("Couldn’t prepare this update.")}
+                    finally{exporting=false}
+                }
+            }
+            if(!media && m.body.length<=350){
+                Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=24.dp,vertical=104.dp),
+                    contentAlignment=Alignment.Center){
+                    Text(m.body,Modifier.verticalScroll(rememberScrollState()),color=Color.White,
+                        fontSize=if(m.body.length<90)30.sp else 21.sp,lineHeight=if(m.body.length<90)38.sp else 28.sp,
+                        fontWeight=FontWeight.Medium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                }
+            }else if(media && data!=null && !error){
+                if(clip){
+                    key(data){StoryPlayer(data,kind=="audio",playing,speed,
+                        {ready=true},{progress=it},{error=true},{advance(1)})}
+                }else coil.compose.AsyncImage(data,"Image status",Modifier.fillMaxSize(),
+                    onSuccess={ready=true},onError={error=true})
+            }
+            if(!ready && !error) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(.78f),
+                .2f to Color.Transparent,.73f to Color.Transparent,1f to Color.Black.copy(.85f)))
+                .pointerInput(Unit){awaitPointerEventScope{while(true)awaitPointerEvent()}})
+            if(!media && m.body.length>350) {
+                Text(m.body,Modifier.align(Alignment.Center).fillMaxSize().background(storyColor(m))
+                    .systemBarsPadding().padding(horizontal=24.dp,vertical=116.dp).verticalScroll(rememberScrollState()),
+                    fontSize=21.sp,lineHeight=28.sp,color=Color.White)
+            }
+            if(error)Button(onClick={attempt++},modifier=Modifier.align(Alignment.Center)){Text("Unavailable · Retry")}
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Top))
+                .navigationBarsPadding().padding(horizontal=6.dp,vertical=8.dp)){
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(if(count>35)1.dp else 3.dp)) {
+                    repeat(count){n->
+                        Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(Color.White.copy(.34f))){
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(when{n<index->1f;n>index->0f;else->progress.coerceIn(0f,1f)}).background(Color.White))
+                        }
+                    }
+                }
+                Row(Modifier.padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconButton(onClick=close,modifier=Modifier.width(34.dp)){Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(21.dp),tint=Color.White)}
+                    if(contact==null) Avatar(m.displayName(),36.dp,m.ownerKey().hashCode())
+                    else app.orubus.exwa.ui.components.ChatAvatar(contact,36.dp)
+                    Column(Modifier.weight(1f).padding(start=10.dp)){
+                        Text(m.displayName(),color=Color.White,fontSize=14.sp,lineHeight=17.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        val minutes=((System.currentTimeMillis()-m.ts)/60000).coerceAtLeast(0)
+                        Text(when{m.deleted->"Retained locally";minutes==0L->"Now";minutes<60->minutes.toString()+"m";else->(minutes/60).toString()+"h"},
+                            color=Color.White,fontSize=12.sp,lineHeight=15.sp)
+                    }
+                    if(paused)IconButton(onClick={paused=!paused}){Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"Resume" else "Pause",tint=Color.White)}
+                    Box {
+                        IconButton(onClick={menu=true}){Icon(Icons.Filled.MoreHoriz,"Status options",Modifier.size(22.dp).border(1.5.dp,Color.White,CircleShape).padding(2.dp),tint=Color.White)}
+                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                            if(!m.fromMe && !m.deleted && m.sender.isNotBlank()){
+                                DropdownMenuItem(text={Text(if(options.on("mutedStatus",m.ownerKey()))"Unmute updates" else "Mute updates")},
+                                    onClick={menu=false;paused=true;mute()})
+                                if(app.orubus.exwa.call.CallWire.direct(m.ownerKey()))
+                                    DropdownMenuItem(text={Text("Open chat")},onClick={menu=false;chat()})
+                            }
+                            DropdownMenuItem(text={Text(if(paused)"Resume" else "Pause")},onClick={menu=false;paused=!paused})
+                            DropdownMenuItem(text={Text("Previous")},onClick={menu=false;step(-1)})
+                            DropdownMenuItem(text={Text("Next")},onClick={menu=false;step(1)})
+                            if(options.on("statusHoldSpeed",default=true))DropdownMenuItem(text={Text("Speed  "+speed+"×")},onClick={
+                                gestures.locked=if(speed>=3f)1f else speed+.5f;menu=false
+                            })
+                            if(eligible)DropdownMenuItem(text={Text("Reshare to my status")},onClick={repost()})
+                            if(options.on("saveStatus",default=true)){
+                                if(m.body.isNotBlank())ExportText(m.body,"Save text")
+                                if(data!=null)DropdownMenuItem(text={Text("Save "+kind)},onClick={
+                                    exporting=true
+                                    menu=false
+                                    runCatching{save.launch("status."+mime.substringAfter('/'))}.onFailure{exporting=false;ctx.notice("File picker unavailable.")}
+                                })
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if(!replying){
+                    if(media && m.body.isNotBlank())Text(m.body,Modifier.fillMaxWidth().heightIn(max=132.dp)
+                        .verticalScroll(rememberScrollState()).padding(horizontal=7.dp,vertical=12.dp),
+                        color=Color.White,fontSize=18.sp,lineHeight=23.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    if(canReply || eligible){
+                        HorizontalDivider(color=Color.White.copy(.38f),thickness=.6.dp)
+                        Row(Modifier.fillMaxWidth().padding(start=7.dp,end=4.dp,top=9.dp,bottom=6.dp),
+                            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                            if(canReply){
+                                Row(Modifier.weight(1f).clip(CircleShape).background(Color.White.copy(.20f))
+                                    .clickable{replying=true}.heightIn(min=42.dp).padding(start=12.dp,end=4.dp),
+                                    verticalAlignment=Alignment.CenterVertically){
+                                    Text(draft.ifBlank{"Reply"},Modifier.weight(1f),fontSize=15.sp,color=Color.White,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    if(draft.isBlank())for(icon in reactions.take(3)){
+                                        Box(Modifier.size(35.dp,42.dp).clickable(enabled=!saving){send(icon)},contentAlignment=Alignment.Center){
+                                            Text(icon,fontSize=18.sp)
+                                        }
+                                    }
+                                }
+                            }else Spacer(Modifier.weight(1f))
+                            if(eligible)RoundAction("Reshare",Icons.Filled.Repeat){repost()}
+                            if(canReply)RoundAction("Reply with a heart",Icons.Filled.FavoriteBorder){send("❤️")}
+                        }
+                    }
+                }
+            }
+            if(gestures.hint && gestures.boost==0f && !replying && !menu){
+                Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=72.dp)
+                    .background(Color.Black.copy(.72f),CircleShape).padding(horizontal=14.dp,vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically){
+                    Icon(if(gestures.edge)Icons.Filled.FastForward else Icons.Filled.Pause,null,Modifier.size(17.dp),tint=Color.White)
+                    Text(if(gestures.edge)"  Hold for "+speedLabel(boostRate(2000,gestures.locked)) else "  Paused",
+                        color=Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                }
+            }else if(speed!=1f && !replying){
+                Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=72.dp)
+                    .clip(CircleShape).background(Color.Black.copy(.72f)).clickable{gestures.locked=1f;gestures.release()}
+                    .padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    val pinned=gestures.latched || gestures.boost==0f
+                    Icon(if(pinned)Icons.Filled.Lock else Icons.Filled.FastForward,
+                        if(pinned)"Speed locked. Tap for normal speed" else "Fast playback",Modifier.size(17.dp),tint=Color.White)
+                    Text("  "+speedLabel(speed)+if(!pinned)"  ↓ Slide to lock" else "",color=Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                }
+            }
+            if(replying && canReply){
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(.52f)).pointerInput(recording,saving){
+                    detectTapGestures{collapse()}
+                })
+                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()){
+                    Spacer(Modifier.height(76.dp))
+                    Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter){
+                        if(draft.isEmpty() && !recording && !sticker)Column(Modifier.widthIn(max=290.dp).fillMaxWidth()
+                            .verticalScroll(rememberScrollState()).padding(top=7.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                            Text("Tap to send",color=Color.White,fontSize=14.sp)
+                            Row(Modifier.padding(vertical=12.dp).background(Color.White.copy(.26f),CircleShape).padding(3.dp)){
+                                Box(Modifier.size(50.dp,30.dp).background(Color.White.copy(.18f),CircleShape),contentAlignment=Alignment.Center){
+                                    Icon(Icons.Default.SentimentSatisfiedAlt,"Emoji",Modifier.size(20.dp),tint=Color.White)
+                                }
+                                Box(Modifier.size(50.dp,30.dp).clip(CircleShape).clickable{sticker=true},contentAlignment=Alignment.Center){
+                                    LineSymbol("sticker",Color.White,"Stickers",modifier=Modifier.size(20.dp))
+                                }
+                            }
+                            for(row in reactions.chunked(4))Row(Modifier.fillMaxWidth()){
+                                for(emoji in row)Box(Modifier.weight(1f).height(60.dp).clip(CircleShape)
+                                    .clickable(enabled=!saving){send(emoji)},contentAlignment=Alignment.Center){
+                                    Text(emoji,fontSize=30.sp,lineHeight=39.sp)
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().background(Color(0xad151515)).padding(horizontal=10.dp,vertical=9.dp),
+                        horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+                        if(!recording){
+                            RoundAction("Attach",Icons.Default.Add){attach=1}
+                            Row(Modifier.weight(1f).background(Color.White.copy(.16f),RoundedCornerShape(21.dp))
+                                .border(.65.dp,Color.White.copy(.3f),RoundedCornerShape(21.dp)).padding(start=11.dp),
+                                verticalAlignment=Alignment.CenterVertically){
+                                androidx.compose.foundation.text.BasicTextField(draft,{draft=it.take(4096)},
+                                    Modifier.weight(1f).focusRequester(focus),maxLines=4,enabled=!saving,
+                                    cursorBrush=androidx.compose.ui.graphics.SolidColor(Color(0xff25d366)),
+                                    textStyle=LocalTextStyle.current.copy(color=Color.White,fontSize=16.sp))
+                                IconButton(onClick={sticker=!sticker},modifier=Modifier.size(40.dp)){
+                                    if(sticker)Icon(Icons.Default.Keyboard,"Keyboard",tint=Color.White)
+                                    else LineSymbol("sticker",Color.White,"Stickers",modifier=Modifier.size(21.dp))
+                                }
+                            }
+                            if(draft.isBlank())RoundAction("Camera",Icons.Default.PhotoCamera){attach=2}
+                            LaunchedEffect(sticker,attach){
+                                if(sticker || attach!=0)keyboard?.hide() else {focus.requestFocus();keyboard?.show()}
+                            }
+                        }
+                        if(draft.isNotBlank())RoundAction("Send reply",Icons.Default.Send,Color(0xff25d366),Color.Black){send(draft)}
+                        else Box(if(recording)Modifier.fillMaxWidth() else Modifier.size(42.dp).background(Color(0xff25d366),CircleShape)){
+                            VoiceRecorder(peer,Color(0xff25d366),{recording=it},false,
+                                onSent={recording=false;collapse()},onError={ctx.notice(it)})
+                        }
+                    }
+                    if(sticker && !recording)StickerShelf(peer,{draft=(draft+it).take(4096)},{sticker=false})
+                }
+                if(attach!=0)Attachments(peer,null,attach==2,"",{attach=0},null)
+            }
+        }
+    }
+}
+
+private val reactions=listOf("😍","😂","😮","😢","🙏","👏","🎉","💯")
+
+@Composable
+private fun RoundAction(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,
+                        fill:Color=Color.White.copy(.18f),ink:Color=Color.White,action:()->Unit){
+    IconButton(onClick=action,modifier=Modifier.size(42.dp).background(fill,CircleShape)){
+        Icon(icon,label,Modifier.size(22.dp),tint=ink)
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun StoryPlayer(data:java.io.File,audio:Boolean,playing:Boolean,speed:Float,
+                        ready:()->Unit,progress:(Float)->Unit,failed:()->Unit,ended:()->Unit){
+    val ctx=LocalContext.current
+    val player=remember(data){ExoPlayer.Builder(ctx).build()}
+    val finish by rememberUpdatedState(ended)
+    DisposableEffect(player){
+        val listener=object:Player.Listener{
+            override fun onPlaybackStateChanged(state:Int){
+                if(state==Player.STATE_READY)ready()
+                if(state==Player.STATE_ENDED)finish()
+            }
+            override fun onPlayerError(error:androidx.media3.common.PlaybackException){failed()}
+        }
+        player.addListener(listener)
+        player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true)
+        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(android.net.Uri.fromFile(data)))
+        player.prepare()
+        onDispose {player.removeListener(listener);player.release()}
+    }
+    LaunchedEffect(speed){player.setPlaybackSpeed(speed)}
+    LaunchedEffect(playing){
+        player.playWhenReady=playing
+        while(playing){
+            if(player.duration>0)progress(player.currentPosition.toFloat()/player.duration)
+            delay(50)
+        }
+    }
+    if(audio)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+        Icon(Icons.Filled.GraphicEq,"Audio status",tint=Color.White,modifier=Modifier.size(92.dp))
+    }else AndroidView(factory={PlayerView(it).apply{useController=false;this.player=player}},modifier=Modifier.fillMaxSize())
+}

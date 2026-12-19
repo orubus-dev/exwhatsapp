@@ -420,7 +420,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                         save_creds(shared, &creds);
                     }
                     Some(Cmd::SendRead { chat, author, ids }) => {
-                        let hide = shared.privacy.read().unwrap().hide_read_receipts;
+                        let hide = !shared.privacy.read().unwrap().reads_for(&chat);
                         if !hide {
                             for id in &ids {
                                 let receipt = crate::pipeline::build_receipt(&chat, id, &author, "read");
@@ -698,7 +698,8 @@ async fn handle_node(
             Err(format!("stream error ({reason})"))
         }
         "xmlstreamend" => Err("xmlstreamend".into()),
-        "message" => {
+        "message" | "status" => {
+            if node.tag=="status" { info!("sync: status envelope"); }
             info!("sync: inbound");
             handle_message_stanza(shared, creds, io, transport, tag_epoch, tag_prefix, node).await
         }
@@ -710,6 +711,13 @@ async fn handle_node(
         }
         "call" => {
             if let Some(data) = call_alert(node) { shared.emit("call.alert", data); }
+            Ok(())
+        }
+        "chatstate" => {
+            if let Some((address,state))=activity_event(node){
+                let chat=db_of(shared).existing_thread(&address);
+                shared.emit("presence.activity",json!({"chatId":chat,"state":state}));
+            }
             Ok(())
         }
         "presence" => {
@@ -1326,6 +1334,7 @@ fn build_client_payload(creds: &Creds, wa_version: [u32; 3]) -> ClientPayload {
                 support_fbid_bot_chat_history: Some(true),
                 support_message_association: Some(true),
                 support_group_history: Some(true),
+                support_inline_contacts: Some(true),
             }),
         };
         let mut props_buf = Vec::with_capacity(device_props.encoded_len());
@@ -1941,12 +1950,94 @@ fn media_target_and_signal_checks() {
         "S+w/+DVQIKgHwjCJOTxdzvSenNDL10LV2/Y=");
 }
 
-fn seal_voice(data: &[u8], key: &[u8]) -> Vec<u8> {
-    let (iv, cipher_key, mac_key) = crate::pipeline::media_keys(key, "audio");
+#[cfg(test)]
+fn seal_voice(data:&[u8],key:&[u8])->Vec<u8>{seal_upload(data,key,"audio")}
+#[cfg(test)]
+fn seal_upload(data: &[u8], key: &[u8], kind:&str) -> Vec<u8> {
+    let (iv, cipher_key, mac_key) = crate::pipeline::media_keys(key, kind);
     let mut encrypted = crypto::aes_cbc_encrypt(&cipher_key, &iv, data);
     let tag = crypto::hmac_sha256(&mac_key, &[iv.as_slice(), encrypted.as_slice()].concat());
     encrypted.extend_from_slice(&tag[..10]);
     encrypted
+}
+
+// Constant-memory upload preparation. The transport needs the completed
+// digest before its POST, so spool ciphertext to an unlinked private file.
+struct PreparedMedia {
+    data:std::fs::File,
+    size:u64,
+    plain_hash:Vec<u8>,
+    encrypted_hash:Vec<u8>,
+    encrypted_size:u64,
+}
+fn prepare_media(mut input:impl std::io::Read,dir:&std::path::Path,key:&[u8],kind:&str)->std::io::Result<PreparedMedia>{
+    use std::io::{Write,Seek};
+    use sha2::{Sha256,Digest};
+    use hmac::{Hmac,Mac};
+    use cbc::cipher::{KeyIvInit,BlockEncryptMut,block_padding::Pkcs7};
+    std::fs::create_dir_all(dir)?;
+    let temp=dir.join(format!(".transfer-{}",hex::encode(crypto::random_bytes(16))));
+    let mut data=std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&temp)?;
+    std::fs::remove_file(temp)?;
+    let (iv,ck,mk)=crate::pipeline::media_keys(key,kind);
+    let mut cipher=cbc::Encryptor::<aes::Aes256>::new(&ck.into(),&iv.into());
+    let mut mac=Hmac::<Sha256>::new_from_slice(&mk).expect("fixed key");
+    mac.update(&iv);
+    let mut plain=Sha256::new();
+    let mut sealed=Sha256::new();
+    let mut size=0u64;
+    const CHUNK:usize=65536;
+    let mut block=vec![0u8;CHUNK+16];
+    loop{
+        let mut used=0;
+        while used<CHUNK{
+            match input.read(&mut block[used..CHUNK]) {
+                Ok(0)=>break,Ok(n)=>used+=n,
+                Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,
+                Err(e)=>return Err(e),
+            }
+        }
+        plain.update(&block[..used]);
+        size+=used as u64;
+        if used<CHUNK{
+            let tail=cipher.encrypt_padded_mut::<Pkcs7>(&mut block,used).expect("extra block for padding");
+            mac.update(tail);sealed.update(tail);data.write_all(tail)?;
+            break;
+        }
+        for b in block[..used].chunks_exact_mut(16){cipher.encrypt_block_mut(b.into());}
+        mac.update(&block[..used]);sealed.update(&block[..used]);data.write_all(&block[..used])?;
+    }
+    let auth=mac.finalize().into_bytes();
+    data.write_all(&auth[..10])?;
+    sealed.update(&auth[..10]);
+    let encrypted_size=data.stream_position()?;
+    data.rewind()?;
+    Ok(PreparedMedia{data,size,encrypted_size,plain_hash:plain.finalize().to_vec(),encrypted_hash:sealed.finalize().to_vec()})
+}
+#[test]
+fn streamed_upload_matches_existing_format(){
+    use std::io::Read;
+    for n in [1,15,16,17,65535,65536,65537,131072]{
+        let bytes=vec![0x2a;n];
+        let key=[33u8;32];
+        for kind in ["image","video","audio","document"]{
+            let mut got=prepare_media(bytes.as_slice(),&std::env::temp_dir(),&key,kind).unwrap();
+            let mut result=Vec::new();got.data.read_to_end(&mut result).unwrap();
+            assert_eq!(result,seal_upload(&bytes,&key,kind));
+            assert_eq!(got.plain_hash,crypto::sha256(&bytes));
+            assert_eq!(got.encrypted_hash,crypto::sha256(&result));
+            assert_eq!(got.encrypted_size,result.len() as u64);
+        }
+    }
+}
+#[test]
+fn stage_large_video_with_bounded_buffers(){
+    use std::io::Read;
+    let n=80u64*1024*1024+37;
+    let staged=prepare_media(std::io::repeat(7).take(n),&std::env::temp_dir(),&[5;32],"video").unwrap();
+    assert_eq!(staged.size,n);
+    assert_eq!(staged.encrypted_size,(n/16+1)*16+10);
+    assert_eq!(staged.data.metadata().unwrap().len(),staged.encrypted_size);
 }
 
 pub async fn send_voice(shared: &Arc<Shared>, to: &str, seconds: u32, bytes: Vec<u8>)
@@ -1954,56 +2045,195 @@ pub async fn send_voice(shared: &Arc<Shared>, to: &str, seconds: u32, bytes: Vec
     if !bytes.starts_with(b"OggS") || !bytes.windows(8).take(128).any(|w| w == b"OpusHead") {
         return Err("Expected Opus audio".into());
     }
-    if !identity_ready(&load_creds(shared)) {return Err("Repair link".into());}
-    if db_of(shared).list_chat_row(to).is_none() || !shared.connected.load(Ordering::SeqCst) {
-        return Err("Offline".into());
+    send_upload(shared,to,std::io::Cursor::new(bytes),"voice","audio/ogg; codecs=opus".into(),seconds,"".into(),"".into(),false,None,0,String::new()).await
+}
+
+pub async fn status_check(shared:&Arc<Shared>,params:&serde_json::Value)->Result<serde_json::Value,String>{
+    let ids:Vec<String>=serde_json::from_value(params["audience"].clone()).map_err(|_|"Check audience")?;
+    tokio::time::timeout(std::time::Duration::from_secs(50),group::status_check(shared,ids)).await
+        .map_err(|_|"Status lookup timeout".to_string())?
+}
+
+pub async fn compose(shared:&Arc<Shared>, params:&serde_json::Value, story:bool) -> Result<serde_json::Value,String>{
+    let val=|k:&str|params.get(k).and_then(|x|x.as_str()).unwrap_or("");
+    let to=if story {"status@broadcast"}else{val("to")};
+    if story{info!("status post: preparing");}
+    let audience=if story {
+        let list:Vec<String>=serde_json::from_value(params["audience"].clone()).map_err(|_|"Choose audience")?;
+        if !group::valid_audience(&list){return Err("Check audience".into())}
+        Some(list)
+    }else{None};
+    let text=val("text");
+    if text.chars().count()>4096 {return Err("Caption too long".into());}
+    let kind=val("kind");
+    if story && kind=="text" && !text.trim().is_empty(){
+        return group::deliver(shared,to,text,None,None,None,audience,0).await;
     }
-    let tag = hex::encode_upper(crypto::random_bytes(12));
-    let mut iq = proto::Node::new("iq", vec![
-        ("to", "@s.whatsapp.net"), ("type", "set"), ("id", &tag), ("xmlns", "w:m"),
-    ]);
-    iq.content = proto::NodeContent::Children(vec![proto::Node::new("media_conn", vec![])]);
-    let response = tokio::time::timeout(std::time::Duration::from_secs(8), send_iq(shared, iq))
-        .await.map_err(|_| "Media service timed out")??;
-    let conn = response.child("media_conn").ok_or("Media service unavailable")?;
-    let host = conn.children().iter().filter(|item| item.tag == "host")
-        .filter_map(|item| item.attr("hostname")).find(|host| host.ends_with(".whatsapp.net")
-            && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'))
-        .ok_or("No WhatsApp media host")?.to_owned();
-    let auth = conn.attr("auth").ok_or("Missing upload authorization")?.to_owned();
-    let audio = tokio::task::spawn_blocking(move || -> Result<proto::AudioMessage,String> {
-        let key = crypto::random_bytes(32);
-        let encrypted = seal_voice(&bytes, &key);
-        let digest = crypto::sha256(&encrypted);
-        let token = crate::pipeline::b64(&digest).trim_end_matches('=').replace('+', "-").replace('/', "_");
-        let url = format!("https://{host}/mms/audio/{token}");
-        let response = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(20))
-            .build().post(&url).query("auth", &auth).query("token", &token)
-            .set("Origin","https://web.whatsapp.com").set("Content-Type","application/octet-stream")
-            .send_bytes(&encrypted).map_err(|_| "Media upload failed")?;
-        use std::io::Read;
-        let result: serde_json::Value = serde_json::from_reader(response.into_reader().take(65536))
-            .map_err(|_| "Invalid media response")?;
-        let path = result.get("direct_path").and_then(|v| v.as_str()).filter(|p| p.starts_with('/') && !p.starts_with("//"))
-            .ok_or("Missing uploaded media")?;
-        let download = voice_download_url(result.get("url").and_then(|s|s.as_str()),path)?;
-        Ok(proto::AudioMessage {
-            url: Some(download), direct_path: Some(path.into()),
-            media_key: Some(key), file_sha256: Some(crypto::sha256(&bytes)),
-            file_enc_sha256: Some(digest), seconds: Some(seconds), file_length: Some(bytes.len() as u64),
-            mimetype: Some("audio/ogg; codecs=opus".into()), ptt: Some(true),
-            media_key_ts: Some(crate::pipeline::now_millis()/1000), ..Default::default()
-        })
-    }).await.map_err(|_| "Upload interrupted")??;
-    group::send(shared,to,"",None,Some(audio),None).await
+    let once=params["once"].as_bool().unwrap_or(false);
+    if once && (story || !matches!(kind,"image"|"video")) || story && !matches!(kind,"image"|"video"|"voice") {
+        return Err("Unsupported media".into());
+    }
+    let id=val("file");
+    if id.len()!=32 || !id.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid file".into())}
+    let path=std::path::Path::new(&shared.config.media_path).join("outbox").join(id);
+    let meta=path.symlink_metadata().map_err(|_|"Missing file")?;
+    if !meta.is_file() || meta.len()==0{return Err("Check file size".into())}
+    use std::io::{Read,Seek};
+    let mut source=std::fs::File::open(&path).map_err(|_|"File unavailable")?;
+    let mut bytes=vec![0;meta.len().min(256) as usize];
+    source.read_exact(&mut bytes).map_err(|_|"File unavailable")?;
+    source.rewind().map_err(|_|"File unavailable")?;
+    let mime=val("mime");
+    let valid=match kind {
+        "image"=>mime=="image/jpeg" && bytes.starts_with(&[255,216,255]),
+        "sticker"=>mime=="image/webp" && bytes.get(8..12)==Some(b"WEBP"),
+        "video"=>mime=="video/mp4" && bytes.get(4..8)==Some(b"ftyp"),
+        "audio"=>mime.starts_with("audio/"),
+        "voice"=>bytes.starts_with(b"OggS") && bytes.windows(8).take(128).any(|w|w==b"OpusHead"),
+        "document"=>true,_=>false,
+    };
+    if !valid || mime.len()>100 || mime.contains(['\r','\n']) {return Err("Unsupported file".into());}
+    let ack=send_upload(shared,to,source,kind,mime.into(),params["seconds"].as_u64().unwrap_or(0).min(86400) as u32,
+        text.into(),val("name").chars().take(128).collect(),once,audience,params["expiration"].as_u64().unwrap_or(0) as u32,val("stagedHash").to_string()).await?;
+    // The outbox will delete its staging file on success. Keep the exact sent
+    // file for normal chat playback without downloading a second copy.
+    if !once && !story && matches!(kind,"image"|"video"|"document") {
+        if let Some(message_id)=ack["id"].as_str() {
+            let saved=keep_sent_attachment(&db_of(shared),message_id,to,kind,&path);
+            if let Some(meta)=saved {
+                shared.emit("media.ready",json!({"id":message_id,"meta":meta,"path":meta["localPath"]}));
+            }
+        }
+    }
+    Ok(ack)
 }
 
-pub async fn send_text(shared: &Arc<Shared>, to: &str, text: &str) -> Result<serde_json::Value, String> {
-    group::send(shared,to,text,None,None,None).await
+fn keep_sent_attachment(db:&crate::store::Store,id:&str,chat:&str,kind:&str,path:&std::path::Path)
+    ->Option<serde_json::Value>{
+    let row=db.message_by_id(id).ok()??;
+    if row.chat_id!=chat || row.kind!=kind || !row.from_me || row.deleted || row.view_once ||
+        chat=="status@broadcast" || path.parent()?.file_name()? != "outbox" {return None}
+    let (folder,ext)=match kind{"image"=>("images","jpg"),"video"=>("videos","mp4"),
+        "document"=>("documents","bin"),_=>return None};
+    let mut meta:serde_json::Value=serde_json::from_str(&row.meta).ok()?;
+    if !meta.is_object() || meta["expiration"].as_u64().unwrap_or(0)>0 {return None}
+    let dir=path.parent()?.parent()?.join(folder);
+    std::fs::create_dir_all(&dir).ok()?;
+    let dest=dir.join(format!("sent-{}.{}",path.file_name()?.to_str()?,ext));
+    let attr=path.symlink_metadata().ok()?;
+    if !attr.is_file() || attr.len()==0 || dest.exists(){return None}
+    meta["localPath"]=json!(dest.to_str()?);
+    std::fs::rename(path,&dest).ok()?;
+    if db.update_message_meta(id,&meta.to_string()).is_err(){
+        let _=std::fs::remove_file(dest);
+        return None
+    }
+    Some(meta)
 }
 
-pub async fn send_reply(shared: &Arc<Shared>, to: &str, text: &str, qid: &str, qauthor: &str, qbody: &str) -> Result<serde_json::Value, String> {
-    group::send(shared,to,text,Some((qid,qauthor,qbody)),None,None).await
+#[test]
+fn sent_media_uses_acknowledged_file_only_for_ordinary_chats(){
+    let db=crate::store::Store::open(":memory:").unwrap();
+    let dir=std::env::temp_dir().join(format!("exwa-sent-{}",hex::encode(crypto::random_bytes(12))));
+    let stage=dir.join("outbox").join("sample");
+    std::fs::create_dir_all(stage.parent().unwrap()).unwrap();
+    std::fs::write(&stage,b"fixture").unwrap();
+    for (id,once,deleted,meta) in [("single",true,false,"{}"),("deleted",false,true,"{}"),
+        ("timed",false,false,r#"{"expiration":60}"#),("sent",false,false,r#"{"seconds":12}"#)]{
+        db.insert_message(&crate::store::MessageRow{id:id.into(),chat_id:"chat".into(),from_me:true,ts:1,
+            body:"".into(),kind:"video".into(),deleted,view_once:once,status:"sent".into(),
+            meta:meta.into(),sender:"".into(),edited:false,reactions:"".into()}).unwrap();
+        assert!(keep_sent_attachment(&db,id,"wrong","video",&stage).is_none());
+        let out=keep_sent_attachment(&db,id,"chat","video",&stage);
+        if id!="sent"{assert!(out.is_none() && stage.exists());continue;}
+        let data=out.unwrap();
+        assert_eq!(data["seconds"],12);
+        assert!(!stage.exists());
+        assert_eq!(std::fs::read(data["localPath"].as_str().unwrap()).unwrap(),b"fixture");
+        assert!(db.message_by_id(id).unwrap().unwrap().meta.contains("localPath"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+async fn send_upload(shared:&Arc<Shared>,to:&str,source:impl std::io::Read+Send+'static,kind:&str,mime:String,seconds:u32,
+    caption:String,name:String,once:bool,audience:Option<Vec<String>>,expiration:u32,expected_hash:String) -> Result<serde_json::Value,String>{
+    if !identity_ready(&load_creds(shared)) {return Err("Repair link".into());}
+    if audience.is_none() && !group::valid_member(to) && (!to.ends_with("@g.us") || db_of(shared).list_chat_row(to).is_none()){
+        return Err("Unknown chat".into());
+    }
+    if !shared.connected.load(Ordering::SeqCst){return Err("Offline".into());}
+    let story=audience.is_some();
+    let upload=async move {
+        let channel=match kind {"voice"|"audio"=>"audio","image"|"sticker"=>"image","video"=>"video",_=>"document"};
+        let tag = hex::encode_upper(crypto::random_bytes(12));
+        let mut iq = proto::Node::new("iq", vec![
+            ("to", "@s.whatsapp.net"), ("type", "set"), ("id", &tag), ("xmlns", "w:m"),
+        ]);
+        iq.content = proto::NodeContent::Children(vec![proto::Node::new("media_conn", vec![])]);
+        let response = tokio::time::timeout(std::time::Duration::from_secs(8), send_iq(shared, iq))
+            .await.map_err(|_| "Media service timed out")??;
+        let conn = response.child("media_conn").ok_or("Media service unavailable")?;
+        let host = conn.children().iter().filter(|item| item.tag == "host")
+            .filter_map(|item| item.attr("hostname")).find(|host| host.ends_with(".whatsapp.net")
+                && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'))
+            .ok_or("No WhatsApp media host")?.to_owned();
+        let auth = conn.attr("auth").ok_or("Missing upload authorization")?.to_owned();
+        let dir=std::path::Path::new(&shared.config.media_path).join("outbox");
+        let audio = tokio::task::spawn_blocking(move || -> Result<proto::AudioMessage,String> {
+            let key = crypto::random_bytes(32);
+            let upload=prepare_media(source,&dir,&key,channel).map_err(|_|"Check storage space")?;
+            verify_staged(&expected_hash,&upload.plain_hash)?;
+            let digest=upload.encrypted_hash;
+            let token = crate::pipeline::b64(&digest).trim_end_matches('=').replace('+', "-").replace('/', "_");
+            let url = format!("https://{host}/mms/{channel}/{token}");
+            let response = ureq::AgentBuilder::new().redirects(0).timeout_connect(std::time::Duration::from_secs(30)).timeout_read(std::time::Duration::from_secs(90)).timeout_write(std::time::Duration::from_secs(90)).timeout(std::time::Duration::from_secs(3600))
+                .build().post(&url).query("auth", &auth).query("token", &token)
+                .set("Origin","https://web.whatsapp.com").set("Content-Type","application/octet-stream")
+                .set("Content-Length",&upload.encrypted_size.to_string())
+                .send(upload.data).map_err(|_| "Media upload failed")?;
+            use std::io::Read;
+            let result: serde_json::Value = serde_json::from_reader(response.into_reader().take(65536))
+                .map_err(|_| "Invalid media response")?;
+            let path = result.get("direct_path").and_then(|v| v.as_str()).filter(|p| p.starts_with('/') && !p.starts_with("//"))
+                .ok_or("Missing uploaded media")?;
+            let download = voice_download_url(result.get("url").and_then(|s|s.as_str()),path)?;
+            Ok(proto::AudioMessage {
+                url: Some(download), direct_path: Some(path.into()),
+                media_key: Some(key), file_sha256: Some(upload.plain_hash),
+                file_enc_sha256: Some(digest), seconds: Some(seconds), file_length: Some(upload.size),
+                mimetype: Some("audio/ogg; codecs=opus".into()), ptt: Some(true),
+                media_key_ts: Some(crate::pipeline::now_millis()/1000), ..Default::default()
+            })
+        }).await.map_err(|_| "Upload interrupted")??;
+        if story{info!("status post: upload complete");}
+        let mut msg=proto::Message::default();
+        macro_rules! file { ($t:ident) => {proto::$t{
+            url:audio.url,direct_path:audio.direct_path,media_key:audio.media_key,
+            file_sha256:audio.file_sha256,file_enc_sha256:audio.file_enc_sha256,
+            file_length:audio.file_length,mimetype:Some(mime),..Default::default()
+        }};}
+        match kind{
+            "image"=>msg.image_message=Some(proto::ImageMessage{caption:Some(caption),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(ImageMessage)}),
+            "video"=>msg.video_message=Some(proto::VideoMessage{caption:Some(caption),seconds:Some(seconds),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(VideoMessage)}),
+            "document"=>msg.document_message=Some(proto::DocumentMessage{file_name:Some(name),..file!(DocumentMessage)}),
+            "sticker"=>msg.sticker_message=Some(file!(StickerMessage)),
+            _=>msg.audio_message=Some(proto::AudioMessage{ptt:Some(kind=="voice"),mimetype:Some(mime),..audio}),
+        }
+        if once {msg=proto::Message{view_once_message_v2:Some(proto::FutureProofMessage{message:Some(Box::new(msg))}),..Default::default()};}
+        Ok::<_,String>(Some(msg))
+    };
+    if story {
+        return group::deliver_pending(shared,to,"",None,upload,None,audience,expiration).await
+    }
+    group::deliver(shared,to,"",None,upload.await?,None,None,expiration).await
+}
+
+pub async fn send_text(shared: &Arc<Shared>, to: &str, text: &str,expiry:u32) -> Result<serde_json::Value, String> {
+    group::deliver(shared,to,text,None,None,None,None,expiry).await
+}
+
+pub async fn send_reply(shared: &Arc<Shared>, to: &str, text: &str, qid: &str, qauthor: &str, qbody: &str,expiry:u32) -> Result<serde_json::Value, String> {
+    group::deliver(shared,to,text,Some((qid,qauthor,qbody)),None,None,None,expiry).await
 }
 
 pub async fn send_revoke(shared: &Arc<Shared>, chat:&str,id:&str) -> Result<serde_json::Value,String> {
@@ -2025,6 +2255,27 @@ pub fn presence_address(jid:&str)->bool {
 
 // Presence is transient. Never turn a missing or restricted timestamp into a
 // locally inferred last-seen time, or persist an activity log.
+fn activity_event(node:&proto::Node)->Option<(String,&'static str)>{
+    let peer=crate::pipeline::strip_device(node.attr("from")?);
+    if !presence_address(&peer) || node.attr("participant").is_some(){return None}
+    let state=if let Some(composing)=node.child("composing"){
+        if composing.attr("media")==Some("audio"){"recording"}else{"typing"}
+    }else if node.child("paused").is_some(){"paused"}else{return None};
+    Some((peer,state))
+}
+
+#[test]
+fn activity_is_scoped_to_the_direct_chat(){
+    let event=|peer,action| {
+        let mut n=proto::Node::new("chatstate",vec![("from",peer)]);
+        n.content=proto::NodeContent::Children(vec![action]);
+        activity_event(&n)
+    };
+    assert_eq!(event("23:2@lid",proto::Node::new("composing",vec![("media","audio")])),Some(("23@lid".into(),"recording")));
+    assert_eq!(event("23@lid",proto::Node::new("composing",vec![])).unwrap().1,"typing");
+    assert!(event("23@g.us",proto::Node::new("composing",vec![])).is_none());
+}
+
 fn contact_presence(node:&proto::Node,now:i64)->Option<(String,bool,Option<i64>)> {
     let from=crate::pipeline::strip_device(node.attr("from")?);
     if !presence_address(&from) || node.attr("participant").is_some(){return None;}
@@ -2266,7 +2517,7 @@ fn store_outgoing(shared: &Arc<Shared>, id: &str, chat: &str, body: &str, kind: 
         body: body.to_string(),
         kind: kind.to_string(),
         deleted: false,
-        view_once: false,
+        view_once: kind=="view_once",
         status: "sent".into(),
         meta,
         sender: String::new(),
@@ -2370,12 +2621,15 @@ async fn handle_message_stanza(
 ) -> Result<(), String> {
     let me = creds.phone_jid().unwrap_or_default();
     let lid = creds.me.as_ref().map(|m| m.lid.as_str()).unwrap_or("");
-    let sender = node.attr("participant").or_else(|| node.attr("from")).unwrap_or("");
+    let sender = if node.tag=="status" && node.attr("from")!=Some("status@broadcast"){
+        node.attr("from").unwrap_or("")
+    }else{node.attr("participant").or_else(||node.attr("from")).unwrap_or("")};
     let own = if sender.ends_with("@lid") && !lid.is_empty() { lid } else { me.as_str() };
     let mut mref = match crate::pipeline::decode_message_node(node, own) {
         Some(r) => r,
         None => return Ok(()),
     };
+    if mref.is_status { info!("sync: status incoming"); }
     mref.chat_id = crate::pipeline::strip_device(&mref.chat_id);
     let mut handled = false;
     // Retried ciphertext can be undecryptable after the original message
@@ -2500,15 +2754,17 @@ async fn handle_message_stanza(
         if let Some((stage,error))=direct_error {warn!("{stage} failed: {error}");}
     }
     if handled || duplicate {
-        let inactive=shared.privacy.read().unwrap().inactive_receipts;
-        if let Some(receipt) = delivery::receipt(node, &mref,inactive) {
+        let thread = if mref.is_group || mref.is_status || mref.from_me {
+            mref.chat_id.clone()
+        } else { db_of(shared).existing_thread(&mref.chat_id) };
+        let confirmation=delivery::confirmation(node,&mref,&thread,&shared.privacy.read().unwrap());
+        if let Some(receipt) = confirmation {
             send_node(io, transport, &receipt).await?;
-        } else if let Some(ack)=delivery::status_ack(node,&mref,&me) {
-            send_node(io,transport,&ack).await?;
-            info!("sync: status transport ack");
+            if mref.is_status {info!("sync: status delivered");}
         }
         if duplicate { info!("sync: duplicate"); }
-    } else if !mref.is_status && node.children().iter().any(|c|
+    } else if (!mref.is_status || recoverable_status(node,&mref,crate::pipeline::now_millis()))
+        && node.children().iter().any(|c|
         c.tag == "enc" && matches!(c.attr("type"), Some("pkmsg" | "msg" | "skmsg"))) {
         let receipt = retry::request(&db_of(shared), creds, node);
         if let Some(receipt) = receipt {
@@ -2519,6 +2775,28 @@ async fn handle_message_stanza(
         }
     }
     Ok(())
+}
+
+pub(crate) fn valid_status_sender(raw:&str)->bool{
+    group::valid_member(&crate::pipeline::strip_device(raw))
+}
+
+// Recover a failed live delivery using the same bounded transport retry as chats.
+// A retry is never a view receipt. Never request an expired or unidentified item.
+fn recoverable_status(node:&proto::Node,m:&crate::pipeline::MsgRef,now:i64)->bool{
+    let Some(ts)=node.attr("t").and_then(|v|v.parse::<i64>().ok()).and_then(|n|n.checked_mul(1000)) else{return false};
+    m.is_status && !m.from_me && node.attr("from")==Some("status@broadcast") &&
+        group::valid_member(&crate::pipeline::strip_device(&m.author)) &&
+        ts>now-86400000 && ts<=now+60000 && node.attr("category")!=Some("peer")
+}
+
+#[test]
+fn status_redelivery_is_scoped_and_expires(){
+    let n=proto::Node::new("message",vec![("from","status@broadcast"),("participant","45:3@lid"),("id","abc"),("t","100")]);
+    let m=crate::pipeline::decode_message_node(&n,"9@s.whatsapp.net").unwrap();
+    assert!(recoverable_status(&n,&m,101000));
+    assert!(!recoverable_status(&n,&m,86500000));
+    assert!(!recoverable_status(&n,&m,1000));
 }
 
 /// Look up the prekey pair an inbound pkmsg used; consume one-time keys.
@@ -2617,7 +2895,7 @@ async fn process_decrypted(
         }
     }
 
-    let ext = crate::pipeline::extract_message(&inner);
+    let ext = if mref.is_status { crate::pipeline::extract_status(&inner) } else { crate::pipeline::extract_message(&inner) };
 
     // sender key distribution rides pairwise inside a group chat message
     if let Some(skd) = &ext.skd {
@@ -2670,7 +2948,7 @@ async fn process_decrypted(
     if let Some(pm) = &ext.proto_revoke {
         let target = pm.key.as_ref().and_then(|k| k.id.clone()).unwrap_or_default();
         if !target.is_empty() {
-            let flags = *shared.privacy.read().unwrap();
+            let flags = shared.privacy.read().unwrap().clone();
             let anti = if mref.is_status { flags.keep_status } else { flags.anti_delete };
             let db = db_of(shared);
             if mref.is_status && !db.message_by_id(&target).ok().flatten().is_some_and(|row|
@@ -2786,6 +3064,8 @@ async fn process_decrypted(
 
     // media download (images/videos/audio/docs/stickers)
     if ext.view_once { return Ok(()); }
+    // Large attachments are fetched on demand by the streaming viewer.
+    if ext.meta["fileLength"].as_u64().unwrap_or(0)>8*1024*1024 {return Ok(());}
     if let Some(path) = ext.meta.get("directPath").and_then(|v| v.as_str()) {
         if !path.is_empty() {
             if let Some(mk_b64) = ext.meta.get("mediaKey").and_then(|v| v.as_str()) {
@@ -2859,6 +3139,13 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
         Ok(sync) => {
             let mut chat_count = 0usize;
             let mut msg_count = 0usize;
+            if import_history_extras(&db_of(&shared), &sync).is_err() {
+                warn!("sync: could not store contact and sticker metadata");
+            }
+            match import_status_history(&db_of(&shared), &sync, crate::pipeline::now_millis()) {
+                Ok(n) => msg_count += n,
+                Err(_) => warn!("sync: could not store Status updates"),
+            }
             for pair in &sync.phone_mappings {
                 if let (Some(lid), Some(pn)) = (&pair.lid_jid, &pair.pn_jid) {
                     db_of(&shared).remember_number(lid, pn);
@@ -2927,8 +3214,8 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                         .unwrap_or_default();
                     let mts = (w.message_timestamp.unwrap_or(0) as i64) * 1000;
                     let body_msg = w.message.clone().unwrap_or_default();
-                    let ext = crate::pipeline::extract_message(&body_msg);
                     let is_status_chat = cid == "status@broadcast";
+                    let ext = if is_status_chat { crate::pipeline::extract_status(&body_msg) } else { crate::pipeline::extract_message(&body_msg) };
                     let kind: String = if is_status_chat { "status".to_string() } else { ext.kind.clone() };
                     let row = crate::store::MessageRow {
                         id: id.clone(),
@@ -3184,4 +3471,125 @@ mod relay_handoff_tests {
         drop(db);
         let _ = std::fs::remove_dir_all(&tmp);
     }
+}
+
+// Separate transferred address-book names from self-reported push names.
+// Keep sticker references account-local and fetch bytes only in the picker.
+fn import_history_extras(db: &crate::store::Store, sync: &proto::HistorySync) -> rusqlite::Result<()> {
+    let mut updates = Vec::new();
+    for entry in &sync.inline_contacts {
+        if let (Some(lid), Some(pn)) = (&entry.lid_jid, &entry.pn_jid) {
+            db.remember_number(lid, pn);
+        }
+        let Some(name) = [&entry.full_name,&entry.first_name,&entry.username].into_iter()
+            .filter_map(|v| v.as_deref()).map(str::trim)
+            .find(|v| !v.is_empty() && *v != "null") else { continue };
+        for raw in [&entry.pn_jid, &entry.lid_jid].into_iter().flatten(){
+            let id = crate::pipeline::strip_device(raw);
+            let Some(digits)=id.strip_suffix("@s.whatsapp.net").or_else(||id.strip_suffix("@lid")) else { continue };
+            if !(1..=20).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {continue}
+            updates.push((format!("address:{id}"),name.chars().take(120).collect()));
+        }
+    }
+    for (group, items) in [("recent",&sync.recent_stickers), ("favorite",&sync.favorite_stickers)] {
+        for sticker in items {
+            let (Some(key),Some(path))=(&sticker.media_key,&sticker.direct_path) else { continue };
+            if key.len()!=32 || !path.starts_with('/') || path.starts_with("//") || path.len()>4096 ||
+                sticker.is_lottie.unwrap_or(false) || sticker.mimetype.as_deref().unwrap_or("image/webp")!="image/webp" { continue }
+            let digest=sticker.file_sha256.as_deref().filter(|v| v.len()==32).map(hex::encode);
+            let index=digest.clone().unwrap_or_else(||{ use sha2::Digest; hex::encode(sha2::Sha256::digest(path.as_bytes())) });
+            let payload=json!({"kind":"sticker","mimetype":"image/webp","directPath":path,
+                "mediaKey":crate::pipeline::b64(key),"fileLength":sticker.file_length.unwrap_or_default(),
+                "digest":digest.unwrap_or_default(),"sent":sticker.sent_at.unwrap_or_default()});
+            updates.push((format!("pack:{group}:{index}"),payload.to_string()));
+        }
+    }
+    if updates.is_empty(){Ok(())}else{db.save_sessions(&updates)}
+}
+
+#[test]
+fn imported_contact_and_sticker_history_is_idempotent() {
+    use prost::Message;
+    let db=crate::store::Store::open(":memory:").unwrap();
+    let contact=proto::InlineContact{pn_jid:Some("12025550122@s.whatsapp.net".into()),lid_jid:Some("19@lid".into()),
+        first_name:Some("Al".into()),full_name:Some("Alex Lin".into()),..Default::default()};
+    let favorite=proto::StickerMetadata{file_sha256:Some(vec![4;32]),media_key:Some(vec![7;32]),
+        direct_path:Some("/media".into()),..Default::default()};
+    let chunk=proto::HistorySync{inline_contacts:vec![contact],favorite_stickers:vec![favorite.clone()],
+        recent_stickers:vec![favorite,proto::StickerMetadata::default()],..Default::default()};
+    let sync=proto::HistorySync::decode(chunk.encode_to_vec().as_slice()).unwrap();
+    for _ in 0..2 {import_history_extras(&db,&sync).unwrap();}
+    assert_eq!(db.load_pref("address:19@lid").unwrap(),"Alex Lin");
+    assert_eq!(db.load_pref("number:19@lid").unwrap(),"12025550122@s.whatsapp.net");
+    for group in ["recent","favorite"] {
+        let s=db.load_pref(&format!("pack:{group}:{}", "04".repeat(32))).unwrap();
+        assert!(s.contains("/media"));
+    }
+}
+
+// Preserve support for already-queued files created by earlier versions.
+fn verify_staged(expected:&str, actual:&[u8]) -> Result<(),String> {
+    if !expected.is_empty() && expected != hex::encode(actual) { return Err("File changed".into()); }
+    Ok(())
+}
+
+#[test]
+fn detect_attachment_changes_before_upload() {
+    let digest = crypto::sha256(b"original");
+    assert!(verify_staged("",&digest).is_ok());
+    assert!(verify_staged(&hex::encode(&digest),&digest).is_ok());
+    assert!(verify_staged(&hex::encode(&digest),&crypto::sha256(b"changed")).is_err());
+}
+
+// Status history is a sibling of conversations in a HistorySync chunk.
+fn import_status_history(db:&crate::store::Store, sync:&proto::HistorySync, now:i64) -> rusqlite::Result<usize> {
+    let mut count=0;
+    for row in &sync.status_v3_messages {
+        let (Some(key),Some(content),Some(seconds))=(&row.key,&row.message,row.message_timestamp) else {continue};
+        let Some(id)=key.id.as_deref().filter(|s| !s.is_empty()) else {continue};
+        let remote=key.remote_jid.as_deref().unwrap_or("");
+        let direct=crate::pipeline::strip_device(remote);
+        if !remote.is_empty() && remote!="status@broadcast" && !group::valid_member(&direct){continue;}
+        let Some(ts)=seconds.checked_mul(1000).and_then(|t| i64::try_from(t).ok()) else {continue};
+        if ts<=now-86_400_000 || ts>now+60_000 || db.message_by_id(id)?.is_some(){continue;}
+        let from_me=key.from_me.unwrap_or(false);
+        // Some statusV3 history items identify the poster in the direct JID.
+        // Accept this only inside the dedicated status collection.
+        let author=key.participant.as_deref().filter(|s| !s.is_empty())
+            .or(row.participant.as_deref().filter(|s| !s.is_empty())).unwrap_or(remote);
+        let sender=crate::pipeline::strip_device(author);
+        if group::valid_member(&direct) && sender!=direct{continue;}
+        if !from_me && !group::valid_member(&sender){continue;}
+        let data=crate::pipeline::extract_status(content);
+        if data.view_once || !matches!(data.kind.as_str(),"image"|"video"|"ptt"|"audio"|"text") ||
+            (data.kind=="text" && data.body.trim().is_empty()) {continue;}
+        db.insert_message(&crate::store::MessageRow{
+            id:id.into(), chat_id:"status@broadcast".into(), from_me, ts,body:data.body,
+            kind:"status".into(),deleted:false,view_once:false,status:"delivered".into(),
+            meta:data.meta.to_string(),sender,edited:false,reactions:String::new()
+        })?;
+        count+=1;
+    }
+    Ok(count)
+}
+
+#[test]
+fn transferred_statuses_keep_distinct_people_and_expire(){
+    let db=crate::store::Store::open(":memory:").unwrap();
+    let entry=|id:&str,who:&str,sec:u64|proto::WebMessageInfo{
+        key:Some(proto::MessageKey{remote_jid:Some("status@broadcast".into()),id:Some(id.into()),
+            participant:Some(who.into()),..Default::default()}),
+        message:Some(proto::Message{conversation:Some("Test".into()),..Default::default()}),
+        message_timestamp:Some(sec),..Default::default()
+    };
+    let sync=proto::HistorySync{status_v3_messages:vec![
+        entry("a","12025550122:1@s.whatsapp.net",99999),entry("b","12025550123@s.whatsapp.net",99998),
+        entry("old","12025550124@s.whatsapp.net",100),entry("missing","",99999)],
+        ..Default::default()};
+    assert_eq!(import_status_history(&db,&sync,100000000).unwrap(),2);
+    assert_eq!(import_status_history(&db,&sync,100000000).unwrap(),0);
+    let rows=db.messages_of_kind("status",200).unwrap();
+    assert_eq!(rows.len(),2);
+    assert_eq!(rows[0].sender,"12025550122@s.whatsapp.net");
+    assert_ne!(rows[0].sender,rows[1].sender);
 }

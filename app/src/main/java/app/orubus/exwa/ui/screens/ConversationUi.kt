@@ -1,0 +1,278 @@
+package app.orubus.exwa.ui.screens
+
+import kotlinx.coroutines.flow.first
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.orubus.exwa.data.*
+import app.orubus.exwa.ui.components.*
+import app.orubus.exwa.ui.theme.LocalPal
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import app.orubus.exwa.features.LocalMotion
+
+@Composable
+internal fun pageEntrance():Modifier {
+    val motion=LocalMotion.current
+    val progress=remember {androidx.compose.animation.core.Animatable(if(motion)0f else 1f)}
+    LaunchedEffect(motion) {
+        if(motion) progress.animateTo(1f,androidx.compose.animation.core.tween(235,
+            easing=androidx.compose.animation.core.LinearOutSlowInEasing))
+        else progress.snapTo(1f)
+    }
+    val sign=if(androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl)-1 else 1
+    return Modifier.graphicsLayer {
+        translationX=(1f-progress.value)*size.width*.18f*sign
+        alpha=.75f+progress.value*.25f
+    }
+}
+
+internal val LocalImmersive=staticCompositionLocalOf{false}
+
+internal fun edgeWindow(win:android.view.Window,immersive:Boolean){
+    androidx.core.view.WindowCompat.setDecorFitsSystemWindows(win,false)
+    win.statusBarColor=android.graphics.Color.TRANSPARENT
+    win.navigationBarColor=android.graphics.Color.TRANSPARENT
+    if(android.os.Build.VERSION.SDK_INT>=28){
+        win.navigationBarDividerColor=android.graphics.Color.TRANSPARENT
+        val mode=if(android.os.Build.VERSION.SDK_INT>=30)
+            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        else android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        if(win.attributes.layoutInDisplayCutoutMode!=mode)win.attributes=win.attributes.apply{layoutInDisplayCutoutMode=mode}
+    }
+    if(android.os.Build.VERSION.SDK_INT>=29){
+        win.isStatusBarContrastEnforced=false
+        win.isNavigationBarContrastEnforced=false
+    }
+    val bars=androidx.core.view.WindowCompat.getInsetsController(win,win.decorView)
+    val types=androidx.core.view.WindowInsetsCompat.Type.systemBars()
+    bars.systemBarsBehavior=androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if(immersive)bars.hide(types) else bars.show(types)
+}
+
+@Composable
+internal fun FullPage(close:()->Unit, dark:Boolean=LocalPal.current.dark, content:@Composable ()->Unit) {
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        val view=androidx.compose.ui.platform.LocalView.current
+        val immersive=LocalImmersive.current
+        LaunchedEffect(view,immersive,dark) {
+            (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let {win->
+                edgeWindow(win,immersive)
+                win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if(dark)0xff141920.toInt() else android.graphics.Color.WHITE))
+                win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                val bars=androidx.core.view.WindowCompat.getInsetsController(win,win.decorView)
+                bars.isAppearanceLightStatusBars=!dark
+                bars.isAppearanceLightNavigationBars=!dark
+            }
+        }
+        Surface(Modifier.fillMaxSize(),color=LocalPal.current.bg) {
+            Box(Modifier.fillMaxSize().displayCutoutPadding().then(pageEntrance())) {content()}
+        }
+    }
+}
+
+@Composable
+internal fun NewConversation(chats:List<Chat>, options:ExwaPrefs.Options,close:()->Unit,open:(String)->Unit) {
+    val ctx=LocalContext.current
+    var protected by remember {mutableStateOf<Set<String>?>(null)}
+    var people by remember { mutableStateOf<List<HistoryReader.Contact>>(emptyList()) }
+    var query by remember {mutableStateOf("")}
+    var loaded by remember {mutableStateOf(false)}
+    LaunchedEffect(Unit){
+        people=runCatching{
+            val vault=org.json.JSONArray(ExwaPrefs(ctx).vaultChats.first())
+            val hidden=(0 until vault.length()).mapTo(hashSetOf()){vault.optString(it)}
+            val contacts=HistoryReader(ctx).contacts()
+            protected=hidden.mapTo(hashSetOf()){HistoryReader.base(it)}
+            contacts.filterNot{HistoryReader.base(it.jid) in protected.orEmpty()}
+        }.getOrDefault(emptyList())
+        loaded=true
+    }
+    val entries=remember(people,chats,query,options) {
+        (chats.map { Triple(it.id,it.name,it.phone.orEmpty()) }+
+            people.map {Triple(it.jid,it.name,it.number)}).distinctBy{it.third.ifBlank{it.first}}.filter {
+                !options.concealed(it.first) && (it.second.contains(query.trim(),true) ||
+                    (query.any(Char::isDigit) && it.third.contains(query.filter(Char::isDigit))))
+            }.sortedBy {it.second.lowercase()}
+    }
+    FullPage(close){
+        Column(Modifier.systemBarsPadding().imePadding().padding(horizontal=16.dp)) {
+            ExwaTopBar("New chat",onBack=close)
+            OutlinedTextField(query,{query=it.take(120)},singleLine=true,label={Text("Search names or numbers")},
+                modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp))
+            Spacer(Modifier.height(8.dp))
+            val number=internationalNumber(query)
+            val jid=number?.let{"$it@s.whatsapp.net"}
+            val allowDirect=jid!=null && protected!=null && jid !in protected.orEmpty() && !options.concealed(jid) &&
+                entries.none{it.first==jid || it.third.filter(Char::isDigit)==number}
+            LazyColumn {
+                if(allowDirect) item{
+                    TextButton(onClick={open(requireNotNull(jid))}){
+                        Text("Start chat with +$number")
+                    }
+                    Text("Registration is checked when sending.",fontSize=13.sp,color=LocalPal.current.textDim)
+                }
+                if(!allowDirect && entries.isEmpty())item {Text(if(loaded)"No matching contacts" else "Loading contacts…",Modifier.padding(16.dp))}
+                items(entries,key={it.first}) {entry->
+                    Row(Modifier.fillMaxWidth().clickable {open(entry.first)}.padding(vertical=10.dp),
+                        verticalAlignment=Alignment.CenterVertically) {
+                        Avatar(entry.second,44.dp,entry.first.hashCode())
+                        Column(Modifier.padding(start=12.dp)){
+                            Text(entry.second,fontWeight=FontWeight.SemiBold)
+                            if(entry.third.isNotEmpty() && !entry.second.startsWith("+")) Text(entry.third,color=LocalPal.current.textDim,fontSize=13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SwipeChat(open:Boolean, setOpen:(Boolean)->Unit, chat:Chat, pin:()->Unit,archive:()->Unit,
+                       mark:()->Unit,marked:Boolean,more:()->Unit,content:@Composable ()->Unit) {
+    val limit=with(LocalDensity.current){156.dp.toPx()}
+    var dx by remember(chat.id){mutableFloatStateOf(0f)}
+    var moving by remember {mutableStateOf(false)}
+    LaunchedEffect(open){if(!open && !moving)dx=0f}
+    val pos by animateFloatAsState(if(open||moving)dx else 0f,
+        if(moving || !LocalMotion.current)snap() else spring(stiffness=550f),label="Row reveal")
+    Box(Modifier.fillMaxWidth().clipToBounds().pointerInput(chat.id,limit){
+        detectHorizontalDragGestures(onDragStart={moving=true},
+            onDragEnd={dx=when{dx>limit*.34f->limit;dx< -limit*.34f-> -limit;else->0f};moving=false;setOpen(dx!=0f)},
+            onDragCancel={moving=false;dx=0f;setOpen(false)}){change,d->
+                change.consume()
+                dx=(dx+d).coerceIn(-limit,limit)
+            }
+    }){
+        if(pos!=0f) Box(Modifier.matchParentSize()) {
+            val left=pos>0
+            Row(Modifier.align(if(left)Alignment.CenterStart else Alignment.CenterEnd).width(156.dp).fillMaxHeight()) {
+                val actions=if(left)listOf((if(chat.pinned)"Unpin" else "Pin") to pin,(if(marked)"Unmark" else "Unread") to mark)
+                else listOf("More" to more,(if(chat.archived)"Restore" else "Archive") to archive)
+                actions.forEachIndexed {i,a->
+                    Box(Modifier.weight(1f).fillMaxHeight().background(if(i==0)Color(0xFF515D69) else Color(0xFF006446))
+                        .clickable{dx=0f;setOpen(false);a.second()},contentAlignment=Alignment.Center) {
+                        Text(a.first,color=Color.White,fontSize=14.sp)
+                    }
+                }
+            }
+        }
+        Box(Modifier.graphicsLayer {translationX=pos}.fillMaxWidth().background(LocalPal.current.bg)) {content()}
+    }
+}
+
+@Composable
+internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, options:ExwaPrefs.Options,
+                         authors:Map<String,String>,edit:()->Unit,library:(String)->Unit,back:()->Unit) {
+    val p=LocalPal.current
+    FullPage(back) {
+        Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal=14.dp),
+            horizontalAlignment=Alignment.CenterHorizontally) {
+            ExwaTopBar(if(chat?.isGroup==true)"Group info" else "Contact info",onBack=back)
+            if(chat!=null) ChatAvatar(chat,114.dp) else Avatar(name,114.dp)
+            Text(name,Modifier.padding(top=12.dp),fontSize=24.sp,lineHeight=29.sp,fontWeight=FontWeight.Bold)
+            chat?.phone?.takeIf{!name.startsWith("+") && about.trim()!=HistoryReader.formatted(it)}?.let{Text(HistoryReader.formatted(it),color=p.textDim)}
+            if(about.isNotBlank())Text(about,Modifier.padding(8.dp),color=p.textDim)
+            if(chat?.isGroup==true){
+                var showing by remember {mutableStateOf(false)}
+                var lookup by remember {mutableStateOf("")}
+                val people=authors.filterKeys{!options.concealed(it)}.values.sortedBy{it.lowercase()}
+                TextButton(onClick={showing=!showing}){Text("Senders in synced history · "+people.size)}
+                if(showing) {
+                    Text("This list includes past senders and may omit current members.",fontSize=13.sp,color=p.textDim)
+                    OutlinedTextField(lookup,{lookup=it.take(90)},Modifier.fillMaxWidth(),singleLine=true,
+                        label={Text("Find a sender")})
+                    val matches=people.filter{it.contains(lookup.trim(),true)}
+                    if(matches.isEmpty())Text("No matching senders",Modifier.padding(12.dp))
+                    else LazyColumn(Modifier.fillMaxWidth().heightIn(max=272.dp)){
+                        items(matches){label->
+                            Row(Modifier.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                                Avatar(label,34.dp,label.hashCode())
+                                Text(label,Modifier.padding(start=10.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            if(calls)CallActions(chat)
+            Spacer(Modifier.height(20.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.surfaceHi)){
+                for ((key,title) in listOf("gallery" to "Media","pins" to "Pinned","collect" to "Collections")) {
+                    if(options.on(key,default=true)) Row(Modifier.fillMaxWidth().clickable{library(title)}.padding(16.dp)){
+                        Text(title,Modifier.weight(1f))
+                        Icon(Icons.Filled.ChevronRight,null)
+                    }
+                }
+                Row(Modifier.fillMaxWidth().clickable(onClick=edit).padding(16.dp)) {
+                    Text("Edit local details and chat settings",Modifier.weight(1f))
+                    Icon(Icons.Filled.ChevronRight,null)
+                }
+            }
+        }
+    }
+}
+
+internal fun internationalNumber(query:String):String? {
+    val raw=query.trim()
+    if(!raw.startsWith("+") || raw.drop(1).any{it !in "0123456789 ()-"})return null
+    return raw.filter(Char::isDigit).takeIf{it.length in 7..15 && it.first()!='0'}
+}
+
+// A non-floating window uses the actual display bounds, including during rotation.
+// The viewer and the attachment editor each own a secure, independent focus scope.
+@Composable
+internal fun MediaWindow(close:()->Unit,content:@Composable ()->Unit){
+    val ctx=LocalContext.current
+    val parent=rememberCompositionContext()
+    val page by rememberUpdatedState(content)
+    val exit by rememberUpdatedState(close)
+    val immersive=LocalImmersive.current
+    DisposableEffect(ctx,parent,immersive){
+        val modal=androidx.activity.ComponentDialog(ctx,android.R.style.Theme_Material_NoActionBar)
+        val win=requireNotNull(modal.window)
+        win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        win.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xff17232d.toInt()))
+        edgeWindow(win,immersive)
+        modal.setCanceledOnTouchOutside(false)
+        modal.onBackPressedDispatcher.addCallback(object:androidx.activity.OnBackPressedCallback(true){
+            override fun handleOnBackPressed(){exit()}
+        })
+        val root=androidx.compose.ui.platform.ComposeView(modal.context)
+        root.setParentCompositionContext(parent)
+        root.setContent{
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.activity.compose.LocalOnBackPressedDispatcherOwner provides modal
+            ){page()}
+        }
+        modal.setContentView(root)
+        modal.show()
+        win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+        edgeWindow(win,immersive)
+        onDispose{root.disposeComposition();modal.dismiss()}
+    }
+}

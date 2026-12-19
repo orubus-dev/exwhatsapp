@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.exwaActivity
 import android.content.Context
 import android.content.Intent
 import android.provider.CalendarContract
@@ -87,15 +88,24 @@ internal fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,exit:()
     Section("Only for this conversation")
     for((key,title) in listOf("locked" to "Lock conversation","hidden" to "Hide conversation")) {
         GlassRow(title,"Device authentication required",o.on(key,chat)) { enabled->
-            (ctx as MainActivity).authenticate {
-                ctx.lifecycleScope.launch { prefs.option(key,enabled,chat); if(enabled) exit() }
+            val host=ctx.exwaActivity()
+            if(host==null || host.isDestroyed || host.isFinishing)ctx.notice("Reopen chat details and try again.")
+            else host.authenticate {
+                host.lifecycleScope.launch {
+                    try {
+                        prefs.saveOption(key,enabled.toString(),chat)
+                        if(enabled){app.orubus.exwa.notify.MessageAlerts.cancel(ctx,chat);exit()}
+                    } catch(_:java.io.IOException){ctx.notice("Couldn’t save. Try again.")}
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
     }
     OptionRow(prefs,"private","Private reads","Hide reads, plays, typing and recording.",chat=chat)
     OptionRow(prefs,"previews","Hide previews",chat=chat)
-    OptionRow(prefs,"silence","Mute messages",chat=chat)
+    var muteOptions by remember{mutableStateOf(false)}
+    if(muteOptions)MuteDuration(prefs,chat){muteOptions=false}
+    TextButton(onClick={muteOptions=true}){Text(if(o.muteUntil(chat)>muteClock())"Muted · Change duration" else "Mute messages")}
     OptionRow(prefs,"muteCalls","Silence calls",chat=chat)
     val channel=o.get("channel",chat)
     GlassRow("Custom alert sound","Use a separate Android notification channel.",channel.isNotBlank()){v->
@@ -226,7 +236,7 @@ internal fun Library(chat:String,mode:String,history:HistoryReader,o:ExwaPrefs.O
                 when(m.kind){
                     "sticker" -> StickerView(m)
                     "ptt","audio" -> {
-                        VoicePlayer(MaterialTheme.colorScheme.primary,0){StickerMedia.mediaBytes(ctx,m)}
+                        VoicePlayer(MaterialTheme.colorScheme.primary,0,key=m.chatId+"/"+m.id,fileSource={StickerMedia.mediaFile(ctx,m)})
                         if(o.on("export",default=true)) AudioExport(m)
                         if(o.on("transcribe",default=true)) TranscriptButton(m)
                     }

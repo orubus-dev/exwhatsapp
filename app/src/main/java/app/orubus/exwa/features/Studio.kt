@@ -87,14 +87,15 @@ fun Studio(compress:Boolean,sound:Boolean,back:()->Unit) {
             status=if(ok)"Saved to your chosen folder." else "Can’t read this image or write the result."
         }
     }
-    val original=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null) runCatching {
-            val send=Intent(Intent.ACTION_SEND).setType("application/octet-stream").setPackage("com.whatsapp")
-                .putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            send.clipData=android.content.ClipData.newRawUri("Original",uri)
-            ctx.startActivity(send)
-        }.onFailure {ctx.notice("Couldn’t share this document.")}
-    }
+    var selectedDocument by remember {mutableStateOf<android.net.Uri?>(null)}
+    val original=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){selectedDocument=it}
+    selectedDocument?.let{uri->app.orubus.exwa.ui.screens.Audience({selectedDocument=null}){ids->
+        selectedDocument=null
+        scope.launch{
+            runCatching{for(id in ids)app.orubus.exwa.data.Uploads.queue(ctx,id,app.orubus.exwa.data.Uploads.stage(ctx,uri,force="document"))}
+                .onSuccess{ctx.notice("Added to outbox")}.onFailure{ctx.notice("Check file and outbox.")}
+        }
+    }}
     FeatureScreen("Media studio",back) {
         Section("Photos and collages")
         Text("Pick one photo to convert or resize. Pick two to four for a 9 × 16 collage with centered crops. Large originals are sampled to conserve memory.")
@@ -116,7 +117,7 @@ fun Studio(compress:Boolean,sound:Boolean,back:()->Unit) {
         if(sound && picks.size==1)SoundClip(picks.first())
         if(compress)VideoStudio()
         Section("Original files")
-        Text("Choose a file to share as a document. Confirm the recipient in WhatsApp.")
+        Text("Choose a file to share as a document. Select the recipient in EXWA.")
         Button(onClick={ original.launch(arrayOf("*/*")) }) {Text("Share a document")}
     }
 }

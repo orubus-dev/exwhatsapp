@@ -42,39 +42,56 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa.data.ExwaPrefs.Options,onSettings: () -> Unit) {
-    var filter by remember { mutableStateOf(0) }
+fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa.data.ExwaPrefs.Options,onSettings: () -> Unit,vault:String?) {
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
     var calls by remember { mutableStateOf(listOf<Message>()) }
 
     val ctx=androidx.compose.ui.platform.LocalContext.current
     val history=remember(ctx){app.orubus.exwa.data.HistoryReader(ctx)}
     // real call log — every WhatsApp call that reaches the session lands
     // here from the core (message kind = call)
-    LaunchedEffect(Unit) {
+    var retry by remember {mutableStateOf(0)}
+    var loading by remember {mutableStateOf(true)}
+    var failed by remember {mutableStateOf(false)}
+    LaunchedEffect(retry) {
+        loading=true
+        failed=false
         runCatching {
             val res = withContext(Dispatchers.IO) {
                 CoreBus.request("calls.list", JSONObject())
             }
             val arr = res.optJSONObject("result")?.optJSONArray("calls")
-            if (arr != null) calls = Json.messages(arr)
-        }
+            calls=Json.messages(requireNotNull(arr))
+        }.onFailure {if(it is kotlinx.coroutines.CancellationException)throw it else failed=true}
         suspend fun refresh() {
-            val direct=runCatching{history.directLog()}.getOrDefault(emptyList())
-            calls=(direct+calls).distinctBy{it.id}.sortedByDescending{it.ts}
+            val direct=runCatching{history.directLog()}.onFailure {
+                if(it is kotlinx.coroutines.CancellationException)throw it else failed=true
+            }.getOrDefault(emptyList())
+            calls=(direct+calls).distinctBy{it.chatId to it.id}.sortedByDescending{it.ts}
         }
         refresh()
+        loading=false
         CoreBus.events.collect { ev ->
             if (ev.optString("event") == "message.new") {
                 val data = ev.optJSONObject("data") ?: return@collect
                 if(data.optString("body").startsWith(app.orubus.exwa.call.CallWire.PREFIX))refresh()
                 if (data.optString("kind") == "call") {
-                    calls = (listOf(Json.eventToMessage(data)) + calls).distinctBy {it.id}
+                    calls = (listOf(Json.eventToMessage(data)) + calls).distinctBy {it.chatId to it.id}
                 }
             }
         }
     }
 
-    val shown = calls.filterNot { options.concealed(it.chatId) || options.concealed(it.sender) }.filter {
+    val excluded=remember(vault){runCatching{
+        val array=org.json.JSONArray(requireNotNull(vault))
+        (0 until array.length()).mapTo(hashSetOf()){app.orubus.exwa.data.HistoryReader.base(array.optString(it))}
+    }.getOrNull()}
+    val shown = calls.distinctBy{it.chatId to it.id}.filterNot { call->
+        excluded==null || listOf(call.chatId,call.sender).any {
+            val id=app.orubus.exwa.data.HistoryReader.base(it)
+            id in excluded || options.concealed(id) || options.concealed(it)
+        }
+    }.filter {
         when (filter) {
             1 -> it.meta.contains("missed")
             2 -> !it.fromMe && !it.meta.contains("missed")
@@ -89,13 +106,17 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
             onSettings = onSettings
         )
         if(options.on("calls",default=true))CallPicker(contacts.filterNot {options.concealed(it.id)})
+        Text("Recent",Modifier.padding(horizontal=16.dp,vertical=10.dp),fontWeight=FontWeight.Bold,fontSize=20.sp)
         FilterChips(listOf("All", "Missed", "Incoming", "Outgoing"), filter) { filter = it }
         Spacer(Modifier.height(4.dp))
+        if(failed && !loading)androidx.compose.material3.TextButton(onClick={retry++}){
+            Text("Couldn’t refresh all calls · Retry")
+        }
         if (shown.isEmpty()) {
-            EmptyState("No calls yet — incoming and outgoing calls land here once the session is live.")
+            if(!failed)EmptyState(if(loading)"Loading calls…" else if(filter==0)"No recent calls" else "No calls in this filter")
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
-                items(shown, key = { it.id }) { call ->
+                items(shown, key = { it.chatId+"|"+it.id }) { call ->
                     val contact=contacts.firstOrNull { it.id==call.chatId }
                     val name = contact?.name ?: app.orubus.exwa.data.HistoryReader.title(call.chatId,"")
                     val missed = call.meta.contains("missed")
@@ -105,7 +126,7 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(name, accentIndex = call.chatId.hashCode())
+                        if(contact!=null) app.orubus.exwa.ui.components.ChatAvatar(contact,48.dp) else Avatar(name, accentIndex = call.chatId.hashCode())
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(

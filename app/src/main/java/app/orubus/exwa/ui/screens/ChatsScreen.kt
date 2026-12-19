@@ -1,5 +1,30 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.layout.defaultMinSize
+import app.orubus.exwa.data.HistoryReader
+import androidx.compose.material.icons.filled.Lock
+import app.orubus.exwa.exwaActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.foundation.border
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -81,13 +106,25 @@ import app.orubus.exwa.ui.theme.LocalPal
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, unavailable: Boolean,
+internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, unavailable: Boolean,
                 listState: androidx.compose.foundation.lazy.LazyListState,
                 filter: Int, setFilter: (Int) -> Unit, query: String, setQuery: (String) -> Unit,
-                reload: () -> Unit, openChat: (String) -> Unit, onSettings: () -> Unit) {
+                reload: () -> Unit, openChat: (String) -> Unit, onSettings: () -> Unit, drag:MascotDrag,openResult:(String,String)->Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { ExwaPrefs(ctx) }
+    val ios=LocalIos.current
+    val own by prefs.phone.collectAsStateWithLifecycle(initialValue="")
+    val queue by androidx.compose.runtime.produceState<Map<String,String>>(emptyMap(),own){
+        if(own.isNotEmpty())kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            app.orubus.exwa.data.Outbox(ctx).use{db->
+                while(true){
+                    value=runCatching{db.indicators(own.filter{it.isDigit()})}.getOrDefault(emptyMap())
+                    kotlinx.coroutines.delay(if(value.isEmpty())4500L else 1200L)
+                }
+            }
+        }
+    }
     val accent = MaterialTheme.colorScheme.primary
     val p = LocalPal.current
 
@@ -102,8 +139,20 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         granted = ctx.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
     }
+    var muteTarget by remember{mutableStateOf<Chat?>(null)}
+    val muteNow=muteClock()
+    muteTarget?.let{target->MuteDuration(prefs,target.id,target.muted || locals[target.id]?.muted==true){muteTarget=null}}
     var menuFor by remember { mutableStateOf<Chat?>(null) }
 
+    var adding by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Chat?>(null) }
+    var deep by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var swiped by remember { mutableStateOf("") }
+    val focus=androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(adding,deep,menu,filter,query,listState.isScrollInProgress){
+        if(adding||deep||menu||listState.isScrollInProgress) swiped=""
+    }
     fun reloadLocal() {
         scope.launch { locals = ChatLocal(prefs).all() }
     }
@@ -114,7 +163,17 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
         scope.launch { listState.scrollToItem(0) }
     }
     androidx.activity.compose.BackHandler(enabled = query.isNotBlank() || filter != 0) {
-        if (query.isNotBlank()) setQuery("") else select(0)
+        if (query.isNotBlank()) {setQuery("");focus.clearFocus()} else select(0)
+    }
+    val drafts by prefs.draftPreviews.collectAsStateWithLifecycle(initialValue=emptyMap())
+    var listManager by remember {mutableStateOf(false)}
+    val personal=remember(options){runCatching{decodeLists(options.get("personalLists"))}.getOrNull()}
+    var personalId by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
+    val custom=personal?.find{it.id==personalId}
+    if(listManager && personal!=null)ListManager(personal,chats.filterNot{options.concealed(it.id)},prefs,
+        {listManager=false},{personalId=it;select(8);listManager=false})
+    LaunchedEffect(filter,personalId,personal,listManager){
+        if(!listManager && filter==8 && custom==null)select(0)
     }
     val active = remember(chats) { chats.filter { it.hasContent } }
     val archivedCount = active.count { it.archived }
@@ -132,8 +191,8 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
     val favCount = active.count { it.favorite }
     val groupCount = active.count { it.isGroup }
     val folders=remember(chats,options) { chats.filter { it.isGroup }.map { options.get("folder",it.id) }.filter { it.isNotBlank() }.distinct() }
-    var folder by remember {mutableStateOf("")}
-    val shown = remember(chats, locals, filter, query,folder,options) {
+    var folder by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
+    val shown = remember(chats, locals, filter, query,folder,options,custom) {
         val term = query.trim()
         val digits = term.filter(Char::isDigit)
         chats.filter { chat ->
@@ -141,6 +200,7 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
                 (digits.isNotEmpty() && chat.phone?.contains(digits) == true) ||
                 (chat.hasContent && chat.lastMessage.contains(term, true))
             match && when (filter) {
+                8 -> chat.id in custom?.members.orEmpty() && !options.concealed(chat.id)
                 7 -> chat.hasContent && chat.lastMessage.trimEnd().endsWith("?")
                 1 -> chat.hasContent && (chat.unread > 0 || locals[chat.id]?.unreadMark == true)
                 2 -> chat.favorite && chat.hasContent
@@ -152,49 +212,59 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
             }
         }
     }
+    fun change(target:Chat,field:String,value:Boolean) {
+        scope.launch {
+            val ok=runCatching {
+                CoreBus.request("chats.flags",JSONObject().put("chatId",target.id).put(field,value)).optBoolean("ok")
+            }.getOrDefault(false)
+            if(!ok) ctx.notice("Couldn’t change this chat. Try again.")
+            reload()
+        }
+    }
+    confirm?.let { target->
+        AlertDialog(onDismissRequest={confirm=null},title={Text("Clear this chat?")},
+            text={Text("Remove messages in "+target.name+" from this device. This cannot be undone.")},
+            confirmButton={TextButton(onClick={
+                confirm=null
+                scope.launch {
+                    val ok=runCatching{ CoreBus.request("chats.clear",JSONObject().put("chatId",target.id)).optBoolean("ok") }.getOrDefault(false)
+                    if(ok) ChatLocal(prefs).remove(target.id) else ctx.notice("Couldn’t clear this chat.")
+                    reloadLocal()
+                    reload()
+                }
+            }){Text("Clear chat",color=MaterialTheme.colorScheme.error)}},
+            dismissButton={TextButton(onClick={confirm=null}){Text("Cancel")}})
+    }
+    if(adding) NewConversation(chats.filterNot{options.concealed(it.id)},options, {adding=false}) { adding=false;openChat(it) }
+    if(deep) FullPage({deep=false}) {
+        app.orubus.exwa.features.SearchScreen(chats.filterNot {options.concealed(it.id)}, {deep=false;openChat(it)}, {deep=false},query,openResult)
+    }
     Box(Modifier.fillMaxSize().background(p.bg)) {
+        val title=when(filter){8->custom?.name?:"Chat list";4->"Archived";5->"No history";else->"Chats"}
+        val atTop by remember(listState){androidx.compose.runtime.derivedStateOf{listState.firstVisibleItemIndex==0}}
+        var searchExpanded by remember {mutableStateOf(false)}
+        val compactHeight=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
+        val expanded=query.isEmpty() && atTop && !compactHeight
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(when (filter) { 4 -> "Archived"; 5 -> "No history"; else -> "Chats" }, fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold, color = p.text, modifier = Modifier.weight(1f))
-                if (!granted) androidx.compose.material3.TextButton(onClick = { askContacts.launch(permission) }) {
-                    Text("Use contacts", fontSize = 14.sp)
+            Row(Modifier.fillMaxWidth().padding(start=17.dp,end=12.dp).heightIn(min=if(ios)62.dp else 64.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
+                    fontWeight=FontWeight.Bold,fontSize=if(expanded && ios)27.sp else if(expanded)30.sp else 22.sp,
+                    lineHeight=38.sp,color=p.text)
+                if(compactHeight)IconButton(onClick={searchExpanded=!searchExpanded;setQuery("");focus.clearFocus()}){
+                    Icon(if(searchExpanded)Icons.Filled.Close else Icons.Filled.Search,if(searchExpanded)"Close search" else "Open search")
                 }
                 app.orubus.exwa.AccountButton()
-                IconButton(onClick = onSettings,
-                    modifier = Modifier.background(p.pill, CircleShape)) {
-                    Icon(Icons.Filled.Settings, "Settings", tint = p.text)
+                if(!ios)IconButton(onClick=onSettings){
+                    Icon(Icons.Filled.Settings,"Settings",Modifier.size(46.dp).background(p.pill,CircleShape).padding(11.dp),tint=p.text)
                 }
             }
-            if (!notifications) {
-                androidx.compose.material3.TextButton(onClick = {
-                    if (android.os.Build.VERSION.SDK_INT >= 33)
-                        askAlerts.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                    else alertContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, alertContext.packageName))
-                }, modifier = Modifier.padding(horizontal = 10.dp)) {
-                    Text("Enable message and call alerts")
-                }
-            } else Spacer(Modifier.height(10.dp))
-
             // ---- search pill --------------------------------------------------
-            Row(
+            if(!compactHeight || query.isNotEmpty() || searchExpanded) Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
-                    .clip(RoundedCornerShape(30.dp))
-                    .background(p.pill)
-                    .glassPanel(
-                        RoundedCornerShape(30.dp),
-                        dark = p.dark,
-                        intensity = 0.62f,
-                        blur = 12.dp,
-                        edgeWidth = 8.dp,
-                        distort = 6.dp
-                    )
-                    .background(p.pill.copy(alpha = 0.84f), RoundedCornerShape(30.dp))
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                    .padding(horizontal=16.dp).clip(RoundedCornerShape(if(ios)12.dp else 28.dp))
+                    .background(p.pill).padding(start=14.dp,end=2.dp).heightIn(min=if(ios)39.dp else 50.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -205,8 +275,8 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
-                            if (filter == 4) "Search archived" else "Search chats",
-                            fontSize = 15.sp,
+                            if (filter == 4) "Search archived" else if(ios)"Search" else "Search chats",
+                            fontSize = if(ios)12.sp else 15.sp,
                             color = p.textDim
                         )
                     }
@@ -214,38 +284,72 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
                         value = query,
                         onValueChange = { setQuery(it); scope.launch { listState.scrollToItem(0) } },
                         singleLine = true,
-                        textStyle = TextStyle(fontSize = 15.sp, color = p.text),
+                        textStyle = TextStyle(fontSize = if(ios)12.sp else 15.sp, color = p.text),
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                if(query.isEmpty()){
+                    IconButton(onClick={adding=true},modifier=Modifier.size(42.dp)){
+                        Icon(Icons.Outlined.Edit,"New chat",Modifier.size(21.dp),tint=p.text)
+                    }
+                Box {
+                    IconButton(onClick={menu=true},modifier=Modifier.size(42.dp)) {Icon(Icons.Filled.MoreHoriz,"Chat menu",Modifier.size(22.dp))}
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                        if(personal!=null) DropdownMenuItem(text={Text("Manage chat lists")},onClick={menu=false;listManager=true})
+                        DropdownMenuItem(text={Text("Search chat history")},onClick={menu=false;deep=true})
+                        if(!granted) DropdownMenuItem(text={Text("Use contacts")},onClick={menu=false;askContacts.launch(permission)})
+                        if(!notifications) DropdownMenuItem(text={Text("Enable alerts")},onClick={
+                            menu=false
+                            if(android.os.Build.VERSION.SDK_INT>=33) askAlerts.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            else alertContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,alertContext.packageName))
+                        })
+                        DropdownMenuItem(text={Text("All chats including archived · "+active.size)},onClick={menu=false;select(6)})
+                        DropdownMenuItem(text={Text("Settings")},onClick={menu=false;onSettings()})
+                    }
+                }
+                }
+                if(query.isNotEmpty()) {
+                    IconButton(onClick={setQuery("")}) {Icon(Icons.Filled.Cancel,"Clear search",tint=p.textDim)}
+                    TextButton(onClick={setQuery("");focus.clearFocus()}){Text("Cancel",color=accent)}
+                }
             }
-            Spacer(Modifier.height(12.dp))
+            if(query.trim().length>=2) TextButton(onClick={deep=true},modifier=Modifier.padding(start=8.dp)){Text("Search messages in all chats")}
+            Spacer(Modifier.height(8.dp))
 
             // ---- filter chips with live counts ---------------------------------
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+                    .horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Chip("Inbox", filter == 0, accent) { select(0) }
-                Chip("All ${active.size}", filter == 6, accent) { select(6) }
+                if(!ios){
+                    Chip("Inbox",filter==0,accent){select(0)}
+                    Chip("All "+active.size,filter==6,accent){select(6)}
+                }else Chip("All", filter == 0, accent) { select(0) }
                 Chip(if (unreadCount > 0) "Unread $unreadCount" else "Unread", filter == 1, accent) { select(1) }
-                Chip(if (favCount > 0) "Favorites $favCount" else "Favorites", filter == 2, accent) { select(2) }
-                Chip(if (groupCount > 0) "Groups $groupCount" else "Groups", filter == 3, accent) { select(3) }
+                Chip(if(favCount>0)"Favorites $favCount" else "Favorites", filter == 2, accent) { select(2) }
+                Chip("Groups", filter == 3 && folder.isBlank(), accent) {folder="";select(3)}
+                if(ios && filter==6) Chip("Including archive",true,accent) {select(0)}
                 if(options.on("categorize",default=true)) Chip("Questions",filter==7,accent){select(7)}
                 if(filter==3) folders.forEach { value ->
                     Chip(value,folder==value,accent){folder=if(folder==value)"" else value}
                 }
                 if (emptyCount > 0) Chip("No history $emptyCount", filter == 5, accent) { select(5) }
+                personal?.forEach { group->
+                    Chip(group.name,filter==8 && personalId==group.id,accent){personalId=group.id;select(8)}
+                }
+                if(personal!=null)Chip("+ List",false,accent){listManager=true}
+                if(compactHeight && archivedCount>0 && filter!=4)Chip("Archived $archivedCount",false,accent){select(4)}
                 if (filter == 4) Chip("Archived", true, accent) { select(0) }
             }
             Spacer(Modifier.height(10.dp))
 
             // ---- archived row ----------------------------------------------------
-            if (filter == 0 && query.isBlank() && archivedCount > 0) {
+            if (!compactHeight && filter == 0 && query.isBlank() && archivedCount > 0) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -257,17 +361,17 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
                         Icons.Outlined.Archive, null,
                         tint = p.textDim, modifier = Modifier.size(20.dp)
                     )
-                    Spacer(Modifier.width(16.dp))
+                    Spacer(Modifier.width(36.dp))
                     Text(
                         "Archived",
-                        fontSize = 15.sp,
+                        fontSize = if(ios)13.sp else 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = p.textDim
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
                         archivedCount.toString(),
-                        fontSize = 13.sp,
+                        fontSize = if(ios)10.sp else 13.sp,
                         color = p.textDim
                     )
                 }
@@ -289,9 +393,11 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
                         when {
                             loading -> "Opening your chats…"
                             unavailable -> "Waiting for the message store…"
-                            query.isNotBlank() || filter != 0 -> "No matching chats"
-                            active.isNotEmpty() -> "Your conversations are archived. Tap Archived or All to see them."
-                            else -> "No messages available. Check Chat history in Settings."
+                            query.isNotBlank() -> "No matching chats"
+                            filter==1 -> "You’re all caught up"
+                            filter!=0 -> "No chats in this list"
+                            active.isNotEmpty() -> "Your conversations are archived. Tap Archived to see them."
+                            else -> "No chats yet. Tap the pencil to start a conversation."
                         },
                         fontSize = 13.sp,
                         color = p.textDim,
@@ -300,20 +406,35 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
                     )
                 }
             } else {
-                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 92.dp)) {
+                LazyColumn(Modifier.fillMaxSize().chatFade(listState,if(ios && listState.canScrollBackward)10.dp else 0.dp,
+                    if(ios)74.dp else 0.dp),state=listState,contentPadding=PaddingValues(bottom=92.dp)) {
                     items(shown, key = { it.id }) { chat ->
                         val fl = (locals[chat.id] ?: ChatLocal.Flags()).copy(
-                            pinned = chat.pinned, muted = chat.muted, archived = chat.archived, favorite = chat.favorite)
+                            pinned = chat.pinned, muted = options.muteUntil(chat.id,chat.muted || locals[chat.id]?.muted==true)>muteNow, archived = chat.archived, favorite = chat.favorite)
+                        androidx.compose.runtime.DisposableEffect(chat.id){onDispose{drag.bounds.remove(chat.id)}}
+                        val hover=drag.target==chat.id
+                        val fill by androidx.compose.animation.core.animateFloatAsState(if(hover)1f else 0f,label="Assistant target")
+                        Box(Modifier.fillMaxWidth().onGloballyPositioned{drag.bounds[chat.id]=it.boundsInRoot()}){
+                        SwipeChat(swiped==chat.id,{swiped=if(it)chat.id else ""},chat,
+                            {change(chat,"pinned",!chat.pinned)}, {change(chat,"archived",!chat.archived)},
+                            {scope.launch { ChatLocal(prefs).toggle(chat.id,"unreadMark");reloadLocal() }},fl.unreadMark,
+                            {menuFor=chat}) {
                         ChatRow(
                             chat = chat,
+                            marker = queue[chat.id]?.takeUnless{options.concealed(chat.id)},
+                            draft = drafts[chat.id]?.takeUnless { options.concealed(chat.id) },
                             flags = fl,
                             accent = accent,
-                            onClick = { openChat(chat.id) },
+                            onClick = { if(swiped.isNotBlank())swiped="" else openChat(chat.id) },
                             onLongPress = { menuFor = chat }
                         )
+                        }
+                        if(fill>0f)Box(Modifier.align(Alignment.Center).fillMaxWidth(fill.coerceIn(0f,1f)).fillMaxHeight()
+                            .height(78.dp).background(accent.copy(alpha=.2f),androidx.compose.foundation.shape.RoundedCornerShape(18.dp)))
+                        }
                         Box(
                             Modifier
-                                .padding(start = 84.dp)
+                                .padding(start = 78.dp)
                                 .fillMaxWidth()
                                 .height(0.6.dp)
                                 .background(p.divider)
@@ -328,71 +449,27 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
         menuFor?.let { target ->
             val fl = locals[target.id] ?: ChatLocal.Flags()
             ChatActionMenu(
-                chatName = target.name,
-                flags = fl.copy(muted = target.muted || fl.muted, pinned = target.pinned || fl.pinned,
+                chatName = target.name, preview=target,protected=options.concealed(target.id) || options.on("previews",target.id) || options.on("private",target.id),locked=options.on("locked",target.id),
+                flags = fl.copy(muted = options.muteUntil(target.id,target.muted || fl.muted)>muteNow, pinned = target.pinned || fl.pinned,
                     archived = target.archived || fl.archived, favorite = target.favorite || fl.favorite),
                 accent = accent,
                 onDismiss = { menuFor = null },
                 onAction = { action ->
                     menuFor = null
-                    scope.launch {
-                        when (action) {
-                            "unread" -> ChatLocal(prefs).toggle(target.id, "unreadMark")
-                            "archive" -> {
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        CoreBus.request(
-                                            "chats.flags",
-                                            JSONObject().put("chatId", target.id)
-                                                .put("archived", !(target.archived || (locals[target.id]?.archived == true)))
-                                        )
-                                    }
-                                }
+                    when(action){
+                        "unread" -> scope.launch{ChatLocal(prefs).toggle(target.id,"unreadMark");reloadLocal()}
+                        "archive" -> change(target,"archived",!target.archived)
+                        "mute" -> muteTarget=target
+                        "lock" -> ctx.exwaActivity()?.let{host->host.authenticate{
+                            host.lifecycleScope.launch{
+                                runCatching{prefs.saveOption("locked",(!options.on("locked",target.id)).toString(),target.id)}
+                                    .onSuccess{app.orubus.exwa.notify.MessageAlerts.cancel(ctx,target.id)}
+                                    .onFailure{ctx.notice("Couldn’t save lock settings.")}
                             }
-                            "mute" -> {
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        CoreBus.request(
-                                            "chats.flags",
-                                            JSONObject().put("chatId", target.id)
-                                                .put("muted", !(target.muted || (locals[target.id]?.muted == true)))
-                                        )
-                                    }
-                                }
-                            }
-                            "favorite" -> {
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        CoreBus.request(
-                                            "chats.flags",
-                                            JSONObject().put("chatId", target.id)
-                                                .put("favorite", !(target.favorite || (locals[target.id]?.favorite == true)))
-                                        )
-                                    }
-                                }
-                            }
-                            "pin" -> {
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        CoreBus.request(
-                                            "chats.flags",
-                                            JSONObject().put("chatId", target.id)
-                                                .put("pinned", !(target.pinned || (locals[target.id]?.pinned == true)))
-                                        )
-                                    }
-                                }
-                            }
-                            "delete" -> {
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        CoreBus.request("chats.clear", JSONObject().put("chatId", target.id))
-                                    }
-                                }
-                                ChatLocal(prefs).remove(target.id)
-                            }
-                        }
-                        reloadLocal()
-                        reload()
+                        }}
+                        "favorite" -> change(target,"favorite",!target.favorite)
+                        "pin" -> change(target,"pinned",!target.pinned)
+                        "delete" -> confirm=target
                     }
                 }
             )
@@ -400,46 +477,57 @@ fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: Boolean, u
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     val p = LocalPal.current
-    val shape = RoundedCornerShape(20.dp)
+    val ios=LocalIos.current
+    val shape = RoundedCornerShape(22.dp)
+    val request=remember {BringIntoViewRequester()}
+    LaunchedEffect(selected) {
+        if(selected){androidx.compose.runtime.withFrameNanos{};request.bringIntoView()}
+    }
     Box(
         Modifier
+            .bringIntoViewRequester(request)
+            .semantics{this.selected=selected}
             .clip(shape)
-            .background(if (selected) accent else p.pill, shape)
+            .background(if(!ios){if(selected)accent else p.pill} else if (selected) lerp(p.bg,accent,if(p.dark).31f else .14f) else if(p.dark)p.pill else p.bg,shape)
+            .then(if(ios)Modifier.border(0.75.dp,if(selected)accent.copy(alpha=.35f) else p.textDim.copy(alpha=.25f),shape) else Modifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 7.dp)
+            .padding(horizontal = if(ios)10.dp else 12.dp, vertical = if(ios)5.dp else 10.dp)
     ) {
         Text(
             label,
-            fontSize = 13.sp,
+            fontSize = if(ios)11.sp else 14.sp,lineHeight=if(ios)15.sp else 19.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else p.text
+            color = if(!ios){if(selected)MaterialTheme.colorScheme.onPrimary else p.text} else if (selected && !p.dark) accent else if(selected)p.text else p.textDim
         )
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(
+private fun ChatRow(marker:String?,
     chat: Chat,
+    draft:String?,
     flags: ChatLocal.Flags,
     accent: Color,
     onClick: () -> Unit,
     onLongPress: () -> Unit
 ) {
     val p = LocalPal.current
+    val ios=LocalIos.current
     val effectiveUnread = chat.unread > 0 || flags.unreadMark
     Row(
         Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongPress)
-            .padding(horizontal = 18.dp, vertical = 9.dp),
+            .padding(start=16.dp,end=if(ios)12.dp else 16.dp).padding(vertical=if(ios)8.dp else 10.dp).heightIn(min=54.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        app.orubus.exwa.ui.components.ChatAvatar(chat,49.dp)
-        Spacer(Modifier.width(14.dp))
+        app.orubus.exwa.ui.components.ChatAvatar(chat,50.dp)
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (flags.pinned) {
@@ -451,8 +539,8 @@ private fun ChatRow(
                 }
                 Text(
                     chat.name,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if(ios)13.sp else 17.sp,lineHeight=if(ios)16.sp else 21.sp,
                     color = p.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -460,25 +548,11 @@ private fun ChatRow(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    TimeFmt.short(chat.ts),
-                    fontSize = 13.sp,
+                    if(ios)TimeFmt.inbox(chat.ts) else TimeFmt.short(chat.ts),
+                    fontSize = if(ios)10.sp else 13.sp,lineHeight=if(ios)13.sp else 17.sp,
                     fontWeight = if (effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (effectiveUnread) accent else p.textDim
                 )
-            }
-            val phone = chat.phone
-            if (phone != null) {
-                val numberTitle = chat.name.startsWith("+") && chat.name.filter(Char::isDigit) == phone.drop(1)
-                val detail = when {
-                    chat.localMatch -> app.orubus.exwa.data.HistoryReader.formatted(phone) + " · Local match"
-                    !numberTitle -> app.orubus.exwa.data.HistoryReader.formatted(phone) +
-                        if (chat.profile.isNotBlank() && !chat.name.equals(chat.profile,true))
-                            "  ~" + chat.profile.removePrefix("~") else ""
-                    chat.profile.isNotBlank() && chat.profile.filter(Char::isDigit) != phone.drop(1) -> "~" + chat.profile.removePrefix("~")
-                    else -> null
-                }
-                if (detail != null) Text(detail, fontSize = 12.sp, color = p.textDim,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(1.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -489,11 +563,14 @@ private fun ChatRow(
                     )
                     Spacer(Modifier.width(4.dp))
                 }
+                if(marker!=null)Text(marker+" · ",fontWeight=FontWeight.SemiBold,color=accent,fontSize=14.sp)
+                if(draft!=null)Text("Draft · ",fontWeight=FontWeight.SemiBold,color=accent,fontSize=14.sp)
                 Text(
-                    (if (chat.archived) "Archived · " else "") + chat.lastMessage,
-                    fontSize = 14.sp,
+                    draft ?: ((if(chat.name.startsWith("+") && chat.profile.isNotBlank())"~"+chat.profile.removePrefix("~").take(22)+" · " else "") +
+                        (if (chat.archived) "Archived · " else "") + chat.lastMessage),
+                    fontSize = if(ios)12.sp else 15.sp,lineHeight=if(ios)15.sp else 19.sp,
                     color = p.textDim,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -510,13 +587,13 @@ private fun ChatRow(
                         Modifier
                             .clip(CircleShape)
                             .background(accent)
-                            .padding(horizontal = 7.dp, vertical = 1.dp)
+                            .defaultMinSize(minWidth=18.dp,minHeight=18.dp).padding(horizontal=if(ios)5.dp else 7.dp,vertical=1.dp),contentAlignment=Alignment.Center
                     ) {
                         Text(
-                            (chat.unread.takeIf { it > 0 } ?: 1).toString(),
-                            fontSize = 12.sp,
+                            if(chat.unread>99)"99+" else (chat.unread.takeIf { it > 0 } ?: 1).toString(),
+                            fontSize = if(ios)10.sp else 12.sp,lineHeight=if(ios)13.sp else 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     }
                 }
@@ -528,7 +605,7 @@ private fun ChatRow(
 /** iOS WhatsApp's long-press menu, rendered as one liquid glass sheet. */
 @Composable
 private fun ChatActionMenu(
-    chatName: String,
+    chatName: String,preview:Chat,protected:Boolean,locked:Boolean,
     flags: ChatLocal.Flags,
     accent: Color,
     onDismiss: () -> Unit,
@@ -540,35 +617,58 @@ private fun ChatActionMenu(
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.45f))
             .clickable(onClick = onDismiss)
-            .padding(bottom = 120.dp),
+            .statusBarsPadding().padding(bottom = 98.dp),
         contentAlignment = Alignment.BottomStart
     ) {
+        val ios=LocalIos.current
+        val ctx=androidx.compose.ui.platform.LocalContext.current
+        val high=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=14.dp,vertical=8.dp)){
+        if(ios && !protected && high>=610){
+            val history by androidx.compose.runtime.produceState<List<app.orubus.exwa.data.Message>>(emptyList(),preview.id){
+                value=runCatching{HistoryReader(ctx).page(preview.id).messages.filter{!it.viewOnce && !it.deleted &&
+                    it.kind=="text" && it.body.isNotBlank()}.takeLast(3)}.getOrDefault(emptyList())
+            }
+            if(history.isNotEmpty())Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                .background(if(p.dark)Color(0xff101b1e) else Color(0xffefeae2)).padding(12.dp),
+                verticalArrangement=Arrangement.spacedBy(6.dp)){
+                history.forEach{m->
+                    Text(m.body.take(160),Modifier.align(if(m.fromMe)Alignment.End else Alignment.Start)
+                        .fillMaxWidth(.76f).clip(RoundedCornerShape(14.dp))
+                        .background(if(m.fromMe)p.bubbleOut else p.bubbleIn).padding(horizontal=10.dp,vertical=7.dp),
+                        color=p.text,fontSize=14.sp,lineHeight=18.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         Column(
             Modifier
-                .padding(14.dp)
-                .width(280.dp)
-                .glassPanel(RoundedCornerShape(30.dp), dark = p.dark, intensity = 1.25f)
+                .width(if(ios)250.dp else 280.dp).background(p.surfaceHi,RoundedCornerShape(22.dp))
+
                 .padding(vertical = 8.dp)
         ) {
+            Text(chatName,Modifier.padding(horizontal=16.dp,vertical=8.dp),maxLines=1,fontWeight=FontWeight.SemiBold)
             MenuRow(Icons.Filled.Check, if (flags.unreadMark) "Mark as read" else "Mark as unread") {
                 onAction("unread")
             }
             MenuRow(Icons.Outlined.Archive, if (flags.archived) "Unarchive" else "Archive") {
                 onAction("archive")
             }
-            MenuRow(Icons.Filled.NotificationsOff, if (flags.muted) "Unmute" else "Mute") {
+            MenuRow(Icons.Filled.NotificationsOff, if (flags.muted) "Mute settings" else "Mute") {
                 onAction("mute")
             }
+            MenuRow(Icons.Filled.Lock,if(locked)"Unlock chat" else "Lock chat"){onAction("lock")}
             MenuRow(Icons.Filled.PushPin, if (flags.pinned) "Unpin" else "Pin") {
                 onAction("pin")
             }
             MenuRow(Icons.Filled.Favorite, if (flags.favorite) "Remove from Favourites" else "Add to Favourites") {
                 onAction("favorite")
             }
-            MenuRow(Icons.Filled.Delete, "Delete", tint = Color(0xFFFF6961)) {
+            MenuRow(Icons.Filled.Delete, "Clear chat", tint = Color(0xFFFF6961)) {
                 onAction("delete")
             }
         }
+    }
     }
 }
 

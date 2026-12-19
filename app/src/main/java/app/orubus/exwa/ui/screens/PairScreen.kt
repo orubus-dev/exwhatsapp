@@ -655,13 +655,14 @@ fun PairScreen(prefs: ExwaPrefs,repairNumber:String="",leaveRepair:()->Unit={}) 
     }
 
     // the one accent — from settings, monochrome alternates ink/paper
-    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "blurple")
+    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
     val accent = Accent.byId(accentId)
     val accentOnInk = accent.onInk()
     val accentOnPaper = accent.onPaper()
 
     // the flowing demarcation — drifting phase, two superposed sines
-    val phase = rememberWavePhase()
+    val motionOptions by prefs.options.collectAsStateWithLifecycle(initialValue=null)
+    val phase = rememberWavePhase(code!=null,motionOptions?.on("motion",default=true)==true)
 
     val savedIso by prefs.countryIso.collectAsStateWithLifecycle(initialValue = "NG")
     LaunchedEffect(savedIso) {

@@ -111,6 +111,7 @@ fun ExwaTopBar(
             Text(
                 title,
                 style = MaterialTheme.typography.titleLarge,
+                fontSize=if(onSettings!=null) 32.sp else 21.sp, lineHeight=if(onSettings!=null) 38.sp else 27.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -175,16 +176,8 @@ fun FilterChips(
                     .clip(shape)
                     .background(
                         if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f),
+                        else LocalPal.current.pill,
                         shape
-                    )
-                    .glassPanel(
-                        shape,
-                        dark = LocalPal.current.dark,
-                        intensity = if (sel) 0.78f else 0.48f,
-                        blur = 10.dp,
-                        edgeWidth = 7.dp,
-                        distort = 5.dp
                     )
                     .combinedClickableCompat(onClick = { onSelect(i) })
                     .padding(horizontal = 9.dp, vertical = 7.dp)
@@ -193,7 +186,7 @@ fun FilterChips(
                     label,
                     fontSize = 13.sp,
                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (sel) MaterialTheme.colorScheme.primary
+                    color = if (sel) LocalPal.current.text
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

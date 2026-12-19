@@ -94,7 +94,7 @@ impl Shared {
     }
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrivacyFlags {
     pub anti_delete: bool,
     pub hide_recording: bool,
@@ -105,9 +105,53 @@ pub struct PrivacyFlags {
     pub view_once: bool,
     pub hide_read_receipts: bool,
     pub inactive_receipts: bool,
+    // Never expose contact identifiers in analytics or privacy.updated.
+    #[serde(skip)]
+    pub receipt_chats: Option<std::collections::BTreeMap<String, String>>,
     pub ghost_last_seen: bool,
     pub status_bypass: bool,
     pub sticker_sound: bool,
+}
+
+impl PrivacyFlags {
+    fn rule_for(&self, chat:&str) -> Option<&str> {
+        let rules=self.receipt_chats.as_ref()?;
+        if !session::presence_address(chat){return Some("inactive")}
+        Some(rules.get(chat).or_else(||rules.get("*")).map(String::as_str).unwrap_or("inactive"))
+    }
+    pub fn reads_for(&self, chat:&str) -> bool {
+        self.rule_for(chat).map_or(!self.hide_read_receipts, |m| m=="read")
+    }
+    pub fn inactive_for(&self, chat:&str) -> bool {
+        self.rule_for(chat).map_or(self.inactive_receipts, |m| !matches!(m,"read"|"delivery"))
+    }
+    pub fn transport_only(&self, chat:&str) -> bool {
+        self.rule_for(chat)==Some("quiet")
+    }
+}
+
+#[test]
+fn per_chat_receipts_survive_restart_and_do_not_leak() {
+    let db = store::Store::open(":memory:").unwrap();
+    let mut p = PrivacyFlags::default();
+    p.hide_read_receipts = false;
+    p.inactive_receipts = false;
+    p.receipt_chats = Some([("8@lid".into(),"read".into()),("9@s.whatsapp.net".into(),"delivery".into())].into());
+    db.save_privacy(&p).unwrap();
+    let p = db.load_privacy().unwrap();
+    assert!(p.reads_for("8@lid") && !p.inactive_for("8@lid"));
+    assert!(!p.reads_for("9@s.whatsapp.net") && !p.inactive_for("9@s.whatsapp.net"));
+    for id in ["9@lid", "8@g.us", "status@broadcast"] {
+        assert!(!p.reads_for(id) && p.inactive_for(id));
+    }
+    assert!(!serde_json::to_string(&p).unwrap().contains("@lid"));
+    db.save_pref("receipt_chats","bad").unwrap();
+    assert!(!db.load_privacy().unwrap().reads_for("8@lid"));
+    let mut p = p;
+    p.receipt_chats = None;
+    db.save_privacy(&p).unwrap();
+    let p = db.load_privacy().unwrap();
+    assert!(p.reads_for("9@lid") && !p.inactive_for("9@lid"));
 }
 
 impl Default for PrivacyFlags {
@@ -122,6 +166,7 @@ impl Default for PrivacyFlags {
             view_once: true,
             hide_read_receipts: true,
             inactive_receipts: true,
+            receipt_chats: None,
             ghost_last_seen: true,
             status_bypass: true,
             sticker_sound: true,
@@ -218,7 +263,7 @@ pub fn start(cfg: EngineConfig) -> i32 {
 
     // restore privacy overrides persisted from the UI
     {
-        let flags = *shared.privacy.read().unwrap();
+        let flags = shared.privacy.read().unwrap().clone();
         shared.db.lock().unwrap().save_privacy(&flags).ok();
     }
 

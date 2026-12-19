@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <cache-path name="captures" path="captures/" />
     <files-path name="exports" path="exports/" />
     <files-path name="media" path="media/" />
     <files-path name="a2_media" path="account2/media/"/>

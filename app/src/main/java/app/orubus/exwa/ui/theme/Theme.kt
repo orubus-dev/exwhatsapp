@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.theme
 
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -14,7 +16,7 @@ import androidx.compose.ui.graphics.Color
  * paper white on ink surfaces.
  */
 enum class Accent(val id: String, val label: String, val primary: Color, val dim: Color) {
-    WHATSAPP("whatsapp", "WhatsApp", Color(0xFF00A884), Color(0xFF008F72)),
+    WHATSAPP("whatsapp", "WhatsApp", Color(0xFF00A884), Color(0xFF00704A)),
     BLURPLE("blurple", "Blurple", Color(0xFF5865F2), Color(0xFF4752C4)),
     EMERALD("emerald", "Emerald", Color(0xFF23A559), Color(0xFF1A8348)),
     AQUA("aqua", "Aqua", Color(0xFF00A8FC), Color(0xFF0283C6)),
@@ -45,8 +47,8 @@ private val DarkBg = Color(0xFF0A0D12)
 private val DarkSurface = Color(0xFF10141B)
 private val DarkSurfaceHi = Color(0xFF161B24)
 private val DarkOutline = Color(0xFF232B38)
-private val DarkText = Color(0xFFE7EDF5)
-private val DarkTextDim = Color(0xFF93A1B5)
+private val DarkText = Color(0xFFF3F6F4)
+private val DarkTextDim = Color(0xFFA6ADA9)
 
 private val LightBg = Color(0xFFF2F4F8)
 private val LightSurface = Color(0xFFFAFBFE)
@@ -97,6 +99,7 @@ fun Accent.onPaper(): Color = if (isMono) Duo.Ink else primary
 @Composable
 fun ExwaTheme(
     accent: Accent = Accent.WHATSAPP,
+    ios: Boolean = false,
     darkMode: String = "dark", // system | dark | light
     content: @Composable () -> Unit
 ) {
@@ -110,19 +113,31 @@ fun ExwaTheme(
     val primary = when {
         accent.isMono && dark -> DarkText
         accent.isMono -> Duo.Ink
+        dark && ios && accent==Accent.WHATSAPP -> Color(0xFF1DB657)
         dark -> accent.primary
         else -> accent.dim
     }
+    val ink = if (dark) Color.White else Color.Black
+    val background = if (dark) palFor(true).pill else palFor(false).pill
+    var readable = primary
+    repeat(12) {
+        val a = readable.luminance()
+        val b = background.luminance()
+        if ((maxOf(a,b)+.05f)/(minOf(a,b)+.05f) < 4.5f) readable = lerp(readable,ink,.07f)
+    }
+    val palette=palFor(dark).let {if(ios && dark) it.copy(bg=Color(0xFF0C0D0C),pill=Color(0xFF212221),
+        bubbleIn=Color(0xFF1D1D1C),textDim=Color(0xFFA5A6A5)) else it}
     val tinted = scheme.copy(
-        primary = primary,
-        onPrimary = if (accent.isMono && dark) DarkBg else Color.White,
+        background=palette.bg,
+        primary = readable,
+        onPrimary = if (readable.luminance() > .179f) Color.Black else Color.White,
         secondary = accent.dim,
         tertiary = accent.dim
     )
     // the surface palette rides the same switch — screens paint from the
     // palette, never from hardcoded ink, so light mode is GLOBAL
     androidx.compose.runtime.CompositionLocalProvider(
-        app.orubus.exwa.ui.theme.LocalPal provides app.orubus.exwa.ui.theme.palFor(dark)
+        app.orubus.exwa.ui.theme.LocalPal provides palette
     ) {
         MaterialTheme(colorScheme = tinted) {
             androidx.compose.runtime.CompositionLocalProvider(

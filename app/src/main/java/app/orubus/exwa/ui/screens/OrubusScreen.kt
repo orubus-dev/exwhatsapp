@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -104,18 +106,36 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         if (history.isNotEmpty()) list.animateScrollToItem(history.size)
     }
     Column(Modifier.fillMaxSize().background(palette.bg).systemBarsPadding().imePadding()) {
-        ExwaTopBar("Orubus AI", subtitle = "Guest chat", onBack = back, onSettings = { settings = true })
-        Text(warning, fontSize = 13.sp, color = palette.textDim, modifier = Modifier.padding(horizontal = 18.dp))
+        val opts by prefs.options.collectAsStateWithLifecycle(initialValue=null)
+        if(opts?.on("aiNoticeSeen")==false){
+            fun accept(){scope.launch{prefs.option("aiNoticeSeen",true)}}
+            AlertDialog(onDismissRequest={accept()},title={Text("Before you chat")},text={Text(warning+" Only share details you want the selected service to receive.")},
+                confirmButton={TextButton(onClick={accept()}){Text("Got it")}})
+        }
+        var speaking by remember{mutableStateOf(false)}
+        LaunchedEffect(history.size){if(history.isNotEmpty()){speaking=true;kotlinx.coroutines.delay(2200);speaking=false}}
+        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+            IconButton(onClick=back){Icon(Icons.Filled.ArrowBackIosNew,"Back")}
+            Text(if(busy)"Thinking…" else "Orubus AI",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+            IconButton(onClick={settings=true}){Icon(Icons.Filled.Settings,"AI settings")}
+            FlyingFace(busy,speaking)
+        }
+        val guest=opts?.on("guestRoute")==true
+        if(enabled && opts!=null){
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                FilterChip(!guest,{scope.launch{prefs.option("guestRoute",false)}},{Text("Duck.ai")},enabled=!busy)
+                FilterChip(guest,{scope.launch{prefs.option("guestRoute",true)}},{Text("Orubus guest")},enabled=!busy)
+            }
+            if(!guest){
+                DuckPage(draft){draft=it}
+                return@Column
+            }
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
             contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 if (history.isEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.size(56.dp).clip(CircleShape).background(Brush.linearGradient(
-                            listOf(Color(0xFF5368DC), Color(0xFF864FC8), Color(0xFF218E92)))),
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.AutoAwesome, null, tint = Color.White)
-                        }
                         Text(if (initial.isBlank()) "How can I help?" else "Review before sharing",
                             fontSize = 25.sp, fontWeight = FontWeight.Bold, color = palette.text)
                         Text("Long-press a text message to draft a reply or review up to 80 recent messages within the prompt limit. Edit the excerpt below before sending.",
@@ -175,9 +195,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                 Icon(Icons.AutoMirrored.Filled.Send, "Send text to Orubus AI")
             }
         }
-        TextButton(onClick = { settings = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-            Text("Privacy policy · Terms · Community guidelines", color = palette.textDim, fontSize = 12.sp)
-        }
+
     }
 }
 
@@ -193,11 +211,11 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
         Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(warning, fontWeight = FontWeight.SemiBold, color = palette.text)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Allow sending text to Orubus AI", Modifier.weight(1f), color = palette.text)
+                Text("Allow AI chat", Modifier.weight(1f), color = palette.text)
                 app.orubus.exwa.features.GlassSwitch(checked = enabled, onCheckedChange = { scope.launch { prefs.setAiEnabled(it) } })
             }
             Text("Privacy policy", style = MaterialTheme.typography.titleMedium, color = palette.text)
-            Text("The guest service receives prompts you send and saved reply templates for chats where you turn on automatic rewriting. It may save prompts and answers, use a guest cookie and network identifiers, and use other providers for research. Leaving AI chat clears the local conversation. Remote copies may remain. Turning access off prevents new sends.", color = palette.text)
+            Text("Duck.ai opens on this phone. It receives details you enter on its page and may store site data in this account’s browser profile. No chat is forwarded automatically to Duck.ai. The guest service receives prompts you send and saved reply templates for chats where you turn on automatic rewriting. It may save prompts and answers, use a guest cookie and network identifiers, and use other providers for research. Leaving AI chat clears the local conversation. Remote copies may remain. Turning access off prevents new sends.", color = palette.text)
             Text("Terms of service", style = MaterialTheme.typography.titleMedium, color = palette.text)
             Text("Use guest chat only for material you have permission to share. Usage limits apply. You decide whether to act on a suggestion. A configured rule can send rewritten replies automatically. Turn off Business replies to stop all rules.", color = palette.text)
             Text("Community guidelines", style = MaterialTheme.typography.titleMedium, color = palette.text)

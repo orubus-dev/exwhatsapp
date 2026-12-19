@@ -1,5 +1,16 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.data.Uploads
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.gestures.*
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.MediaDataSource
@@ -44,81 +55,69 @@ internal class VoiceSource(private val bytes: ByteArray) : MediaDataSource() {
     override fun close() = Unit
 }
 
+
+
 private fun elapsed(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
 @Composable
-internal fun VoicePlayer(color: Color, seconds: Int, onPlay:()->Unit={},source: suspend () -> ByteArray) {
-    var player by remember { mutableStateOf<MediaPlayer?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var position by remember { mutableIntStateOf(0) }
-    var duration by remember { mutableIntStateOf(seconds.coerceIn(0,86400)*1000) }
-    val scope = rememberCoroutineScope()
-    var job by remember { mutableStateOf<Job?>(null) }
-    fun release() {
-        job?.cancel()
-        player?.release()
-        player = null
-        busy = false
-        playing = false
-        position = 0
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { release() }
-    DisposableEffect(Unit) { onDispose { release() } }
-    LaunchedEffect(playing) {
-        while (playing) {
-            position = player?.currentPosition ?: 0
-            delay(200)
-        }
-    }
-    Row(Modifier.widthIn(max=236.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(enabled = !busy, onClick = {
-            val active = player
-            if (active != null) {
-                if (playing) active.pause() else active.start()
-                playing = !playing
-            } else {
-                busy = true
-                failed = false
-                job = scope.launch {
-                    try {
-                        val bytes = source()
-                        ensureActive()
-                        val audio = MediaPlayer()
-                        player = audio
-                        audio.setDataSource(VoiceSource(bytes))
-                        audio.setOnPreparedListener {
-                            duration = it.duration
-                            busy = false
-                            it.start()
-                            onPlay()
-                            playing = true
-                        }
-                        audio.setOnCompletionListener { playing = false; position = 0; it.seekTo(0) }
-                        audio.setOnErrorListener { _,_,_ -> release(); failed = true; true }
-                        audio.prepareAsync()
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { release(); failed = true }
-                }
+internal fun VoicePlayer(color:Color,seconds:Int,key:String="",onPlay:()->Unit={},fileSource:(suspend()->File)?=null,stamp:(@Composable ()->Unit)?=null,portrait:(@Composable ()->Unit)?=null,source:suspend()->ByteArray={error("No audio")}){
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val id=remember(key){key.ifBlank{java.util.UUID.randomUUID().toString()}}
+    val active=NotePlayback.current?.takeIf{it.key==id}
+    if(key.isBlank())DisposableEffect(id){onDispose{NotePlayback.current?.takeIf{it.key==id}?.stopSelf()}}
+    var loading by remember(id){mutableStateOf(false)}
+    var failed by remember(id){mutableStateOf(false)}
+    val position=active?.position?:0
+    val duration=active?.duration?:seconds.coerceIn(0,86400)*1000
+    val fraction=(position.toFloat()/duration.coerceAtLeast(1)).coerceIn(0f,1f)
+    Row(Modifier.widthIn(max=285.dp),verticalAlignment=Alignment.CenterVertically){
+        IconButton(enabled=!loading,onClick={
+            if(active!=null)active.toggle() else scope.launch{
+                loading=true;failed=false
+                try{val data=if(fileSource!=null)NoteInput(file=fileSource()) else NoteInput(bytes=source());ensureActive();NotePlayback.start(ctx,id,data,onPlay)}
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){failed=true}finally{loading=false}
             }
-        }) {
-            if (busy) CircularProgressIndicator(Modifier.size(18.dp),color=color,strokeWidth=2.dp)
-            else Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                if (playing) "Pause voice note" else "Play voice note",tint=color)
+        }){
+            if(loading)CircularProgressIndicator(Modifier.size(18.dp),color=color,strokeWidth=2.dp)
+            else Icon(if(active?.playing==true)Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if(active?.playing==true)"Pause voice note" else "Play voice note",tint=color,modifier=Modifier.size(32.dp))
         }
-        Column(Modifier.weight(1f)) {
-            LinearProgressIndicator(progress={position.toFloat()/duration.coerceAtLeast(1)}, color=color,
-                trackColor=color.copy(alpha=.22f),modifier=Modifier.fillMaxWidth())
-            Text(if (failed) "Unavailable · Tap play to retry" else elapsed(if (position>0) position else duration),
-                color=color,fontSize=12.sp)
+        Column(Modifier.weight(1f)){
+            Box(Modifier.fillMaxWidth().height(30.dp),contentAlignment=Alignment.Center){
+                androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(24.dp)){
+                    val step=size.width/42
+                    repeat(42){i->
+                        val x=step*(i+.5f)
+                        val h=(.16f+.72f*kotlin.math.abs(kotlin.math.sin(i*2.1f)*kotlin.math.cos(i*.3f)))*center.y
+                        drawLine(if(i<42*fraction)color else color.copy(alpha=.38f),Offset(x,center.y-h),Offset(x,center.y+h),
+                            step*.59f,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+                    }
+                    drawCircle(Color(0xFF42B9F4),5.5.dp.toPx(),Offset(5.5.dp.toPx()+(size.width-11.dp.toPx()).coerceAtLeast(0f)*fraction,center.y))
+                }
+                Slider(fraction,{active?.seek(it)},enabled=active?.ready==true,modifier=Modifier.fillMaxWidth(),
+                    colors=SliderDefaults.colors(thumbColor=Color.Transparent,activeTrackColor=Color.Transparent,inactiveTrackColor=Color.Transparent,
+                        disabledActiveTrackColor=Color.Transparent,disabledInactiveTrackColor=Color.Transparent,disabledThumbColor=Color.Transparent))
+            }
+            Row(Modifier.fillMaxWidth().padding(end=5.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(if(failed)"Retry" else elapsed(if(active!=null)position else duration),Modifier.weight(1f),color=color.copy(alpha=.8f),fontSize=12.sp,lineHeight=16.sp)
+                stamp?.invoke()
+            }
         }
+        if(active!=null)TextButton(onClick=active::speed,modifier=Modifier.width(52.dp),contentPadding=PaddingValues(0.dp)){
+            Text(speedLabel(active.rate),color=color)
+        }else if(portrait!=null)Box(Modifier.width(52.dp),contentAlignment=Alignment.Center){
+            portrait()
+            Icon(Icons.Filled.Mic,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.BottomStart)
+                .size(19.dp).background(MaterialTheme.colorScheme.surface,CircleShape).padding(1.dp))
+        }else Icon(Icons.Filled.Mic,null,tint=color)
     }
 }
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun VoiceRecorder(chat: String, color: Color, shareRecording:Boolean, onSent: () -> Unit, onError: (String) -> Unit) {
+internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Unit, shareRecording:Boolean, onClip:((OpusNote.Clip)->Unit)?=null, onSent: () -> Unit, onError: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
@@ -127,7 +126,15 @@ internal fun VoiceRecorder(chat: String, color: Color, shareRecording:Boolean, o
     var duration by remember { mutableIntStateOf(0) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var paused by remember {mutableStateOf(false)}
+    var locked by remember {mutableStateOf(false)}
+    var amplitudes by remember {mutableStateOf(listOf<Float>())}
+    var pausedAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(file!=null){onRecording(file!=null)}
     fun discard() {
+        paused=false
+        locked=false
+        amplitudes=emptyList()
         recorder?.release()
         recorder = null
         file?.delete()
@@ -137,7 +144,7 @@ internal fun VoiceRecorder(chat: String, color: Color, shareRecording:Boolean, o
     }
     fun finish() {
         val recording = recorder ?: return
-        duration = (SystemClock.elapsedRealtime()-started).toInt()
+        if(!paused) duration = (SystemClock.elapsedRealtime()-started).toInt()
         try {
             recording.stop()
             recording.release()
@@ -146,6 +153,8 @@ internal fun VoiceRecorder(chat: String, color: Color, shareRecording:Boolean, o
         } catch (_: Exception) { discard(); onError("Voice note too short or recording interrupted.") }
     }
     fun start() {
+        NotePlayback.current?.stopSelf()
+        if(file!=null)return
         if (Build.VERSION.SDK_INT < 29) {
             onError("Recording Opus voice notes requires Android 10 or later.")
             return
@@ -169,11 +178,11 @@ internal fun VoiceRecorder(chat: String, color: Color, shareRecording:Boolean, o
         } catch (_: Exception) { discard(); onError("Can’t access the microphone. Check microphone permission.") }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) start() else onError("Allow microphone access to record a voice note.")
+        if (it) {locked=true;start()} else onError("Allow microphone access to record a voice note.")
     }
     DisposableEffect(chat) { onDispose { discard() } }
-    LaunchedEffect(recorder,shareRecording) {
-        if(recorder!=null && shareRecording) {
+    LaunchedEffect(recorder,shareRecording,paused) {
+        if(recorder!=null && shareRecording && !paused) {
             try {
                 while(isActive) {
                     sendActivity(chat,"recording")
@@ -182,71 +191,138 @@ internal fun VoiceRecorder(chat: String, color: Color, shareRecording:Boolean, o
             } finally { withContext(NonCancellable) { sendActivity(chat,"paused") } }
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (recorder != null) discard() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (recorder != null) finish() }
     LaunchedEffect(started,recorder) {
         while (recorder != null) {
-            duration = (SystemClock.elapsedRealtime()-started).toInt()
+            if(!paused){
+                duration = (SystemClock.elapsedRealtime()-started).toInt()
+                val peak=runCatching{recorder?.maxAmplitude?:0}.getOrDefault(0)
+                amplitudes=(amplitudes+ kotlin.math.sqrt(peak/32768f)).takeLast(36)
+            }
             if (duration >= 299000) finish()
-            delay(250)
+            delay(100)
         }
     }
-    IconButton(onClick = {
-        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start()
+    fun begin() {
+        if(ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)start()
         else permission.launch(Manifest.permission.RECORD_AUDIO)
-    }, modifier=Modifier.size(44.dp).background(color,CircleShape)) {
-        Icon(Icons.Filled.Mic,"Record voice note",tint=Color.White)
     }
-    val note = file ?: return
-    AlertDialog(
-        onDismissRequest = { if (!sending) discard() },
-        title = { Text(if (recorder != null) "Recording " + elapsed(duration) else "Review voice note") },
-        text = {
-            Column {
-                if (recorder == null && !sending) VoicePlayer(MaterialTheme.colorScheme.primary, (duration+999)/1000) {
-                    withContext(Dispatchers.IO) { OpusNote.normalize(note.readBytes()).data }
+    var askDiscard by remember(file){mutableStateOf(false)}
+    androidx.activity.compose.BackHandler(enabled=file!=null){
+        if(!sending){if(recorder!=null)finish() else askDiscard=true}
+    }
+    if(askDiscard) androidx.compose.material3.AlertDialog(
+        onDismissRequest={askDiscard=false},
+        title={Text("Discard voice note?")},
+        text={Text("This recording hasn’t been sent.")},
+        confirmButton={TextButton(onClick={askDiscard=false;discard()}){Text("Discard",color=MaterialTheme.colorScheme.error)}},
+        dismissButton={TextButton(onClick={askDiscard=false}){Text("Keep editing")}}
+    )
+    val note=file
+    val iosMic=LocalIos.current && note==null
+    Box(Modifier.then(if(note!=null)Modifier.fillMaxWidth() else Modifier.width(if(iosMic)42.dp else 48.dp))) {
+        // Keep the pointer receiver mounted when the composer changes size.
+        if(note==null || recorder!=null) Box(
+            Modifier.align(Alignment.CenterEnd).size(if(iosMic)42.dp else 46.dp).clip(CircleShape)
+                .background(if(note==null)Color.Transparent else MaterialTheme.colorScheme.error)
+                .semantics {
+                    role=Role.Button
+                    contentDescription=if(note==null)"Record voice note" else "Stop and review"
+                    onClick { if(recorder==null){locked=true;begin()} else finish();true }
+                }.pointerInput(chat){
+                    awaitEachGesture {
+                        val down=awaitFirstDown()
+                        down.consume()
+                        val stopping=recorder!=null
+                        if(!stopping){locked=false;begin()}
+                        var cancel=false
+                        var held=0L
+                        var released=false
+                        while(true){
+                            val change=awaitPointerEvent().changes.firstOrNull{it.id==down.id}?:break
+                            val d=change.position-down.position
+                            held=change.uptimeMillis-down.uptimeMillis
+                            if(!stopping && !locked){
+                                if(d.x< -76.dp.toPx()) cancel=true
+                                if(d.y< -62.dp.toPx()) locked=true
+                            }
+                            if(!change.pressed){released=true;break}
+                            change.consume()
+                        }
+                        if(stopping)finish()
+                        else if(cancel || !released)discard()
+                        else if(held<350L)locked=true
+                        else if(!locked)finish()
+                    }
+                },contentAlignment=Alignment.Center) {
+            if(iosMic)LineSymbol("mic",MaterialTheme.colorScheme.onPrimary,modifier=Modifier.size(36.dp).background(color,CircleShape).padding(9.dp))
+            else if(note==null)LineSymbol("mic",MaterialTheme.colorScheme.onSurface,modifier=Modifier.size(26.dp)) else Icon(Icons.Filled.Stop,null,
+                tint=MaterialTheme.colorScheme.onError)
+        }
+        if(note!=null) Column(Modifier.fillMaxWidth().padding(end=if(recorder!=null)50.dp else 0.dp)) {
+            if(recorder!=null) {
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    IconButton(onClick={discard()}){Icon(Icons.Filled.Delete,"Discard",tint=MaterialTheme.colorScheme.error)}
+                    Text(elapsed(duration),fontSize=14.sp)
+                    androidx.compose.foundation.Canvas(Modifier.weight(1f).height(32.dp).padding(horizontal=8.dp)) {
+                        val step=size.width/36
+                        amplitudes.forEachIndexed {i,v->
+                            val h=(v.coerceIn(.05f,1f)*size.height/2)
+                            drawLine(color,Offset(step*i,center.y-h),Offset(step*i,center.y+h),step*.58f)
+                        }
+                    }
+                    IconButton(onClick={
+                        runCatching {
+                            if(paused){recorder?.resume();started+=SystemClock.elapsedRealtime()-pausedAt}
+                            else{recorder?.pause();pausedAt=SystemClock.elapsedRealtime()}
+                            paused=!paused
+                        }.onFailure{finish()}
+                    }){ Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"Resume" else "Pause") }
                 }
-                if (sending) Text("Sending…")
-                if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = !sending,onClick={
+                if(!locked)Text("← Cancel     ↑ Lock",fontSize=12.sp,modifier=Modifier.align(Alignment.CenterHorizontally))
+            }else {
+                if(!sending) VoicePlayer(MaterialTheme.colorScheme.primary,(duration+999)/1000) {
+                    withContext(Dispatchers.IO){OpusNote.normalize(note.readBytes()).data}
+                }
+                if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                    TextButton(onClick={discard()},enabled=!sending){Text("Discard")}
+                    Button(enabled=!sending,onClick={
+                if (sending) return@Button
                 if (recorder != null) finish()
                 else {
                     sending = true
                     error = ""
                     scope.launch {
                         try {
+                            if(onClip!=null){
+                                val voice=withContext(Dispatchers.IO){OpusNote.normalize(note.readBytes())}
+                                if(voice.seconds>60){error="Keep voice status under one minute.";return@launch}
+                                onClip(voice);discard();return@launch
+                            }
                             val response = withContext(Dispatchers.IO) {
                                 val clip=try { OpusNote.normalize(note.readBytes()) } catch (_:Exception) {
                                     return@withContext JSONObject().put("error","Invalid recording")
                                 }
-                                val data = Base64.encodeToString(clip.data,Base64.NO_WRAP)
-                                CoreBus.request("messages.voice",JSONObject().put("to",chat)
-                                    .put("recording",data).put("seconds",clip.seconds))
+                                val p=JSONObject().put("kind","voice").put("seconds",clip.seconds).put("mime","audio/ogg; codecs=opus")
+                                val staged=Uploads.fresh(ctx,p)
+                                try {staged.writeBytes(clip.data);Uploads.queue(ctx,chat,p)}
+                                catch(e:Exception){staged.delete();throw e}
+                                JSONObject().put("queued",true)
                             }
-                            if (response.optBoolean("ok") && response.optJSONObject("result")?.has("id")==true) {
-                                discard()
-                                onSent()
-                            } else error = when(response.optString("error")) {
-                                "Invalid recording","Invalid voice note","Expected Opus audio" -> "The recording is damaged. Please record again."
-                                "Repair link" -> "Not sent. Reopen exwa to repair the link."
-                                "Offline" -> "Offline. Reconnect to send this recording."
-                                "Media service timed out","Media service unavailable","No WhatsApp media host","Media upload failed",
-                                "Invalid media URL","Invalid media response","Missing uploaded media" -> "Voice upload failed before sending. You can retry."
-                                "Message rejected" -> "WhatsApp declined this voice message."
-                                else -> "Send unconfirmed. Check the conversation before retrying."
-                            }
+                            if(response.optBoolean("queued")){discard();onSent()}
+                            else error="Couldn’t save recording. Record again."
                         } catch (e:kotlinx.coroutines.TimeoutCancellationException) { error="Timed out. Check before retrying." }
                         catch (e: CancellationException) { throw e }
                         catch (_: Exception) { error = "Send unconfirmed. Check the chat before retrying." }
                         finally { sending = false }
                     }
                 }
-            }) { Text(if (recorder != null) "Stop" else "Send") }
-        },
-        dismissButton = { TextButton(onClick={ discard() }, enabled = !sending) { Text("Discard") } }
-    )
+                    }){Text(if(sending)"Preparing…" else if(onClip!=null)"Use recording" else "Send")}
+                }
+            }
+        }
+    }
 }
 
 internal suspend fun sendActivity(chat:String,state:String) {

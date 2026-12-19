@@ -1,7 +1,6 @@
 package app.orubus.exwa.features
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.media.*
 import android.net.Uri
 import android.os.Build
@@ -15,6 +14,7 @@ internal suspend fun softwareVideo(ctx:Context,uri:Uri,dest:File,w:Int,h:Int,bit
                                    progress:(Int)->Unit)=withContext(Dispatchers.IO) {
     check(Build.VERSION.SDK_INT>=28)
     val v=MediaMetadataRetriever()
+    var decoder:MediaCodec?=null
     val extractor=MediaExtractor()
     var codec:MediaCodec?=null
     var muxer:MediaMuxer?=null
@@ -49,33 +49,74 @@ internal suspend fun softwareVideo(ctx:Context,uri:Uri,dest:File,w:Int,h:Int,bit
         val audioTrack=audio.firstOrNull()?.let {mux.addTrack(tracks[it])}
         var track=-1
         val info=MediaCodec.BufferInfo()
-        val pixels=IntArray(w*h)
+        // Decode sequentially. Repeated random seeks can time out in Android 10's
+        // software retriever, even on an intact short file with just one keyframe.
+        val videoTrack=tracks.indexOf(video)
+        extractor.selectTrack(videoTrack)
+        val rotation=if(video.containsKey(MediaFormat.KEY_ROTATION)) video.getInteger(MediaFormat.KEY_ROTATION) else 0
+        video.setInteger(MediaFormat.KEY_ROTATION,0)
+        video.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+        val dec=MediaCodec.createDecoderByType(requireNotNull(video.getString(MediaFormat.KEY_MIME)))
+        decoder=dec
+        dec.configure(video,null,null,0)
+        dec.start()
+        val decoded=MediaCodec.BufferInfo()
         val yuv=ByteArray(w*h*3/2)
-        var next=0
+        var supplied=false
+        var decodedEnd=false
+        var queuedEnd=false
+        var pending:Long?=null
         var written=0
         var tick=android.os.SystemClock.elapsedRealtime()
         while(true) {
             currentCoroutineContext().ensureActive()
-            check(android.os.SystemClock.elapsedRealtime()-tick<10000)
-            val slot=if(next<=count)c.dequeueInputBuffer(8000) else -1
-            if(slot>=0) {
-                if(next==count)c.queueInputBuffer(slot,0,0,length,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                else {
-                    val frame=requireNotNull(v.getFrameAtIndex(next))
-                    try {
-                        val scaled=Bitmap.createScaledBitmap(frame,w,h,true)
-                        try {scaled.getPixels(pixels,0,w,0,0,w,h)}
-                        finally {if(scaled!==frame)scaled.recycle()}
-                    } finally {frame.recycle()}
-                    toYuv(pixels,yuv,w,h)
-                    val buffer=requireNotNull(c.getInputBuffer(slot))
+            check(android.os.SystemClock.elapsedRealtime()-tick<15000){"Video codec stalled"}
+            if(!supplied && pending==null) {
+                val input=dec.dequeueInputBuffer(2000)
+                if(input>=0){
+                    val buffer=requireNotNull(dec.getInputBuffer(input))
                     buffer.clear()
-                    buffer.put(yuv)
-                    c.queueInputBuffer(slot,0,yuv.size,next*length/count,0)
-                    withContext(Dispatchers.Main){progress((next+1)*100/count)}
+                    val size=extractor.readSampleData(buffer,0)
+                    if(size<0){
+                        dec.queueInputBuffer(input,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        supplied=true
+                    } else {
+                        dec.queueInputBuffer(input,0,size,extractor.sampleTime,0)
+                        extractor.advance()
+                    }
                 }
-                next++
-                tick=android.os.SystemClock.elapsedRealtime()
+            }
+            if(pending==null && !decodedEnd){
+                val output=dec.dequeueOutputBuffer(decoded,4000)
+                if(output>=0){
+                    try{
+                        if(decoded.size>0){
+                            requireNotNull(dec.getOutputImage(output)).use {image->
+                                planarFrame(image,yuv,w,h,rotation)
+                            }
+                            pending=decoded.presentationTimeUs.coerceAtLeast(0L)
+                        }
+                        decodedEnd=decoded.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0
+                    }finally{dec.releaseOutputBuffer(output,false)}
+                }
+            }
+            if(!queuedEnd && (pending!=null || decodedEnd)) {
+                val slot=c.dequeueInputBuffer(4000)
+                if(slot>=0){
+                    val pts=pending
+                    if(pts==null){
+                        c.queueInputBuffer(slot,0,0,length,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        queuedEnd=true
+                    }else{
+                        val buffer=requireNotNull(c.getInputBuffer(slot))
+                        buffer.clear()
+                        buffer.put(yuv)
+                        c.queueInputBuffer(slot,0,yuv.size,pts,0)
+                        pending=null
+                        withContext(Dispatchers.Main){progress((pts*100/length).toInt().coerceIn(0,99))}
+                    }
+                    tick=android.os.SystemClock.elapsedRealtime()
+                }
             }
             val i=c.dequeueOutputBuffer(info,8000)
             if(i==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
@@ -93,7 +134,9 @@ internal suspend fun softwareVideo(ctx:Context,uri:Uri,dest:File,w:Int,h:Int,bit
         }
         check(written>0)
         if(audioTrack!=null){
+            extractor.unselectTrack(videoTrack)
             extractor.selectTrack(audio.single())
+            extractor.seekTo(0,MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val buf=ByteBuffer.allocateDirect(1024*1024)
             while(true) {
                 currentCoroutineContext().ensureActive()
@@ -106,7 +149,9 @@ internal suspend fun softwareVideo(ctx:Context,uri:Uri,dest:File,w:Int,h:Int,bit
             }
         }
         mux.stop()
+        withContext(Dispatchers.Main){progress(100)}
     } finally {
+        runCatching {decoder?.release()}
         runCatching {codec?.release()}
         runCatching {muxer?.release()}
         v.release()
@@ -129,4 +174,39 @@ internal fun toYuv(rgb:IntArray,out:ByteArray,w:Int,h:Int) {
             out[v++]=(((112*r-94*g-18*b+128) shr 8)+128).toByte()
         }
     }
+}
+
+// YUV_420_888 exposes planar and interleaved chroma through separate strides.
+private fun planarFrame(image:Image,out:ByteArray,w:Int,h:Int,rotation:Int){
+    require(image.format==android.graphics.ImageFormat.YUV_420_888)
+    val crop=image.cropRect
+    val angle=(rotation%360+360)%360
+    var dst=0
+    for((index,plane) in image.planes.withIndex()){
+        val div=if(index==0)1 else 2
+        val cols=w/div
+        val rows=h/div
+        val sw=crop.width()/div
+        val sh=crop.height()/div
+        val bytes=plane.buffer
+        val step=plane.pixelStride
+        val row=plane.rowStride
+        val origin=bytes.position()+crop.top/div*row+crop.left/div*step
+        for(y in 0 until rows) for(x in 0 until cols){
+            val sx=when(angle){
+                90->y*sw/rows
+                180->sw-1-x*sw/cols
+                270->sw-1-y*sw/rows
+                else->x*sw/cols
+            }
+            val sy=when(angle){
+                90->sh-1-x*sh/cols
+                180->sh-1-y*sh/rows
+                270->x*sh/cols
+                else->y*sh/rows
+            }
+            out[dst++]=bytes.get(origin+sy*row+sx*step)
+        }
+    }
+    check(dst==out.size)
 }

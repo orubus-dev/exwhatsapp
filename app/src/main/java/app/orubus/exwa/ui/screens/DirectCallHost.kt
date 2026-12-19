@@ -1,5 +1,8 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 import android.Manifest
 import android.content.Context
 import android.media.AudioManager
@@ -208,15 +211,20 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
                     remote?.let{Feed(peer,it,false,Modifier.fillMaxSize())}
                     if(camera)local?.let{Feed(peer,it,true,Modifier.align(Alignment.BottomEnd).size(104.dp,140.dp))}
                 }
-                Row(verticalAlignment=Alignment.CenterVertically){
-                    TextButton(onClick={muted=!muted;peer.muted(muted)}){Text(if(muted)"Unmute" else "Mute")}
-                    TextButton(onClick={speaker=!speaker;audio.isSpeakerphoneOn=speaker}){Text(if(speaker)"Earpiece" else "Speaker")}
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+                    CallControl(if(muted)"Unmute" else "Mute",if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,muted){muted=!muted;peer.muted(muted)}
+                    CallControl(if(speaker)"Earpiece" else "Speaker",if(speaker)Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,speaker){
+                        speaker=!speaker
+                        audio.isSpeakerphoneOn=speaker
+                    }
+                    if(item.video){
+                        CallControl(if(camera)"Video off" else "Video on",if(camera)Icons.Filled.Videocam else Icons.Filled.VideocamOff,!camera){camera=!camera;peer.camera(camera)}
+                        if(camera)CallControl("Flip",Icons.Filled.FlipCameraIos,false){peer.flip()}
+                    }
                 }
-                if(item.video)Row {
-                    TextButton(onClick={camera=!camera;peer.camera(camera)}){Text(if(camera)"Video off" else "Video on")}
-                    TextButton(enabled=camera,onClick={peer.flip()}){Text("Flip")}
-                }
-                Button(onClick={hangup()},shape=CircleShape,colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error)){
+                Button(onClick={hangup()},shape=CircleShape,colors=ButtonDefaults.buttonColors(containerColor=Color(0xFFBE233B),contentColor=Color.White)){
+                    Icon(Icons.Filled.CallEnd,null)
+                    Spacer(Modifier.width(8.dp))
                     Text("End call")
                 }
             }
@@ -235,5 +243,16 @@ private fun Feed(peer:DirectPeer,track:VideoTrack,self:Boolean,modifier:Modifier
                 track.addSink(this)
             }
         },onRelease={view->runCatching{track.removeSink(view)};view.release()})
+    }
+}
+
+@Composable
+private fun CallControl(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,active:Boolean,action:()->Unit){
+    val cs=MaterialTheme.colorScheme
+    Column(Modifier.widthIn(min=72.dp).clickable(onClick=action).padding(horizontal=5.dp),
+        horizontalAlignment=Alignment.CenterHorizontally){
+        Icon(icon,null,Modifier.size(52.dp).background(if(active)cs.onSurface else cs.surfaceVariant,CircleShape).padding(13.dp),
+            tint=if(active)cs.surface else cs.onSurfaceVariant)
+        Text(label,fontSize=13.sp)
     }
 }

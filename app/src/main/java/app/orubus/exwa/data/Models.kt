@@ -85,6 +85,7 @@ object Json {
                     status = o.optString("status", "sent"),
                     meta = o.optString("meta"),
                     sender = o.optString("sender"),
+                    senderName = o.optString("senderName"),
                     edited = o.optBoolean("edited"),
                     reactions = o.optString("reactions")
                 )
@@ -100,7 +101,7 @@ object Json {
         body = app.orubus.exwa.call.CallWire.display(data.optString("body")),
         kind = data.optString("kind", "text"),
         deleted = data.optBoolean("deleted"),
-        viewOnce = data.optBoolean("viewOnce"),
+        viewOnce = data.optBoolean("viewOnce") || data.optString("kind")=="view_once",
         status = data.optString("status", "sent"),
         meta = data.optString("meta"),
         sender = data.optString("sender"),
@@ -110,6 +111,20 @@ object Json {
 }
 
 object TimeFmt {
+    fun inbox(ts:Long, now:Long=System.currentTimeMillis()):String {
+        if(ts<=0L)return ""
+        val day=java.util.Calendar.getInstance().apply{
+            timeInMillis=now
+            set(java.util.Calendar.HOUR_OF_DAY,0);set(java.util.Calendar.MINUTE,0)
+            set(java.util.Calendar.SECOND,0);set(java.util.Calendar.MILLISECOND,0)
+        }
+        if(ts>=day.timeInMillis)return android.text.format.DateFormat.format("h:mm a",ts).toString()
+        day.add(java.util.Calendar.DAY_OF_MONTH,-1)
+        if(ts>=day.timeInMillis)return "Yesterday"
+        day.add(java.util.Calendar.DAY_OF_MONTH,-5)
+        return android.text.format.DateFormat.format(if(ts>=day.timeInMillis)"EEEE" else "dd/MM/yy",ts).toString()
+    }
+
     fun short(ts: Long): String {
         if (ts <= 0) return ""
         val now = System.currentTimeMillis()

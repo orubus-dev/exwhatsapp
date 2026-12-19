@@ -43,7 +43,14 @@ pub fn decode_message_node(node: &Node, me_jid: &str) -> Option<MsgRef> {
     let recipient = node.attr("recipient").unwrap_or("");
     let is_group = from.ends_with("@g.us");
     let is_broadcast = from.ends_with("@broadcast") && from != "status@broadcast";
-    let is_status = from == "status@broadcast";
+    let direct_status = node.tag == "status" && from != "status@broadcast";
+    if node.tag=="status" && (node.attr("id").unwrap_or("").is_empty() ||
+        node.attr("category")==Some("peer") ||
+        node.child("meta").and_then(|m|m.attr("is_group_status"))==Some("true") ||
+        direct_status && (!recipient.is_empty() || !crate::session::valid_status_sender(from))) {
+        return None;
+    }
+    let is_status = from == "status@broadcast" || direct_status;
 
     if is_group || is_broadcast {
         let author = participant.to_string();
@@ -61,7 +68,8 @@ pub fn decode_message_node(node: &Node, me_jid: &str) -> Option<MsgRef> {
     }
 
     if is_status {
-        let author = participant.to_string();
+        let author = if direct_status {from} else {participant}.to_string();
+        if !crate::session::valid_status_sender(&author) {return None;}
         let from_me = !me_jid.is_empty() && !author.is_empty() && same_user(&author, me_jid);
         if author.is_empty() || from_me {
             return None; // own status echo — nothing to show
@@ -159,9 +167,58 @@ fn unwrap_message(m: &proto::Message, depth: usize, once: &mut bool) -> proto::M
     m.clone()
 }
 
+pub fn extract_status(m: &proto::Message) -> Extracted {
+    extract_message(m)
+}
+
+fn preview_meta(e:&mut Extracted, preview:Option<&Vec<u8>>, width:Option<u32>, height:Option<u32>) {
+    if e.view_once {return;}
+    if let Some(bytes)=preview.filter(|b|b.len()<=32768 && b.starts_with(&[0xff,0xd8])) {
+        e.meta["thumbnail"]=json!(b64(bytes));
+    }
+    if let (Some(w @ 1..=65535),Some(h @ 1..=65535))=(width,height) {
+        e.meta["width"]=json!(w);
+        e.meta["height"]=json!(h);
+    }
+}
+
+#[test]
+fn inline_video_has_preview_without_exposing_view_once() {
+    let mut msg=proto::Message::default();
+    msg.video_message=Some(proto::VideoMessage{
+        width:Some(720),height:Some(1280),seconds:Some(12),
+        jpeg_thumbnail:Some(vec![255,216,255,217]),..Default::default()
+    });
+    let data=extract_message(&msg);
+    assert!(data.meta["thumbnail"].is_string());
+    assert_eq!(data.meta["width"],720);
+    assert_eq!(data.meta["height"],1280);
+    assert_eq!(data.meta["seconds"],12);
+    msg.video_message.as_mut().unwrap().view_once=Some(true);
+    assert!(extract_message(&msg).meta["thumbnail"].is_null());
+}
+
+#[test]
+fn status_thumbnail_is_bounded_and_private() {
+    let mut msg = proto::Message::default();
+    msg.image_message = Some(proto::ImageMessage {
+        jpeg_thumbnail: Some(vec![255,216,255,217]), ..Default::default()
+    });
+    assert!(extract_status(&msg).meta["thumbnail"].is_string());
+    assert!(extract_message(&msg).meta["thumbnail"].is_string());
+    msg.image_message.as_mut().unwrap().view_once = Some(true);
+    assert!(extract_status(&msg).meta["thumbnail"].is_null());
+    let image = msg.image_message.as_mut().unwrap();
+    image.view_once = Some(false);
+    image.jpeg_thumbnail.as_mut().unwrap().resize(32769, 1);
+    assert!(extract_status(&msg).meta["thumbnail"].is_null());
+}
+
 pub fn extract_message(m: &proto::Message) -> Extracted {
     let mut view_once = false;
     let m = unwrap_message(m, 0, &mut view_once);
+    view_once |= m.image_message.as_ref().and_then(|v|v.view_once).unwrap_or(false)
+        || m.video_message.as_ref().and_then(|v|v.view_once).unwrap_or(false);
     let mut e = Extracted {
         view_once,
         body: String::new(),
@@ -176,6 +233,22 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     if view_once {
         e.kind = "view_once".into();
         return e;
+    }
+    let context=m.extended_text_message.as_ref().and_then(|v|v.context_info.as_deref())
+        .or_else(||m.image_message.as_ref().and_then(|v|v.context_info.as_deref()))
+        .or_else(||m.video_message.as_ref().and_then(|v|v.context_info.as_deref()))
+        .or_else(||m.audio_message.as_ref().and_then(|v|v.context_info.as_deref()))
+        .or_else(||m.document_message.as_ref().and_then(|v|v.context_info.as_deref()))
+        .or_else(||m.sticker_message.as_ref().and_then(|v|v.context_info.as_deref()));
+    if let Some(ctx)=context {
+        if let Some(id)=ctx.stanza_id.as_deref().filter(|id|!id.is_empty()){
+            let mut quote=json!({"stanzaId":id,"participant":ctx.participant.as_deref().unwrap_or("")});
+            if ctx.remote_jid.as_deref()==Some("status@broadcast"){quote["status"]=json!(true);}
+            e.meta["quoted"]=quote;
+        }
+    }
+    if let Some(seconds)=context.and_then(|c|c.expiration).filter(|v|matches!(v,86400|604800|7776000)){
+        e.meta["expiration"]=json!(seconds);
     }
     if let Some(skd) = &m.sender_key_distribution_message {
         e.skd = skd.distribution.as_deref()
@@ -206,37 +279,33 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     }
     if let Some(t) = &m.extended_text_message {
         e.body = t.text.clone().unwrap_or_default();
-        if let Some(ctx) = &t.context_info {
-            if let Some(id) = &ctx.stanza_id {
-                if !id.is_empty() {
-                    e.meta["quoted"] = json!({
-                        "stanzaId": id,
-                        "participant": ctx.participant.clone().unwrap_or_default(),
-                    });
-                }
-            }
-        }
         return e;
     }
     if let Some(im) = &m.image_message {
         e.kind = "image".into();
         e.body = im.caption.clone().unwrap_or_default();
         e.meta["mimetype"] = json!(im.mimetype.clone().unwrap_or_default());
+        e.meta["fileLength"]=json!(im.file_length.unwrap_or_default());
         e.meta["mediaKey"] = json!(b64(&im.media_key.clone().unwrap_or_default()));
         e.meta["directPath"] = json!(im.direct_path.clone().unwrap_or_default());
+        preview_meta(&mut e,im.jpeg_thumbnail.as_ref(),im.width,im.height);
         return e;
     }
     if let Some(v) = &m.video_message {
         e.kind = "video".into();
         e.body = v.caption.clone().unwrap_or_default();
         e.meta["mimetype"] = json!(v.mimetype.clone().unwrap_or_default());
+        e.meta["fileLength"]=json!(v.file_length.unwrap_or_default());
         e.meta["mediaKey"] = json!(b64(&v.media_key.clone().unwrap_or_default()));
         e.meta["directPath"] = json!(v.direct_path.clone().unwrap_or_default());
+        preview_meta(&mut e,v.jpeg_thumbnail.as_ref(),v.width,v.height);
+        e.meta["seconds"]=json!(v.seconds.unwrap_or_default());
         return e;
     }
     if let Some(a) = &m.audio_message {
         e.kind = if a.ptt.unwrap_or(false) { "ptt" } else { "audio" }.into();
         e.meta["mimetype"] = json!(a.mimetype.clone().unwrap_or_default());
+        e.meta["fileLength"]=json!(a.file_length.unwrap_or_default());
         e.meta["seconds"] = json!(a.seconds.unwrap_or(0));
         e.meta["mediaKey"] = json!(b64(&a.media_key.clone().unwrap_or_default()));
         e.meta["directPath"] = json!(a.direct_path.clone().unwrap_or_default());
@@ -254,7 +323,9 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     }
     if let Some(s) = &m.sticker_message {
         e.kind = "sticker".into();
+        if let Some(hash)=&s.file_sha256 {e.meta["digest"]=json!(hex::encode(hash));}
         e.meta["mimetype"] = json!(s.mimetype.clone().unwrap_or_default());
+        e.meta["fileLength"]=json!(s.file_length.unwrap_or_default());
         e.meta["mediaKey"] = json!(b64(&s.media_key.clone().unwrap_or_default()));
         e.meta["directPath"] = json!(s.direct_path.clone().unwrap_or_default());
         return e;
@@ -442,6 +513,7 @@ pub fn build_receipt(chat: &str, msg_id: &str, author: &str, rtype: &str) -> Nod
     if !rtype.is_empty() {
         attrs.push(("type", rtype));
     }
+    if chat=="status@broadcast" {attrs.push(("class","status"));}
     let stamp = (now_millis() / 1000).to_string();
     if rtype == "read" { attrs.push(("t",&stamp)); }
     if (chat.ends_with("@g.us") || chat.ends_with("@broadcast")) && author != chat && !author.is_empty() {
@@ -449,4 +521,20 @@ pub fn build_receipt(chat: &str, msg_id: &str, author: &str, rtype: &str) -> Nod
     }
     let receipt = Node::new("receipt", attrs);
     receipt
+}
+
+#[test]
+fn attachment_replies_retain_only_the_quote_reference(){
+    let mut photo=proto::ImageMessage{context_info:Some(Box::new(proto::ContextInfo{
+        stanza_id:Some("original".into()),participant:Some("23@lid".into()),
+        quoted_message:Some(Box::new(proto::Message{conversation:Some("private".into()),..Default::default()})),
+        ..Default::default()
+    })),..Default::default()};
+    let msg=proto::Message{image_message:Some(photo.clone()),..Default::default()};
+    let parsed=extract_message(&msg);
+    assert_eq!(parsed.meta["quoted"]["stanzaId"],"original");
+    assert!(!parsed.meta.to_string().contains("private"));
+    photo.view_once=Some(true);
+    let once=proto::Message{image_message:Some(photo),..Default::default()};
+    assert!(extract_message(&once).meta["quoted"].is_null());
 }

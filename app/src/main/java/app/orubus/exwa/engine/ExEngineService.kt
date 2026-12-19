@@ -148,6 +148,15 @@ open class ExEngineService : Service() {
                     CoreBus.writeEnginePort(this@ExEngineService, port, ipcKey)
                     val socket = ExwaSocket(port, ipcKey)
                     CoreBus.attach(socket)
+                    scope.launch { app.orubus.exwa.ui.screens.collectStickers(applicationContext) }
+                    scope.launch { app.orubus.exwa.data.StatusQueue(applicationContext).use{it.runEngine()} }
+                    scope.launch { app.orubus.exwa.data.Outbox(applicationContext).use{it.runEngine()} }
+                    scope.launch {
+                        while(true){
+                            runCatching{CoreBus.request("messages.expire")}
+                            kotlinx.coroutines.delay(30000L)
+                        }
+                    }
                     _state.value = EngineState.RUNNING
                     // Apply changes even if Settings closes before the socket is ready.
                     ExwaPrefs(applicationContext).deliveryPrivacy.distinctUntilChanged().collectLatest { flags ->
@@ -158,6 +167,8 @@ open class ExEngineService : Service() {
                                     .put("hideReadReceipts", flags.hideReceipts)
                                     .put("ghostLastSeen",flags.presence)
                                     .put("inactiveReceipts",flags.inactive)
+                                    .put("selectiveReceipts",flags.selective)
+                                    .put("receiptChats",JSONObject(flags.receiptChats))
                                     .put("keep_status",flags.keepStatus)
                                     .put("anonymous_status",flags.anonymous)
                                     .put("hide_typing",flags.hideTyping)

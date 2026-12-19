@@ -181,6 +181,12 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             Ok(json!({ "messages": arr }))
         }
 
+        "messages.expire" => {
+            let ids=shared.db.lock().unwrap().expire(crate::pipeline::now_millis()).map_err(|_|"Store")?;
+            for (id,chat) in &ids {shared.emit("message.expired",json!({"id":id,"chatId":chat}));}
+            if !ids.is_empty(){shared.emit("chats.updated",json!({}));}
+            Ok(json!({"expired":ids.len()}))
+        }
         "messages.voice" => {
             let chat = params.get("to").and_then(|v| v.as_str()).unwrap_or("");
             let seconds = params.get("seconds").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -197,7 +203,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if to.is_empty() || text.is_empty() {
                 return Err("Bad request".into());
             }
-            crate::session::send_text(shared, to, text).await
+            crate::session::send_text(shared, to, text,params["expiration"].as_u64().unwrap_or(0) as u32).await
         }
 
         "messages.reply" => {
@@ -209,7 +215,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if to.is_empty() || text.is_empty() || qid.is_empty() {
                 return Err("Bad request".into());
             }
-            crate::session::send_reply(shared, to, text, qid, qauthor, qbody).await
+            crate::session::send_reply(shared, to, text, qid, qauthor, qbody,params["expiration"].as_u64().unwrap_or(0) as u32).await
         }
 
         "messages.revoke" => {
@@ -245,7 +251,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
         }
         "chat.activity" => {
             let chat = params["chatId"].as_str().unwrap_or("");
-            let flags = *shared.privacy.read().unwrap();
+            let flags = shared.privacy.read().unwrap().clone();
             let state = match params["state"].as_str() {
                 Some("typing") if !flags.hide_typing => crate::proto::Node::new("composing",vec![]),
                 Some("recording") if !flags.hide_recording => crate::proto::Node::new("composing",vec![("media","audio")]),
@@ -262,7 +268,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             Ok(json!({"shared":true}))
         }
         "messages.played" | "status.viewed" => {
-            let flags = *shared.privacy.read().unwrap();
+            let flags = shared.privacy.read().unwrap().clone();
             let story = method == "status.viewed";
             if if story { flags.anonymous_status } else { flags.hide_played } {
                 return Ok(json!({"shared":false}));
@@ -293,7 +299,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
                 }
                 db.mark_chat_read(chat).map_err(|_| "Store".to_string())?;
             }
-            if !shared.privacy.read().unwrap().hide_read_receipts && params["private"].as_bool()==Some(false) {
+            if shared.privacy.read().unwrap().reads_for(chat) && params["private"].as_bool()==Some(false) {
                 for (author, list) in by_author {
                     crate::session::send_read_receipts(shared, chat, &author, list).await?;
                 }
@@ -403,9 +409,11 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
 
         "status.list" => {
             let db = shared.db.lock().unwrap();
-            let msgs = db.messages_of_kind("status", 200).map_err(|_| "Store".to_string())?;
+            let offset=params["offset"].as_i64().unwrap_or(0).max(0);
+            let msgs=db.status_page(crate::pipeline::now_millis(),offset).map_err(|_|"Store".to_string())?;
+            let more=msgs.len()==64;
             let arr: Vec<Value> = msgs.iter().map(Value::from).collect();
-            Ok(json!({ "statuses": arr }))
+            Ok(json!({ "statuses": arr,"more":more }))
         }
 
         "session.info" => {
@@ -424,7 +432,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
         }
 
         "privacy.set" => {
-            let mut flags = *shared.privacy.read().unwrap();
+            let mut flags = shared.privacy.read().unwrap().clone();
             if let Some(v) = params.get("hide_recording").and_then(|x| x.as_bool()) {
                 flags.hide_recording = v;
             }
@@ -449,6 +457,19 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if let Some(v) = params.get("hideReadReceipts").and_then(|x| x.as_bool()) {
                 flags.hide_read_receipts = v;
             }
+            if let Some(enabled) = params.get("selectiveReceipts").and_then(Value::as_bool) {
+                flags.receipt_chats = if enabled {
+                    let mut chats = std::collections::BTreeMap::new();
+                    for (jid, mode) in params["receiptChats"].as_object().ok_or("Missing contacts")? {
+                        if !(jid=="*" || crate::session::presence_address(jid)) ||
+                            !matches!(mode.as_str(), Some("read" | "delivery" | "quiet" | "inactive")) {
+                            return Err("Bad chat receipt".into());
+                        }
+                        chats.insert(jid.clone(), mode.as_str().unwrap().to_owned());
+                    }
+                    Some(chats)
+                } else { None };
+            }
             if let Some(v)=params.get("inactiveReceipts").and_then(|x|x.as_bool()) {
                 flags.inactive_receipts=v;
             }
@@ -462,7 +483,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
                 flags.sticker_sound = v;
             }
             let changed = shared.privacy.read().unwrap().ghost_last_seen != flags.ghost_last_seen;
-            *shared.privacy.write().unwrap() = flags;
+            *shared.privacy.write().unwrap() = flags.clone();
             shared
                 .db
                 .lock()
@@ -474,16 +495,17 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             }
             shared.emit(
                 "privacy.updated",
-                serde_json::to_value(flags).unwrap_or_default(),
+                serde_json::to_value(&flags).unwrap_or_default(),
             );
             serde_json::to_value(flags).map_err(|_| "Store".to_string())
         }
 
         "privacy.get" => {
-            serde_json::to_value(*shared.privacy.read().unwrap()).map_err(|_| "Store".to_string())
+            serde_json::to_value(shared.privacy.read().unwrap().clone()).map_err(|_| "Store".to_string())
         }
 
-        "status.post" => Err("Confirm status posting in WhatsApp".into()),
+        "status.check" => crate::session::status_check(shared,&params).await,
+        "status.post" | "messages.media" => crate::session::compose(shared,&params,method=="status.post").await,
 
         "status.plan" => {
             let text = params.get("text").and_then(|t| t.as_str()).unwrap_or("");

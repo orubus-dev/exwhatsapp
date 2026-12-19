@@ -1,5 +1,17 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -82,7 +94,7 @@ import org.json.JSONObject
  * exwa control surface (privacy, accent, theme, engine, OTA).
  */
 @Composable
-fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat: (String) -> Unit, privateChats:()->Unit, onBack: () -> Unit) {
+fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat: (String) -> Unit, privateChats:()->Unit, nested:(Boolean)->Unit={}, onPhoto:(String)->Unit={},openResult:(String,String)->Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -120,9 +132,12 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         granted = ctx.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
     }
+    LaunchedEffect(featureOpen) { nested(featureOpen != null) }
+    LaunchedEffect(profPic) { if(profPic.isNotBlank()) onPhoto(profPic) }
     if (featureOpen != null) {
         androidx.activity.compose.BackHandler { featureOpen = null }
         when (featureOpen) {
+            "receipts" -> ReceiptSettings(prefs,chats){featureOpen=null}
             "ai" -> AiSettings(prefs) { featureOpen = null }
             "studio" -> app.orubus.exwa.features.Studio(options?.on("compress",default=true)==true,options?.on("soundClip",default=true)==true) {featureOpen=null}
             "tools" -> app.orubus.exwa.features.ToolSettings(prefs) { featureOpen = null }
@@ -140,7 +155,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             "reminders" -> app.orubus.exwa.features.RemindersScreen(featureStore) { featureOpen = null }
             "notes" -> app.orubus.exwa.features.NotesScreen(featureStore) { featureOpen = null }
             "labels" -> app.orubus.exwa.features.LabelsScreen(featureStore) { featureOpen = null }
-            "search" -> app.orubus.exwa.features.SearchScreen(chats, openChat) { featureOpen = null }
+            "search" -> app.orubus.exwa.features.SearchScreen(chats, openChat, { featureOpen = null }, onMatch=openResult)
             "export" -> app.orubus.exwa.features.ExportScreen { featureOpen = null }
             "automation" -> app.orubus.exwa.features.AutomationScreen(featureStore, prefs) { featureOpen = null }
             "gallery" -> app.orubus.exwa.features.MediaGalleryScreen { featureOpen = null }
@@ -181,221 +196,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
         }
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize().systemBarsPadding(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        item { ExwaTopBar("Settings", onBack = onBack) }
-        item {
-            InfoCard {
-                CardRow(Icons.Filled.Palette,"Switch account","Account "+app.orubus.exwa.Accounts.slot+" · Add or switch without logging out"){accounts=true}
-                CardRow(Icons.Filled.Palette,"Customize exwa","Chat tools, calls, media and motion") { featureOpen="tools" }
-                Divider()
-                if(options?.on("studio",default=true)==true) {
-                    CardRow(Icons.Filled.Palette,"Media studio","Photos, video, collages and documents") {featureOpen="studio"}
-                    Divider()
-                }
-                CardRow(Icons.Filled.AutoAwesome, "Orubus AI", "Guest chat, privacy and guidelines") { featureOpen = "ai" }
-                Divider()
-                CardRow(Icons.Filled.Palette, "Chat wallpaper", wallpaper, expanded == "wallpaper") {
-                    expanded = if (expanded == "wallpaper") null else "wallpaper"
-                }
-                if (expanded == "wallpaper") {
-                    for (name in listOf("Default", "Lagoon", "Dusk", "Graphite")) {
-                        CardRow(Icons.Filled.Palette, name, if (name == wallpaper) "Selected" else null) {
-                            scope.launch { prefs.setWallpaper(name) }
-                        }
-                    }
-                }
-            }
-        }
-
-        // ---- 0.2.0 feature matrix hub ---------------------------------------
-        item {
-            val p = LocalPal.current
-            val hub = listOf(
-                Triple("vault", "Hidden Chat Vault", "PIN protection"),
-                Triple("privacy", "Privacy Hub", "lock · previews · DND · profiles"),
-                Triple("automation", "Automation", "workflows · focus · logs"),
-                Triple("reminders", "Reminders", "never miss the follow-up"),
-                Triple("notes", "Notes & Labels", "private notes, contact labels"),
-                Triple("gallery", "Media & Storage", "gallery · analyser · duplicates"),
-                Triple("export", "Export chat", "save or share a conversation"),
-            )
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(p.surface)
-                    .glassPanel(
-                        RoundedCornerShape(22.dp),
-                        dark = p.dark,
-                        intensity = 0.68f,
-                        blur = 14.dp,
-                        edgeWidth = 9.dp,
-                        distort = 7.dp
-                    )
-                    .background(p.surfaceHi.copy(alpha = 0.85f))
-                    .padding(vertical = 6.dp)
-            ) {
-                hub.forEach { (id, title, subtitle) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { featureOpen = id }
-                            .padding(horizontal = 16.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = p.text)
-                            Text(subtitle, fontSize = 11.5.sp, color = p.textDim)
-                        }
-                        Text("›", fontSize = 18.sp, color = p.textDim)
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-
-        // ---- avatar + name + linked device ---------------------------------
-        item {
-            Spacer(Modifier.height(14.dp))
-            val p = LocalPal.current
-            val ring = MaterialTheme.colorScheme.onSurfaceVariant
-            Box(
-                Modifier
-                    .size(122.dp)
-                    .drawBehind {
-                        drawCircle(
-                            color = ring.copy(alpha = 0.5f),
-                            radius = size.minDimension / 2f,
-                            style = Stroke(width = 1.5.dp.toPx())
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Avatar(
-                    if (profName.isNotBlank()) profName
-                    else phone.trimStart('+').takeLast(2).ifBlank { "exwa" },
-                    size = 112.dp,
-                    imageUrl = profPic
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            // the number is stored WITH its leading + — formatting adds
-            // nothing (the "++234…" double-plus bug is fixed for good)
-            val shownNumber = phone.trimStart('+').ifBlank {
-                profJid.substringBefore('@').ifBlank { "" }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    when {
-                        profName.isNotBlank() -> profName
-                        shownNumber.isNotBlank() -> "+$shownNumber"
-                        else -> "exwa"
-                    },
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    Icons.Filled.ExpandMore, "details",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            if (profName.isNotBlank() && shownNumber.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "+$shownNumber",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "This is a linked device. ",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "Learn more",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(Modifier.height(20.dp))
-        }
-
-        item {
-            InfoCard {
-                val t = totals
-                val details = if (t == null) "History counts unavailable" else
-                    "${t.chats} chats · ${t.messages} displayable messages\n${t.archived} archived · ${t.empty} without history"
-                Text(details + if (summary.startsWith("Partial")) "\nPartial transfer" else "",
-                    modifier = Modifier.padding(18.dp), color = LocalPal.current.textDim, fontSize = 14.sp)
-                Divider()
-                CardRow(Icons.Filled.ChatBubble, if (granted) "Contact names enabled" else "Use saved contact names",
-                    "Match shared phone numbers on this device") {
-                    if (granted) ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        android.net.Uri.parse("package:" + ctx.packageName)))
-                    else askContacts.launch(permission)
-                }
-            }
-        }
-        // ---- card: settings -------------------------------------------------
-        item {
-            InfoCard {
-                CardRow(Icons.Filled.Key, "Linked devices") { featureOpen = "sessions" }
-                Divider()
-                CardRow(Icons.Filled.Lock, "Privacy", "every privacy control in one page") {
-                    featureOpen = "privacy"
-                }
-                Divider()
-                CardRow(Icons.Filled.Lock,"Hidden chats","Unlock with your screen lock",onClick=privateChats)
-                Divider()
-                CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "search" }
-                Divider()
-                CardRow(Icons.Filled.Palette, "Appearance", expandable = expanded == "appearance") {
-                    expanded = if (expanded == "appearance") null else "appearance"
-                }
-                Divider()
-                ToggleRow("Status alerts", "Notify me about new status updates", statusAlerts) { value ->
-                    scope.launch { prefs.setStatusAlerts(value) }
-                }
-                Divider()
-                CardRow(Icons.Filled.Notifications, "Notifications", subtitle = "Messages, calls and status updates") {
-                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName))
-                }
-                Divider()
-                CardRow(Icons.Filled.Storage, "Storage and data") { featureOpen = "storage" }
-                Divider()
-                CardRow(Icons.Filled.Memory, "ex engine", subtitle = engineInfo) { featureOpen = "dashboard" }
-                Divider()
-                CardRow(Icons.Filled.Archive, "Updates", subtitle = if (otaStatus.isBlank()) "v" + BuildConfig.VERSION_NAME else otaStatus) {
-                    otaStatus = "checking…"
-                    scope.launch {
-                        val m = OtaManager.check()
-                        otaStatus = if (m == null) "already on the latest build"
-                        else "update available: v${m.version} · downloading…"
-                        if (m != null) runCatching { OtaManager.installLatest(ctx, m) }
-                    }
-                }
-                Divider()
-                CardRow(Icons.Filled.Logout, "Log out", subtitle = "unlink this device", danger = true) {
-                    logoutAsk = true
-                }
-            }
-        }
-
-        // ---- logout confirmation ---------------------------------------------
         if (logoutAsk) {
-            item {
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { logoutAsk = false },
                     title = { Text("Log out of this account?") },
@@ -445,11 +246,105 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                     titleContentColor = MaterialTheme.colorScheme.onSurface,
                     textContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
         }
 
-        // ---- expanded: appearance (real) --------------------------------------
+    val list=androidx.compose.foundation.lazy.rememberLazyListState()
+    val number=phone.trimStart('+').ifBlank { app.orubus.exwa.data.HistoryReader.number(profJid)?.trimStart('+').orEmpty() }
+    val title=profName.ifBlank { if(number.isBlank()) "You" else "+$number" }
+    var showingProfile by remember {mutableStateOf(false)}
+    if(showingProfile)FullPage({showingProfile=false}) {
+        val palette=LocalPal.current
+        Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()),
+            horizontalAlignment=Alignment.CenterHorizontally) {
+            ExwaTopBar("Profile",onBack={showingProfile=false})
+            Box(Modifier.padding(vertical=16.dp)){ Avatar(title,180.dp,imageUrl=profPic) }
+            InfoCard {
+                Column(Modifier.fillMaxWidth().padding(18.dp)){
+                    Text("Name",color=palette.textDim,fontSize=14.sp)
+                    Text(profName.ifBlank{"Unavailable"},fontSize=18.sp)
+                    Spacer(Modifier.height(18.dp))
+                    Text("Phone",color=palette.textDim,fontSize=14.sp)
+                    Text(if(number.isBlank())"Unavailable" else "+$number",fontSize=18.sp)
+                }
+            }
+            internationalNumber("+"+number)?.let {digits->
+                val link="https://wa.me/"+digits
+                var showCode by remember(link){mutableStateOf(false)}
+                androidx.compose.material3.TextButton(onClick={showCode=!showCode}){
+                    Text(if(showCode)"Hide contact code" else "Show my contact QR code")
+                }
+                if(showCode) {
+                    val code by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null,link) {
+                        value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default){contactCode(link)}
+                    }
+                    code?.let{Image(it.asImageBitmap(),"QR code for your public chat link",
+                        Modifier.size(200.dp))}
+                    Text("Anyone with this link can see your phone number and start a chat.",
+                        Modifier.padding(horizontal=22.dp),color=palette.textDim,fontSize=14.sp)
+                    androidx.compose.material3.TextButton(onClick={shareText(ctx,link)}){Text("Share contact link")}
+                }
+            }
+            Text("Linked profile · read only",Modifier.padding(22.dp),color=palette.textDim,fontSize=15.sp)
+        }
+    }
+    var searchSettings by remember {mutableStateOf(false)}
+    if(searchSettings)FullPage({searchSettings=false}) {
+        var term by remember {mutableStateOf("")}
+        val links=listOf("Profile" to "profile","Switch account" to "account","Search chat history" to "search",
+            "Appearance and theme" to "appearance","Chat wallpaper" to "wallpaper","Storage and data" to "storage",
+            "Chat receipts" to "receipts","Privacy" to "privacy","Linked devices" to "sessions","Customize exwa" to "tools",
+            "Orubus AI" to "ai","Permissions" to "permissions","Media gallery" to "gallery",
+            "Notes" to "notes","Reminders" to "reminders")
+        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal=16.dp)) {
+            ExwaTopBar("Settings",onBack={searchSettings=false})
+            androidx.compose.material3.OutlinedTextField(term,{term=it.take(80)},singleLine=true,
+                placeholder={Text("Search settings")},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp))
+            val found=links.filter{it.first.contains(term.trim(),true)}
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                if(found.isEmpty())Text("No matching settings",Modifier.padding(16.dp))
+                found.forEach { (label,key)->
+                    Text(label,Modifier.fillMaxWidth().clickable {
+                        searchSettings=false
+                        when(key) {
+                            "account"->accounts=true
+                            "profile"->showingProfile=true
+                            "appearance","wallpaper"->{expanded=key}
+                            else->featureOpen=key
+                        }
+                    }.padding(horizontal=8.dp,vertical=15.dp),fontSize=17.sp)
+                }
+            }
+        }
+    }
+    if(expanded!=null) FullPage({expanded=null}){
+        Column(Modifier.fillMaxSize().systemBarsPadding()){
+            app.orubus.exwa.ui.components.ExwaTopBar(if(expanded=="appearance")"Appearance" else "Chat wallpaper",onBack={expanded=null})
+            LazyColumn(Modifier.fillMaxWidth().padding(horizontal=14.dp),contentPadding=androidx.compose.foundation.layout.PaddingValues(bottom=32.dp)){
         if (expanded == "appearance") {
+            item {
+                val ios=options?.get("interface")=="ios"
+                Text("Interface",Modifier.padding(start=16.dp,top=12.dp,bottom=8.dp),color=LocalPal.current.textDim,fontSize=14.sp)
+                InfoCard{
+                    listOf("exwa" to "ExWhatsApp UI","ios" to "iOS WhatsApp UI").forEach{(key,label)->
+                        val active=ios==(key=="ios")
+                        Row(Modifier.fillMaxWidth().clickable{scope.launch{prefs.saveOption("interface",key)}}.padding(16.dp),
+                            verticalAlignment=Alignment.CenterVertically){
+                            Column(Modifier.weight(1f)){
+                                Text(label,fontSize=16.sp,fontWeight=FontWeight.Medium)
+                                Text(if(key=="ios")"Swipe the left dock to see You · Orubus on the right" else "Default · Fixed tabs, Inbox and settings gear",fontSize=13.sp,color=LocalPal.current.textDim)
+                            }
+                            if(active)Icon(Icons.Filled.Check,"Selected",tint=MaterialTheme.colorScheme.primary)
+                        }
+                        if(key=="exwa")Divider()
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                InfoCard{
+                    ToggleRow("Save incoming stickers","Automatically add stickers to your library",options?.on("autoStickers",default=true)?:true){
+                        scope.launch{prefs.option("autoStickers",it)}
+                    }
+                }
+            }
             item {
                 Spacer(Modifier.height(14.dp))
                 InfoCard {
@@ -538,6 +433,203 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             }
         }
 
+                item{
+                    if(expanded=="appearance"){
+                        Spacer(Modifier.height(16.dp))
+                        InfoCard{
+                            val shape=options?.get("shape").orEmpty().ifBlank{if(options?.on("round")==true)"Round" else "Classic"}
+                            val scale=options?.get("bubbleScale").orEmpty().ifBlank{"Standard"}
+                            val composerKey=options?.composerKey() ?: "rightControls"
+                            val right=options?.rightComposer()==true
+                            val corner=when(shape){"Square"->5;"Round"->23;else->14}
+                            val size=when(scale){"Small"->14;"Large"->19;else->16}
+                            Row(Modifier.fillMaxWidth().padding(14.dp),horizontalArrangement=Arrangement.End){
+                                Text("How does this look?",Modifier.background(LocalPal.current.bubbleOut,RoundedCornerShape(corner.dp))
+                                    .padding(14.dp),fontSize=size.sp,color=LocalPal.current.text)
+                            }
+                            CardRow(Icons.Filled.ChatBubble,"Bubble shape",shape){
+                                scope.launch{prefs.option("shape",when(shape){"Classic"->"Round";"Round"->"Square";else->"Classic"})}
+                            }
+                            CardRow(Icons.Filled.FormatSize,"Message size",scale){
+                                scope.launch{prefs.option("bubbleScale",when(scale){"Small"->"Standard";"Standard"->"Large";else->"Small"})}
+                            }
+                            CardRow(Icons.Filled.Tune,"Composer controls",if(right)"All on right" else if(composerKey=="iosRightControls")"Plus on left" else "Split"){
+                                scope.launch{prefs.option(composerKey,!right)}
+                            }
+                            app.orubus.exwa.features.OptionRow(prefs,"hideStatusBar","Immersive view","Swipe from an edge to reveal system controls.",true)
+                            CardRow(Icons.Filled.Wallpaper,"Chat wallpaper",wallpaper){expanded="wallpaper"}
+                        }
+                    }else InfoCard{
+                if (expanded == "wallpaper") {
+                    for (name in listOf("Default", "Lagoon", "Dusk", "Graphite")) {
+                        CardRow(Icons.Filled.Palette, name, if (name == wallpaper) "Selected" else null) {
+                            scope.launch { prefs.setWallpaper(name) }
+                        }
+                    }
+                }
+                    }
+                }
+            }
+        }
+    }
+    LazyColumn(
+        Modifier.fillMaxSize().systemBarsPadding(),
+        state=list,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        item {
+            val palette=LocalPal.current
+            Box(Modifier.fillMaxWidth()){
+            Box(Modifier.fillMaxWidth().height(139.dp).background(if(palette.dark)androidx.compose.ui.graphics.Color(0xFF101010) else androidx.compose.ui.graphics.Color(0xFFF5F0E8))){ChatPattern()}
+            Column(Modifier.fillMaxWidth().padding(bottom=16.dp),
+                horizontalAlignment=Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                    androidx.compose.material3.IconButton(onClick={searchSettings=true}) {Icon(Icons.Filled.Search,"Search settings")}
+                    Spacer(Modifier.weight(1f))
+                    androidx.compose.material3.IconButton(onClick={accounts=true}) {Icon(Icons.Filled.SwitchAccount,"Switch account")}
+                }
+                Spacer(Modifier.height(32.dp))
+                Box(Modifier.clip(CircleShape).background(palette.bg).padding(3.dp).clip(CircleShape).clickable(onClickLabel="View profile") {showingProfile=true}) {Avatar(title,98.dp,imageUrl=profPic)}
+                Spacer(Modifier.height(10.dp))
+                Text(title,Modifier.padding(horizontal=20.dp).clickable{showingProfile=true},fontSize=25.sp,
+                    lineHeight=30.sp,fontWeight=FontWeight.Bold,color=palette.text,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                Text("Account "+app.orubus.exwa.Accounts.slot+(if(number.isNotBlank())" · +$number" else ""),Modifier.clickable{accounts=true}.padding(4.dp),
+                    fontSize=13.sp,color=palette.textDim)
+            }
+            }
+            Text("Settings",Modifier.fillMaxWidth().padding(start=32.dp,bottom=6.dp),color=palette.textDim,fontSize=14.sp)
+
+        }
+        item {
+            InfoCard {
+                CardRow(Icons.Filled.SwitchAccount,"Switch account"){accounts=true}
+                Divider()
+                CardRow(Icons.Filled.Tune,"Customize EXWA") {featureOpen="tools"}
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+        // ---- card: settings -------------------------------------------------
+        item {
+            InfoCard {
+                CardRow(Icons.Filled.Key, "Linked devices") { featureOpen = "sessions" }
+                Divider()
+                CardRow(Icons.Filled.Lock, "Privacy") {
+                    featureOpen = "privacy"
+                }
+                Divider()
+                CardRow(androidx.compose.material.icons.Icons.Filled.DoneAll,"Chat receipts") {featureOpen="receipts"}
+                Divider()
+                CardRow(Icons.Filled.Lock,"Hidden chats",onClick=privateChats)
+                Divider()
+                CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "search" }
+                Divider()
+                CardRow(Icons.Filled.Palette, "Appearance", expandable = expanded == "appearance") {
+                    expanded = if (expanded == "appearance") null else "appearance"
+                }
+                Divider()
+                ToggleRow("Status alerts", "Notify me about new status updates", statusAlerts) { value ->
+                    scope.launch { prefs.setStatusAlerts(value) }
+                }
+                Divider()
+                CardRow(Icons.Filled.Notifications, "Notifications", subtitle = "Messages, calls and status updates") {
+                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+                }
+                Divider()
+                CardRow(Icons.Filled.Storage, "Storage and data") { featureOpen = "storage" }
+                Divider()
+                CardRow(Icons.Filled.Memory, "ex engine", subtitle = engineInfo) { featureOpen = "dashboard" }
+                Divider()
+                CardRow(Icons.Filled.Archive, "Updates", subtitle = if (otaStatus.isBlank()) "v" + BuildConfig.VERSION_NAME else otaStatus) {
+                    otaStatus = "checking…"
+                    scope.launch {
+                        val m = OtaManager.check()
+                        otaStatus = if (m == null) "already on the latest build"
+                        else "update available: v${m.version} · downloading…"
+                        if (m != null) runCatching { OtaManager.installLatest(ctx, m) }
+                    }
+                }
+                Divider()
+                CardRow(Icons.Filled.Logout, "Log out", subtitle = "unlink this device", danger = true) {
+                    logoutAsk = true
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(14.dp)) }
+        item {
+            InfoCard {
+                if(options?.on("studio",default=true)==true) {
+                    CardRow(Icons.Filled.PhotoLibrary,"Media studio","Photos, video, collages and documents") {featureOpen="studio"}
+                    Divider()
+                }
+                CardRow(Icons.Filled.AutoAwesome, "Orubus AI", "Duck.ai and Orubus guest chat") { featureOpen = "ai" }
+                Divider()
+                CardRow(Icons.Filled.Wallpaper, "Chat wallpaper", wallpaper, expanded == "wallpaper") {
+                    expanded = if (expanded == "wallpaper") null else "wallpaper"
+                }
+
+            }
+        }
+
+        // ---- 0.2.0 feature matrix hub ---------------------------------------
+        item {
+            val p = LocalPal.current
+            val hub = listOf(
+                Triple("vault", "Hidden Chat Vault", "PIN protection"),
+                Triple("privacy", "Privacy Hub", "lock · previews · DND · profiles"),
+                Triple("automation", "Automation", "workflows · focus · logs"),
+                Triple("reminders", "Reminders", "never miss the follow-up"),
+                Triple("notes", "Notes & Labels", "private notes, contact labels"),
+                Triple("gallery", "Media & Storage", "gallery · analyser · duplicates"),
+                Triple("export", "Export chat", "save or share a conversation"),
+            )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(p.surface)
+                    .background(p.surfaceHi)
+                    .padding(vertical = 6.dp)
+            ) {
+                hub.forEach { (id, title, subtitle) ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { featureOpen = id }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                            Text(subtitle, fontSize = 11.5.sp, color = p.textDim)
+                        }
+                        Text("›", fontSize = 18.sp, color = p.textDim)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        item {
+            InfoCard {
+                val t = totals
+                val details = if (t == null) "History counts unavailable" else
+                    "${t.chats} chats · ${t.messages} displayable messages\n${t.archived} archived · ${t.empty} without history"
+                Text(details + if (summary.startsWith("Partial")) "\nPartial transfer" else "",
+                    modifier = Modifier.padding(18.dp), color = LocalPal.current.textDim, fontSize = 14.sp)
+                Divider()
+                CardRow(Icons.Filled.ChatBubble, if (granted) "Contact names enabled" else "Use saved contact names",
+                    "Match shared phone numbers on this device") {
+                    if (granted) ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + ctx.packageName)))
+                    else askContacts.launch(permission)
+                }
+            }
+        }
+        // ---- logout confirmation ---------------------------------------------
+        // ---- expanded: appearance (real) --------------------------------------
         item {
             Spacer(Modifier.height(26.dp))
             Text(
@@ -571,7 +663,7 @@ private fun InfoCard(content: @Composable () -> Unit) {
         Modifier
             .padding(horizontal = 18.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(17.dp))
             .background(p.surfaceHi)
             .padding(vertical = 4.dp)
     ) { content() }
@@ -599,23 +691,23 @@ private fun CardRow(
     onClick: () -> Unit
 ) {
     val p = LocalPal.current
-    val rowTint = if (danger) Color(0xFFFF6961) else p.text.copy(alpha = 0.9f)
+    val rowTint = if (danger) MaterialTheme.colorScheme.error else p.text.copy(alpha = 0.9f)
     Row(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, null, tint = rowTint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f)) {
-            Text(label, fontSize = 15.sp, color = rowTint)
+            Text(label, fontSize = 16.sp, lineHeight=21.sp,color = rowTint)
             if (subtitle != null) {
                 Text(
                     subtitle,
                     fontSize = 12.sp,
-                    color = if (danger) Color(0xFFFF6961).copy(alpha = 0.7f) else p.text.copy(alpha = 0.5f)
+                    color = if (danger) MaterialTheme.colorScheme.error else p.textDim
                 )
             }
         }
@@ -675,4 +767,14 @@ private fun AccentSwatch(accent: Accent, selected: Boolean, onClick: () -> Unit)
             }
             .clickable(onClick = onClick)
     )
+}
+
+/** Encodes only a public contact URL. Pairing credentials never enter this function. */
+internal fun contactCode(link:String):android.graphics.Bitmap {
+    require(link.matches(Regex("https://wa[.]me/[1-9][0-9]{6,14}")))
+    val matrix=com.google.zxing.qrcode.QRCodeWriter().encode(link,com.google.zxing.BarcodeFormat.QR_CODE,640,640)
+    val pixels=IntArray(matrix.width*matrix.height){idx->
+        if(matrix[idx%matrix.width,idx/matrix.width])android.graphics.Color.BLACK else android.graphics.Color.WHITE
+    }
+    return android.graphics.Bitmap.createBitmap(pixels,matrix.width,matrix.height,android.graphics.Bitmap.Config.ARGB_8888)
 }

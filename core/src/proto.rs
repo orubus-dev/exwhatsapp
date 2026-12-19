@@ -253,6 +253,8 @@ pub struct HistorySyncConfig {
     pub support_message_association: Option<bool>,
     #[prost(bool, optional, tag = "15")]
     pub support_group_history: Option<bool>,
+    #[prost(bool, optional, tag = "24")]
+    pub support_inline_contacts: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -360,6 +362,8 @@ pub struct UserReceipt {
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ContextInfo {
+    #[prost(uint32, optional, tag = "25")]
+    pub expiration: Option<u32>,
     #[prost(string, optional, tag = "1")]
     pub stanza_id: Option<String>,
     #[prost(string, optional, tag = "2")]
@@ -372,6 +376,8 @@ pub struct ContextInfo {
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ImageMessage {
+    #[prost(bool, optional, tag = "25")]
+    pub view_once: Option<bool>,
     #[prost(string, optional, tag = "1")]
     pub url: Option<String>,
     #[prost(string, optional, tag = "2")]
@@ -502,6 +508,8 @@ pub struct VideoMessage {
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct StickerMessage {
+    #[prost(message, optional, tag = "17")]
+    pub context_info: Option<Box<ContextInfo>>,
     #[prost(string, optional, tag = "1")]
     pub url: Option<String>,
     #[prost(bytes = "vec", optional, tag = "2")]
@@ -746,6 +754,38 @@ pub struct PhoneMapping {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct InlineContact {
+    #[prost(string, optional, tag = "1")]
+    pub pn_jid: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub lid_jid: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    pub full_name: Option<String>,
+    #[prost(string, optional, tag = "4")]
+    pub first_name: Option<String>,
+    #[prost(string, optional, tag = "5")]
+    pub username: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct StickerMetadata {
+    #[prost(bytes = "vec", optional, tag = "2")]
+    pub file_sha256: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub media_key: Option<Vec<u8>>,
+    #[prost(string, optional, tag = "5")]
+    pub mimetype: Option<String>,
+    #[prost(string, optional, tag = "8")]
+    pub direct_path: Option<String>,
+    #[prost(uint64, optional, tag = "9")]
+    pub file_length: Option<u64>,
+    #[prost(int64, optional, tag = "11")]
+    pub sent_at: Option<i64>,
+    #[prost(bool, optional, tag = "12")]
+    pub is_lottie: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct HistorySync {
     #[prost(uint32, optional, tag = "1")]
     pub sync_type: Option<u32>,
@@ -761,6 +801,12 @@ pub struct HistorySync {
     pub pushnames: Vec<Pushname>,
     #[prost(message, repeated, tag = "15")]
     pub phone_mappings: Vec<PhoneMapping>,
+    #[prost(message, repeated, tag = "11")]
+    pub recent_stickers: Vec<StickerMetadata>,
+    #[prost(message, repeated, tag = "20")]
+    pub inline_contacts: Vec<InlineContact>,
+    #[prost(message, repeated, tag = "22")]
+    pub favorite_stickers: Vec<StickerMetadata>,
 }
 
 // ---------------- binary node ----------------

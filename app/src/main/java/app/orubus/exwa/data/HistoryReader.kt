@@ -67,6 +67,8 @@ class HistoryReader(private val context: Context, private val file: File = Accou
     private var previousResult: Map<String,Saved> = emptyMap()
     private var validUntil = 0L
 
+    @Synchronized fun refreshNames(){validUntil=0L;previousResult=emptyMap()}
+
     @Synchronized
     private fun savedNames(numbers: Set<String>): Map<String,Saved> {
         if (numbers.isEmpty() || context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyMap()
@@ -122,16 +124,55 @@ class HistoryReader(private val context: Context, private val file: File = Accou
 
     data class Contact(val jid: String, val name: String, val number: String)
 
+    // Push names identify a sender. Only linked address-book entries and exact
+    // device contact matches belong to the default Status audience.
+    suspend fun statusContacts(options:ExwaPrefs.Options,vault:String,own:String):List<StatusContact> = read { db ->
+        val hidden=org.json.JSONArray(vault)
+        val blocked=(0 until hidden.length()).mapTo(hashSetOf()){base(hidden.getString(it))}
+        fun excluded(id:String)=id in blocked || options.concealed(id) || options.on("private",id)
+        val names=linkedMapOf<String,String>()
+        val saved=hashSetOf<String>()
+        fun canonical(jid:String)=number(jid)?.drop(1)?.plus("@s.whatsapp.net")
+        db.rawQuery("SELECT jid FROM chats",null).use { c->
+            while(c.moveToNext()) canonical(c.getString(0))?.let{names[it]=""}
+        }
+        db.rawQuery("""SELECT k,v FROM prefs WHERE k LIKE 'address:%' OR k LIKE 'contact:%'
+            OR k LIKE 'number:%' ORDER BY k DESC""",null).use {c->
+            while(c.moveToNext()){
+                val key=c.getString(0)
+                val source=base(key.substringAfter(':'))
+                val alias=key.startsWith("number:")
+                val value=c.getString(1).orEmpty().trim()
+                val id=canonical(if(alias)value else source) ?: continue
+                if(excluded(source))blocked.add(id)
+                if(alias)names.putIfAbsent(id,"")
+                else if(value.isNotEmpty()){
+                    names[id]=value.take(120)
+                    if(key.startsWith("address:"))saved.add(id)
+                }
+            }
+        }
+        val device=savedNames(names.keys.mapNotNullTo(hashSetOf()){number(it)})
+        names.mapNotNull{(id,name)->
+            val phone=number(id) ?: return@mapNotNull null
+            if(phone.drop(1)==own.filter(Char::isDigit) || excluded(id))return@mapNotNull null
+            StatusContact(id,device[phone]?.name ?: title(id,name),id in saved || phone in device)
+        }.sortedBy{it.name.lowercase()}
+    }
+
     suspend fun contacts(): List<Contact> = read { db ->
         val contacts = mutableListOf<Contact>()
-        db.rawQuery("SELECT substr(k,9),v FROM prefs WHERE k LIKE 'contact:%@s.whatsapp.net' AND trim(v)<>''",null).use {
+        db.rawQuery("""SELECT substr(k,9),v FROM prefs WHERE
+            (k LIKE 'contact:%@s.whatsapp.net' OR k LIKE 'address:%@s.whatsapp.net')
+            AND trim(v)<>'' ORDER BY k ASC""",null).use {
             while (it.moveToNext()) {
                 val jid = it.getString(0)
                 val phone = number(jid) ?: continue
                 contacts += Contact(jid, it.getString(1).trim().take(120),phone)
             }
         }
-        contacts.distinctBy { it.number }.sortedBy { it.name.lowercase() }
+        val device=savedNames(contacts.mapTo(mutableSetOf()){it.number})
+        contacts.distinctBy { it.number }.map { c->device[c.number]?.let{c.copy(name=it.name)}?:c }.sortedBy { it.name.lowercase() }
     }
 
     private fun dbHasMappings(db: SQLiteDatabase) =
@@ -142,8 +183,9 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         val sql = """
             SELECT c.jid, coalesce(nullif(trim(c.name),''), n.v, ''), c.ts,
                    c.unread,c.muted,c.pinned,c.archived,c.favorite,
-                   m.ts,substr(m.body,1,180),m.kind,m.deleted,m.view_once, a.v
+                   m.ts,substr(m.body,1,180),m.kind,m.deleted,m.view_once, a.v, ab.v, n.v
             FROM chats c LEFT JOIN prefs n ON n.k='contact:'||c.jid
+            LEFT JOIN prefs ab ON ab.k='address:'||c.jid
             LEFT JOIN prefs a ON a.k='number:'||c.jid
             LEFT JOIN messages m ON m.rowid=(
                 SELECT rowid FROM messages WHERE chat_id=c.jid AND $VISIBLE
@@ -152,7 +194,11 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         """.trimIndent()
         val rows = mutableListOf<Chat>()
         val imported = mutableMapOf<String,String>()
+        val address = mutableMapOf<String,String>()
         if (aliases.isNotEmpty() || matches.isNotEmpty() || dbHasMappings(db)) {
+            db.rawQuery("SELECT substr(k,9),v FROM prefs WHERE k LIKE 'address:%' AND trim(v)<>''",null).use {
+                while (it.moveToNext()) address[it.getString(0)] = it.getString(1)
+            }
             db.rawQuery("SELECT substr(k,9),v FROM prefs WHERE k LIKE 'contact:%' AND trim(v)<>''",null).use {
                 while (it.moveToNext()) imported[it.getString(0)] = it.getString(1)
             }
@@ -160,6 +206,8 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         db.rawQuery(sql,null).use { c ->
             while (c.moveToNext()) {
                 val jid = c.getString(0)
+                c.getString(14)?.let{address[jid]=it}
+                c.getString(15)?.let{imported[jid]=it}
                 val hasContent = !c.isNull(8)
                 val text = if (hasContent) preview(c.getString(10), c.getString(9).orEmpty(), c.getInt(11)!=0, c.getInt(12)!=0)
                     else "No messages in this transfer"
@@ -175,17 +223,14 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         rows.map { row ->
             val contact = row.phone?.let { names[it] }
             val fromAlias = row.phone?.let { imported[it.drop(1) + "@s.whatsapp.net"] }.orEmpty()
-            val profile = sequenceOf(row.name,fromAlias).map { it.trim().take(120) }.firstOrNull {
+            val profile = sequenceOf(row.name,imported[row.id].orEmpty(),fromAlias).map { it.trim().take(120) }.firstOrNull {
                 it.isNotBlank() && it != row.id && it != "null" && !it.endsWith("@lid") &&
                     !it.endsWith("@s.whatsapp.net") && (row.phone == null || it.filter(Char::isDigit) != row.phone.drop(1))
             }.orEmpty()
-            // A push name is self-reported. Unsaved people are identified by the
-            // shared number. Only a saved contact or user label takes priority.
-            val name = contact?.name ?: when {
-                row.localMatch -> fromAlias
-                row.phone != null -> ""
-                else -> profile
-            }
+            val book=address[row.id] ?: row.phone?.let{address[it.drop(1)+"@s.whatsapp.net"]}
+            // User labels are applied by MainActivity. Never write a push name to Android Contacts.
+            val name=if(row.isGroup)row.name else contact?.name ?: book?.takeIf{it.isNotBlank()}
+                ?: if(row.localMatch)fromAlias.ifBlank{profile} else profile
             row.copy(name = title(row.id, name, row.phone), profile = profile, photoUri = contact?.photo)
         }
             .sortedWith(compareByDescending<Chat> { it.pinned }.thenByDescending { it.ts }.thenBy { it.id })
@@ -200,7 +245,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             arrayOf(group)).use { c -> while(c.moveToNext()) senders += base(c.getString(0)) }
         val profiles = mutableMapOf<String,String>()
         val pairs = aliases.toMutableMap()
-        db.rawQuery("SELECT k,v FROM prefs WHERE k LIKE 'contact:%' OR k LIKE 'number:%'",null).use { c ->
+        db.rawQuery("SELECT k,v FROM prefs WHERE k LIKE 'contact:%' OR k LIKE 'number:%' OR k LIKE 'address:%' ORDER BY k DESC",null).use { c ->
             while(c.moveToNext()) {
                 val key = c.getString(0)
                 val id = base(key.substringAfter(':'))
@@ -252,6 +297,31 @@ class HistoryReader(private val context: Context, private val file: File = Accou
 
     data class Anchor(val timestamp: Long, val row: Long)
     data class Page(val messages: List<Message>, val older: Anchor?)
+    // A busy sender must not displace everyone else from the last 24 hours.
+    suspend fun statusFeed(now:Long):List<Message>{
+        val posts=mutableListOf<Message>()
+        val cutoff=now-86_400_000L
+        var cursor:Anchor?=null
+        do {
+            val chunk=page("status@broadcast",cursor)
+            posts+=chunk.messages.asReversed().filter{it.ts>cutoff && it.kind=="status" && !it.viewOnce}
+            cursor=chunk.older
+        }while(cursor!=null && (chunk.messages.firstOrNull()?.ts ?: 0L)>cutoff)
+        return posts
+    }
+
+    internal suspend fun quoted(chat:String,id:String):Message?=read{db->
+        db.rawQuery("""SELECT id,chat_id,from_me,ts,body,kind,deleted,view_once,status,meta,sender,edited,reactions,
+            (SELECT v FROM prefs WHERE k='contact:'||sender) FROM messages
+            WHERE chat_id=? AND id=? AND $VISIBLE LIMIT 1""",arrayOf(chat,id)).use{c->
+            if(!c.moveToFirst())return@use null
+            val masked=c.getInt(6)!=0 || c.getInt(7)!=0
+            Message(c.getString(0),chat,c.getInt(2)!=0,c.getLong(3),if(masked)"" else CallWire.display(c.getString(4)),
+                c.getString(5),c.getInt(6)!=0,c.getInt(7)!=0,c.getString(8),if(masked)"" else c.getString(9),
+                c.getString(10),c.getInt(11)!=0,c.getString(12),c.getString(13).orEmpty())
+        }
+    }
+
     suspend fun page(chat: String, before: Anchor? = null): Page = read { db ->
         val condition = if (before == null) "" else "AND (ts < ? OR (ts = ? AND rowid < ?))"
         val args = if (before == null) arrayOf(chat) else arrayOf(chat, before.timestamp.toString(),before.timestamp.toString(),before.row.toString())
@@ -284,6 +354,38 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         }
         files
     }
+    internal suspend fun incomingStickers(id:String?=null):List<Message> = read{db->
+        val rows=mutableListOf<Message>()
+        val filter=if(id==null)" AND meta LIKE '%localPath%' ORDER BY ts DESC LIMIT 500" else " AND id=? LIMIT 1"
+        db.rawQuery("SELECT id,chat_id,ts,meta FROM messages WHERE kind='sticker' AND deleted=0 AND view_once=0 AND from_me=0"+filter,
+            id?.let{arrayOf(it)}).use{c->
+            while(c.moveToNext())rows+=Message(c.getString(0),c.getString(1),false,c.getLong(2),"","sticker",meta=c.getString(3))
+        }
+        rows
+    }
+    suspend fun recentStickers(o:ExwaPrefs.Options,hidden:String):List<Message> = read{db->
+        val list=mutableListOf<Message>()
+        db.rawQuery("SELECT k,v FROM prefs WHERE k GLOB 'pack:favorite:*' OR k GLOB 'pack:recent:*'",null).use{c->
+            while(c.moveToNext()){
+                val key=c.getString(0)
+                val raw=c.getString(1)
+                val meta=runCatching{org.json.JSONObject(raw)}.getOrNull()?:continue
+                if(meta.optString("directPath").isBlank() || meta.optString("mediaKey").isBlank())continue
+                list+=Message(key,"",false,meta.optLong("sent"),"","sticker",meta=raw)
+            }
+        }
+        list.sortWith(compareByDescending<Message>{it.id.startsWith("pack:favorite:")}.thenByDescending{it.ts})
+        db.rawQuery("SELECT id,chat_id,ts,meta FROM messages WHERE kind='sticker' AND deleted=0 AND view_once=0 ORDER BY ts DESC LIMIT 500",null).use{c->
+            while(c.moveToNext()){
+                val id=c.getString(1)
+                if(!hidden.contains(id) && !o.concealed(id) && !o.on("private",id) && id!="status@broadcast")
+                    list+=Message(c.getString(0),id,false,c.getLong(2),"","sticker",meta=c.getString(3))
+            }
+        }
+        list.distinctBy{m->runCatching{org.json.JSONObject(m.meta).optString("digest")}.getOrNull()
+            ?.takeIf{it.length==64}?:m.meta}
+    }
+
     suspend fun library(chat:String,mode:String,o:ExwaPrefs.Options):List<Message> = read { db ->
         val filter=if(mode=="Media") "AND kind IN ('image','video','sticker','document','ptt','audio')" else ""
         val result=mutableListOf<Message>()

@@ -40,13 +40,13 @@ internal suspend fun saveBatch(ctx:Context,chat:String,rows:List<Message>,dest:O
         zip.setLevel(0)
         rows.forEachIndexed { i,m->
             currentCoroutineContext().ensureActive()
-            val data=try { StickerMedia.mediaBytes(ctx,m) }
+            val data=try { StickerMedia.mediaFile(ctx,m) }
                 catch(e:CancellationException){throw e}
                 catch(_:Exception){null}
             currentCoroutineContext().ensureActive()
             if(data!=null) {
                 zip.putNextEntry(ZipEntry("exwa-"+(i+1).toString().padStart(3,'0')+"."+mediaSuffix(m)))
-                zip.write(data)
+                data.inputStream().use{it.copyTo(zip,65536)}
                 zip.closeEntry()
                 saved++
             }
@@ -88,7 +88,7 @@ internal fun DownloadQueue(chat:String,rows:List<Message>) {
             }
         }
     }
-    Text("Save the newest "+count+" attachments as an unencrypted ZIP. This may use mobile data. Files over 12 MB are skipped.")
+    Text("Save the newest "+count+" attachments as an unencrypted ZIP. This may use mobile data. Unavailable files are skipped.")
     if(job==null) {
         if(files.size>1)Slider(count.toFloat(),{count=it.toInt().coerceIn(1,files.size)},valueRange=1f..files.size.toFloat())
         TextButton(onClick={chosen=files.take(count);runCatching {writer.launch("exwa-media.zip")}.onFailure{ctx.notice("File picker unavailable")}}){Text("Save media together")}
@@ -128,9 +128,11 @@ internal fun SavePermanent(m:Message,label:String="Save permanent copy to Files"
             busy=true
             try {
                 withContext(Dispatchers.IO){
-                    val bytes=permanentBytes(ctx,m)
-                    check(bytes.isNotEmpty())
-                    requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
+                    check(permanentEligible(m))
+                    val file=if(m.kind=="text")null else StickerMedia.mediaFile(ctx,m.copy(deleted=false))
+                    requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {out->
+                        if(file!=null)file.inputStream().use{it.copyTo(out,65536)}else out.write(m.body.toByteArray())
+                    }
                 }
                 ctx.notice("Saved outside exwa. Deleting the chat won’t remove this copy.")
             } catch(e:CancellationException){throw e}

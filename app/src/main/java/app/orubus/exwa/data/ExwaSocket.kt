@@ -158,7 +158,7 @@ class ExwaSocket(val port: Int, internal val ipcKey: String) {
             throw IllegalStateException("core socket rejected request")
         }
         return try {
-            withTimeout(if (method == "messages.voice") 95000L else 60000L) { deferred.await() }
+            withTimeout(if (method in setOf("messages.voice","messages.media","status.post")) 3900000L else 60000L) { deferred.await() }
         } finally {
             pending.remove(id)
         }

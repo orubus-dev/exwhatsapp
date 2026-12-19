@@ -1,5 +1,15 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,8 +36,8 @@ internal fun verifiedCallId(values:List<Pair<Long,String>>,phone:String):Long? {
 internal fun CallActions(chat:Chat?,picked:()->Unit={}) {
     if(chat==null || chat.isGroup || chat.localMatch || !app.orubus.exwa.call.CallWire.direct(chat.id))return
     Row {
-        IconButton(onClick={picked();CallLaunch.start(chat,false)}){Icon(Icons.Filled.Phone,"Voice call")}
-        IconButton(onClick={picked();CallLaunch.start(chat,true)}){Icon(Icons.Filled.Videocam,"Video call")}
+        IconButton(modifier=Modifier.size(if(LocalIos.current)40.dp else 42.dp),onClick={picked();CallLaunch.start(chat,true)}){LineSymbol("video",MaterialTheme.colorScheme.onSurface,"Video call")}
+        IconButton(modifier=Modifier.size(if(LocalIos.current)40.dp else 42.dp),onClick={picked();CallLaunch.start(chat,false)}){LineSymbol("Calls",MaterialTheme.colorScheme.onSurface,"Voice call",modifier=Modifier.size(21.dp))}
     }
 }
 
@@ -35,15 +45,33 @@ internal fun CallActions(chat:Chat?,picked:()->Unit={}) {
 internal fun CallPicker(contacts:List<Chat>) {
     var show by remember {mutableStateOf(false)}
     var search by remember {mutableStateOf("")}
-    TextButton(onClick={show=true}) {Text("New voice or video call")}
+    var favorites by remember{mutableStateOf(false)}
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=6.dp),
+        horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        listOf("Call" to Icons.Filled.AddIcCall,"Favorites" to Icons.Filled.FavoriteBorder).forEachIndexed {index,entry->
+            Column(Modifier.clip(RoundedCornerShape(15.dp)).clickable{search="";favorites=index==1;show=true}
+                .widthIn(min=74.dp).padding(5.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                Icon(entry.second,null,Modifier.size(48.dp).background(app.orubus.exwa.ui.theme.LocalPal.current.pill,CircleShape).padding(12.dp))
+                Text(entry.first,fontSize=13.sp)
+            }
+        }
+        contacts.filter{it.favorite && !it.isGroup && !it.localMatch && app.orubus.exwa.call.CallWire.direct(it.id)}.take(8).forEach {c->
+            Column(Modifier.width(82.dp).clip(RoundedCornerShape(14.dp)).clickable{search=c.name;favorites=true;show=true}.padding(5.dp),
+                horizontalAlignment=Alignment.CenterHorizontally){
+                app.orubus.exwa.ui.components.ChatAvatar(c,48.dp)
+                Text(c.name,fontSize=13.sp,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+        }
+    }
     if(!show)return
-    val choices=contacts.filter { !it.isGroup && !it.localMatch && app.orubus.exwa.call.CallWire.direct(it.id) &&
+    val choices=contacts.filter { (!favorites||it.favorite) && !it.isGroup && !it.localMatch && app.orubus.exwa.call.CallWire.direct(it.id) &&
         (it.name.contains(search,true) || it.phone.orEmpty().contains(search)) }.distinctBy {it.id}
-    AlertDialog(onDismissRequest={show=false},title={Text("Call in exwa")},text={
+    AlertDialog(onDismissRequest={show=false},title={Text(if(favorites)"Favorites" else "Call in exwa")},text={
         Column {
+            Text("Both people need a compatible exwa app open.",fontSize=14.sp)
             OutlinedTextField(search,{search=it.take(80)},singleLine=true,label={Text("Search names or numbers")})
             LazyColumn(Modifier.heightIn(max=380.dp)) {
-                if(choices.isEmpty()) item { Text("No matching verified phone numbers.") }
+                if(choices.isEmpty()) item { Text(if(favorites && search.isEmpty())"Add a person to Favorites from the Chats menu." else "No matching verified phone numbers.") }
                 items(choices,key={it.id}) {c->
                     Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)){
@@ -88,10 +116,7 @@ internal fun IncomingCallCard() {
     if(visible)AlertDialog(onDismissRequest={active=null},
         icon={Icon(if(video)Icons.Filled.Videocam else Icons.Filled.Phone,null)},
         title={Text(if(video)"Incoming video call" else "Incoming voice call")},
-        text={Text("Open WhatsApp to answer or decline. Dismissing this card keeps the call ringing.")},
-        confirmButton={TextButton(onClick={
-            runCatching {ctx.startActivity(requireNotNull(ctx.packageManager.getLaunchIntentForPackage("com.whatsapp")));active=null}
-                .onFailure{ctx.notice("Open WhatsApp to answer.")}
-        }){Text("Open WhatsApp")}},
+        text={Text("This incoming call uses an unsupported call format. EXWA calls work between compatible clients.")},
+        confirmButton={},
         dismissButton={TextButton(onClick={active=null}){Text("Dismiss")}})
 }

@@ -30,6 +30,10 @@ class ExwaApp : Application(), ImageLoaderFactory {
         // onCreate must never touch disk — the first frame draws regardless.
         Thread {
             runCatching { app.orubus.exwa.data.MediaDirs.ensure(this) }
+            runCatching {
+                val old=System.currentTimeMillis()-86400000L
+                cacheDir.resolve(Accounts.scoped("playback")).listFiles()?.filter{it.lastModified()<old}?.forEach{it.delete()}
+            }
         }.start()
     }
 

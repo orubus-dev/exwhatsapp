@@ -1,5 +1,20 @@
 package app.orubus.exwa
 
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import app.orubus.exwa.ui.screens.MascotOverlay
+import app.orubus.exwa.ui.screens.MascotButton
+import app.orubus.exwa.ui.screens.MascotDrag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.filled.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -98,10 +113,27 @@ import kotlinx.coroutines.Dispatchers
 import org.json.JSONArray
 import org.json.JSONObject
 
+// A Compose Dialog supplies a themed ContextWrapper, including on the second account.
+internal fun android.content.Context.exwaActivity():MainActivity?{
+    var current:android.content.Context=this
+    while(current is android.content.ContextWrapper){
+        if(current is MainActivity)return current
+        val next=current.baseContext?:break
+        if(next===current)break
+        current=next
+    }
+    return null
+}
+
 open class MainActivity : ComponentActivity() {
 
     private var unlocked by mutableStateOf(false)
     private var checking = false
+    internal var immersiveEnabled=false
+    override fun onWindowFocusChanged(hasFocus:Boolean){
+        super.onWindowFocusChanged(hasFocus)
+        if(hasFocus && immersiveEnabled)app.orubus.exwa.ui.screens.edgeWindow(window,true)
+    }
     private var secureApp=true
     private var secureChat=false
     fun securePrivateChat(value:Boolean) {
@@ -112,14 +144,14 @@ open class MainActivity : ComponentActivity() {
     private var afterUnlock:(()->Unit)?=null
     fun authenticate(action:()->Unit) {
         if(checking) return
-        val intent=deviceCredentialsIntent()
+        val intent=runCatching{deviceCredentialsIntent()}.getOrNull()
         if(intent==null) {
             android.widget.Toast.makeText(this,"Set a device screen lock first.",android.widget.Toast.LENGTH_LONG).show()
             return
         }
         afterUnlock=action
         checking=true
-        if(android.os.Build.VERSION.SDK_INT>=30) {
+        try{if(android.os.Build.VERSION.SDK_INT>=30) {
             val auth=android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
             val prompt=android.hardware.biometrics.BiometricPrompt.Builder(this)
@@ -132,6 +164,10 @@ open class MainActivity : ComponentActivity() {
                     override fun onAuthenticationError(code:Int,message:CharSequence){completeAuth(false)}
                 })
         } else lockLauncher.launch(intent)
+        }catch(_:RuntimeException){
+            android.widget.Toast.makeText(this,"Couldn’t open screen lock. Try again.",android.widget.Toast.LENGTH_SHORT).show()
+            completeAuth(false)
+        }
     }
     private fun completeAuth(success:Boolean) {
         checking=false
@@ -228,7 +264,8 @@ open class MainActivity : ComponentActivity() {
                 bars.isAppearanceLightStatusBars = light && linked
                 bars.isAppearanceLightNavigationBars = light || !linked
             }
-            ExwaTheme(accent = Accent.byId(accentId), darkMode = darkMode) {
+            val themeOptions by prefs.options.collectAsStateWithLifecycle(initialValue=null)
+            ExwaTheme(accent = Accent.byId(accentId), darkMode = darkMode, ios = themeOptions?.get("interface")=="ios") {
                 Root(
                     linked = linked,
                     wizardDone = wizardDone,
@@ -397,10 +434,13 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     // the app resumes on the tab the user left — part of the exit snapshot
     var current by remember { mutableIntStateOf(0) }
     var restoredTab by remember { mutableStateOf(false) }
+    var messageTarget by remember { mutableStateOf<String?>(null) }
     var openChatId by remember { mutableStateOf<String?>(null) }
-    var settings by remember { mutableStateOf(false) }
+    var focusPage by remember { mutableStateOf(false) }
+    var accountPhoto by remember { mutableStateOf("") }
+    val stash = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var aiDraft by remember { mutableStateOf<String?>(null) }
-    val openSettings = { settings = true }
+    val openSettings = { current = 4 }
     val ctx = LocalContext.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     // Reading the database no longer implicitly starts a socket request. Keep
@@ -423,13 +463,13 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     val matches by prefs.localMatches.collectAsStateWithLifecycle(initialValue = emptyMap())
     val aliases by prefs.phoneAliases.collectAsStateWithLifecycle(initialValue = emptyMap())
     val chatListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    var chatFilter by remember { mutableIntStateOf(0) }
+    var chatFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var chatQuery by remember { mutableStateOf("") }
     var refreshTick by remember { mutableIntStateOf(0) }
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { refreshTick++ }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { history.refreshNames();refreshTick++ }
     // One read serves the dock, list, group browser and chat titles. Collapse
     // bursts of history events and run the reads outside the render thread.
-    LaunchedEffect(aliases, matches, refreshTick, settings, openChatId) {
+    LaunchedEffect(aliases, matches, refreshTick, current, openChatId) {
         val refreshEvents = setOf("socket.opened", "message.new", "message.update",
             "chats.updated", "history.progress")
         CoreBus.events.filter { it.optString("event") in refreshEvents }
@@ -447,11 +487,24 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     val vault by prefs.vaultChats.collectAsStateWithLifecycle(initialValue = null)
     val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
     val opts=options ?: return
-    val host=ctx as MainActivity
+    val host=ctx.exwaActivity()?:return
     var privateList by remember { mutableStateOf(false) }
+    fun openResult(id:String,message:String) {
+        if(opts.concealed(id) || id.isBlank())return
+        messageTarget=message
+        openChatId=id
+    }
     fun navigateTo(id:String) {
-        val open:()->Unit={ privateList=false; settings=false; openChatId=id }
+        val open:()->Unit={ privateList=false;messageTarget=null; openChatId=id }
         if(opts.concealed(id)) host.authenticate(open) else open()
+    }
+    var statusMode by remember{mutableStateOf<app.orubus.exwa.ui.screens.StatusSeed?>(null)}
+    val requested by app.orubus.exwa.notify.MessageAlerts.pendingChat.collectAsStateWithLifecycle()
+    LaunchedEffect(requested,vault){
+        val id=requested ?: return@LaunchedEffect
+        val hidden=vault ?: return@LaunchedEffect
+        app.orubus.exwa.notify.MessageAlerts.pendingChat.value=null
+        if(!opts.concealed(id) && !hidden.contains(id)){aiDraft=null;statusMode=null;navigateTo(id)}
     }
     val privatePage=privateList || openChatId?.let {opts.concealed(it)}==true
     androidx.compose.runtime.DisposableEffect(privatePage) {
@@ -476,7 +529,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     val memberNames = remember(rows) { rows.associate { it.id to it.name } }
     val unread = remember(rows) { rows.filter { !it.archived && it.hasContent }.sumOf { it.unread } }
     LaunchedEffect(prefs) {
-        current = prefs.uiTab.first().takeIf { it in 0..3 } ?: 0
+        current = prefs.uiTab.first().takeIf { it in 0..4 } ?: 0
         restoredTab = true
     }
 
@@ -506,98 +559,136 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
         if (restoredTab) prefs.setUiTab(current)
     }
 
+    // These stable IDs double as legacy preference values. Visual order is independent.
     val tabs = listOf(
-        TabSpec("Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline),
-        TabSpec("Updates", Icons.Filled.Update, Icons.Outlined.Update),
-        TabSpec("Communities", Icons.Filled.Groups, Icons.Outlined.Groups),
-        TabSpec("Calls", Icons.Filled.Phone, Icons.Outlined.Phone)
+        TabSpec("Chats", Icons.Filled.Forum, Icons.Outlined.Forum),
+        TabSpec("Updates", Icons.Filled.DataUsage, Icons.Outlined.DataUsage),
+        TabSpec("Groups", Icons.Filled.Groups, Icons.Outlined.Groups),
+        TabSpec("Calls", Icons.Filled.Phone, Icons.Outlined.Phone),
+        TabSpec("You", Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle)
     )
-    val visibleTabs=tabs.indices.filter {idx->idx==0 || opts.on(listOf("","updatesTab","groupsTab","callsTab")[idx],default=true)}
+    val ios=opts.get("interface")=="ios"
+    val visibleTabs = destinations(opts.on("updatesTab",default=true),opts.on("groupsTab",default=true),opts.on("callsTab",default=true)).sorted()
+    val drag=remember(current){MascotDrag()}
+    LaunchedEffect(current,openChatId,aiDraft!=null,privateList) { focusPage=false }
+    LaunchedEffect(Unit) {
+        accountPhoto=runCatching { CoreBus.request("profile.get",JSONObject()).optJSONObject("result")?.optString("picture").orEmpty() }.getOrDefault("")
+    }
     LaunchedEffect(visibleTabs,current) { if(current !in visibleTabs) current=0 }
-    androidx.compose.runtime.DisposableEffect(opts.on("hideStatusBar")) {
-        val bars=androidx.core.view.WindowCompat.getInsetsController(host.window,host.window.decorView)
-        val status=androidx.core.view.WindowInsetsCompat.Type.statusBars()
-        if(opts.on("hideStatusBar")) bars.hide(status) else bars.show(status)
-        onDispose {bars.show(status)}
+    val immersive=opts.on("hideStatusBar",default=true)
+    androidx.compose.runtime.DisposableEffect(immersive,host){
+        (host as? MainActivity)?.immersiveEnabled=immersive
+        app.orubus.exwa.ui.screens.edgeWindow(host.window,immersive)
+        onDispose{
+            (host as? MainActivity)?.immersiveEnabled=false
+            app.orubus.exwa.ui.screens.edgeWindow(host.window,false)
+        }
+    }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME){
+        app.orubus.exwa.ui.screens.edgeWindow(host.window,immersive)
     }
     val inChat = openChatId != null
-    BackHandler(enabled = privateList || settings || aiDraft != null || inChat || current != 0) {
+    BackHandler(enabled = privateList || aiDraft != null || inChat || current != 0) {
         when {
             privateList -> privateList=false
             aiDraft != null -> aiDraft = null
-            settings -> settings = false
-            inChat -> openChatId = null
+            inChat -> {messageTarget=null;openChatId=null}
             else -> current = 0
         }
     }
 
     if(opts.on("calls",default=true))app.orubus.exwa.ui.screens.DirectCallHost(opts,rows,history)
     if(opts.on("callBanner",default=true))app.orubus.exwa.ui.screens.IncomingCallCard()
-    androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.features.LocalMotion provides opts.on("motion",default=true)) {
+    androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.features.LocalMotion provides opts.on("motion",default=true),app.orubus.exwa.ui.screens.LocalIos provides ios,app.orubus.exwa.ui.screens.LocalImmersive provides immersive) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val dark = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
+        val top by androidx.compose.animation.core.animateDpAsState(
+            if(app.orubus.exwa.ui.screens.NotePlayback.current==null)0.dp else 52.dp,label="Voice note bar")
+        Box(Modifier.fillMaxSize().padding(top=top).then(if(inChat || focusPage)Modifier else Modifier.displayCutoutPadding())){
         when {
             aiDraft != null -> OrubusScreen(prefs, aiDraft.orEmpty()) { aiDraft = null }
             privateList -> app.orubus.exwa.features.FeatureScreen("Hidden chats",{privateList=false}) {
                 val hidden=allRows.filter {opts.on("hidden",it.id)}
                 if(hidden.isEmpty()) Text("Tap a chat name to hide a conversation.")
                 hidden.forEach { c -> app.orubus.exwa.features.FeatureRow(c.name,"Open private conversation",onClick={
-                    privateList=false; settings=false; openChatId=c.id
+                    privateList=false; messageTarget=null; openChatId=c.id
                 }) }
             }
-            settings -> YouScreen(prefs, rows.filterNot {opts.concealed(it.id)}, ::navigateTo,
-                { host.authenticate { privateList=true } }) { settings = false }
-            inChat -> androidx.compose.runtime.key(openChatId) { ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { openChatId = null }, { aiDraft = it }) }
+            inChat -> androidx.compose.runtime.key(openChatId) { androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null}) } }
             else -> {
-                Box(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = if (current == 0) 0.dp else 82.dp)
-                    .then(if (current == 0) Modifier else Modifier.statusBarsPadding())) {
+                stash.SaveableStateProvider(current) {
+                Box(Modifier.fillMaxSize().then(if(current==4 || current==1 && focusPage) Modifier else Modifier.navigationBarsPadding())
+                    .then(if(current in 1..3 && !(current==1 && focusPage)) Modifier.statusBarsPadding().padding(bottom=88.dp) else Modifier)) {
                     when (current) {
                         0 -> ChatsScreen(opts,rows, chats == null && !unavailable, unavailable, chatListState,
                             chatFilter, { chatFilter = it }, chatQuery, { chatQuery = it },
-                            { refreshTick++ }, ::navigateTo, openSettings)
-                        1 -> UpdatesScreen(prefs, openSettings)
+                            { refreshTick++ }, ::navigateTo, openSettings, drag, ::openResult)
+                        1 -> UpdatesScreen(prefs, openSettings, ::navigateTo,rows.filterNot {opts.concealed(it.id)},accountPhoto,{focusPage=it}){seed->
+                            statusMode=seed
+                        }
                         2 -> CommunitiesScreen(rows, ::navigateTo, openSettings)
-                        3 -> CallsScreen(rows.filterNot {opts.concealed(it.id)},opts,openSettings)
+                        3 -> CallsScreen(rows.filterNot {opts.concealed(it.id)},opts,openSettings,vault)
+                        4 -> YouScreen(prefs,rows.filterNot {opts.concealed(it.id)},::navigateTo,
+                            {host.authenticate {privateList=true}}, {focusPage=it},{accountPhoto=it},::openResult) { current=0 }
                     }
                 }
-                if (current == 0) {
+                }
+                if (current == 0 || current == 4 && !focusPage) {
                     val bg = MaterialTheme.colorScheme.background
                     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
                         .height(106.dp).background(Brush.verticalGradient(
-                            listOf(bg.copy(alpha = 0f), bg.copy(alpha = 0.68f), bg))))
+                            listOf(bg.copy(alpha = 0f), bg.copy(alpha = 0.42f), bg))))
                 }
-                Row(
-                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                        .widthIn(max = 460.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FloatingTabBar(visibleTabs.map { tabs[it] }, visibleTabs.indexOf(current).coerceAtLeast(0), MaterialTheme.colorScheme.primary, unread, glass, dark,
-                        Modifier.weight(1f),opts.on("labels",default=true)) { current = visibleTabs[it] }
-                    val lens = if (glass) Modifier.glassPanel(CircleShape, dark = dark,
-                        intensity = 0.88f, blur = 14.dp, edgeWidth = 9.dp, distort = 7.dp)
-                        else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                    if(opts.on("nav",default=true)) Box(Modifier.size(60.dp).clip(CircleShape).then(lens)
-                        .background(if (dark) Color(0xC71C1E28) else Color(0xCCF1F4FF))
-                        .background(Brush.linearGradient(listOf(Color(0x406F9EFF), Color(0x406F44FF), Color(0x4071F8DF))))
-                        .clickable(role = Role.Button) { aiDraft = "" }, contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.AutoAwesome, "Orubus AI", Modifier.size(28.dp),
-                            tint = if (dark) Color(0xFFD5CCFF) else Color(0xFF4625A5))
+                if(!focusPage){
+                    val buttons=visibleTabs.map{tabs[it]}
+                    val position=visibleTabs.indexOf(current).coerceAtLeast(0)
+                    val showAI=opts.on("nav",default=true)
+                    Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max=520.dp)
+                        .fillMaxWidth().then(if(ios)Modifier.padding(horizontal=16.dp,vertical=10.dp)
+                            else Modifier.background(app.orubus.exwa.ui.theme.LocalPal.current.bg).padding(start=2.dp,end=8.dp)),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(ios)10.dp else 2.dp)){
+                        if(ios)FloatingTabBar(buttons,position,MaterialTheme.colorScheme.primary,
+                            unread,glass,dark,Modifier.weight(1f),opts.on("labels"),accountPhoto){current=visibleTabs[it]}
+                        else ClassicTabs(buttons,position,unread,opts.on("labels",default=true),Modifier.weight(1f)){current=visibleTabs[it]}
+                        if(showAI){
+                            Box(Modifier.size(if(ios)60.dp else 48.dp),
+                                contentAlignment=Alignment.Center){
+                                MascotButton(drag,{aiDraft=it},if(ios)60.dp else 48.dp)
+                            }
+                        }
                     }
                 }
             }
         }
+        }
+        app.orubus.exwa.ui.screens.PlaybackStrip(Modifier.align(Alignment.TopCenter))
+        if(!inChat && !privateList && aiDraft==null && !focusPage)MascotOverlay(drag){aiDraft=it}
+        statusMode?.let { mode->
+            BackHandler {statusMode=null}
+            androidx.compose.runtime.DisposableEffect(host){
+                val controller=androidx.core.view.WindowCompat.getInsetsController(host.window,host.window.decorView)
+                val previous=controller.isAppearanceLightStatusBars
+                val nav=controller.isAppearanceLightNavigationBars
+                controller.isAppearanceLightStatusBars=false
+                controller.isAppearanceLightNavigationBars=false
+                onDispose{controller.isAppearanceLightStatusBars=previous;controller.isAppearanceLightNavigationBars=nav}
+            }
+            Box(Modifier.fillMaxSize().background(Color.Black)){
+                app.orubus.exwa.ui.screens.StatusComposer({statusMode=null},prefs,mode)
+            }
+        }
     }
 }
-
 }
 
-/**
- * iOS WhatsApp's floating pill bar — glass, rounded, hovering over the
- * content. ICON-ONLY by design: the user knows where the tabs are, the
- * labels were noise. Badges are real: the Chats count is the live unread
- * total from the engine.
- */
+internal fun destinations(updates:Boolean,groups:Boolean,calls:Boolean)=buildList {
+    if(updates) add(1)
+    if(calls) add(3)
+    if(groups) add(2)
+    add(0)
+    add(4)
+}
+
 @Composable
 private fun FloatingTabBar(
     tabs: List<TabSpec>,
@@ -607,7 +698,8 @@ private fun FloatingTabBar(
     glass: Boolean,
     darkTheme: Boolean = true,
     modifier: Modifier = Modifier,
-    showLabels:Boolean=false,
+    showLabels:Boolean=true,
+    photo:String="",
     onSelect: (Int) -> Unit
 ) {
     Box(
@@ -621,10 +713,10 @@ private fun FloatingTabBar(
             Modifier.glassPanel(
                 shape,
                 dark = darkTheme,
-                intensity = 0.72f,
+                intensity = if(darkTheme)0.72f else 0.37f,
                 blur = 14.dp,
-                edgeWidth = 10.dp,
-                distort = 8.dp
+                edgeWidth = 5.dp,
+                distort = 4.dp
             )
         } else {
             Modifier.background(
@@ -633,56 +725,83 @@ private fun FloatingTabBar(
                 shape
             )
         }
-        BoxWithConstraints(base.fillMaxWidth()
-            .background(if (darkTheme) Color(0xCF151719) else Color(0xCFF7F8FC), shape)
+        BoxWithConstraints(base.fillMaxWidth().clip(shape)
+            .background(if (darkTheme) Color(0xED15191D) else Color(0xEEF1F2F5), shape)
             .padding(4.dp)) {
             // ---- the liquid blob — the selected tab's pill glides with
             // spring physics under the icons; one element, no static fills
-            val itemW = maxWidth / tabs.size
+            val slots=tabs.size.coerceAtMost(if(maxWidth>=192.dp)4 else 3)
+            val itemW = maxWidth / slots
+            val scroll=rememberScrollState()
+            val density=androidx.compose.ui.platform.LocalDensity.current
+            val motion=app.orubus.exwa.features.LocalMotion.current
+            LaunchedEffect(selected,slots,itemW,tabs.size){
+                androidx.compose.runtime.withFrameNanos{}
+                val window=density.run{maxWidth.roundToPx()}
+                val left=density.run{itemW.roundToPx()}*selected
+                val right=left+density.run{itemW.roundToPx()}
+                val to=when{
+                    selected==0 -> 0
+                    selected==tabs.lastIndex -> scroll.maxValue
+                    left<scroll.value -> left
+                    right>scroll.value+window -> right-window
+                    else -> scroll.value
+                }.coerceIn(0,scroll.maxValue)
+                if(motion)scroll.animateScrollTo(to) else scroll.scrollTo(to)
+            }
+            val labels = showLabels && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.45f
+            val tabH = if(labels) 58.dp else 52.dp
             val blobX by animateDpAsState(
                 targetValue = itemW * selected,
                 animationSpec = if(app.orubus.exwa.features.LocalMotion.current) spring(dampingRatio = 0.72f, stiffness = 380f) else androidx.compose.animation.core.snap(),
                 label = "tab-blob"
             )
             val selectionShape = RoundedCornerShape(28.dp)
+            Box(Modifier.fillMaxWidth().height(tabH).clip(shape).horizontalScroll(scroll)){
             Box(
                 Modifier
                     .offset(x = blobX)
-                    .width(itemW).height(52.dp)
+                    .width(itemW).height(tabH)
                     .clip(selectionShape)
-                    .background(if (darkTheme) Color.Black.copy(alpha = 0.62f) else Color.White.copy(alpha = 0.85f))
+                    .background(if (darkTheme) Color(0xff070a0e) else Color.White)
             )
             Row(
-                Modifier.fillMaxWidth().height(52.dp),
+                Modifier.height(tabH),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { i, tab ->
                     val isSel = selected == i
                     Box(
                         Modifier
-                            .weight(1f)
-                            .height(52.dp)
+                            .width(itemW)
+                            .height(tabH)
                             .clip(RoundedCornerShape(18.dp))
+                            .semantics {if(!labels && tab.label=="You" && photo.isNotBlank()) contentDescription=tab.label}
                             .selectable(selected = isSel, role = Role.Tab, onClick = { onSelect(i) }),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            if (isSel) tab.filled else tab.outlined,
-                            contentDescription = tab.label,
-                            tint = if (isSel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.offset(y=if(showLabels) (-6).dp else 0.dp).size(if(showLabels) 21.dp else 25.dp)
-                        )
-                        if(showLabels) Text(tab.label,Modifier.align(Alignment.BottomCenter).padding(bottom=3.dp),
-                            fontSize=if(tab.label=="Communities")8.sp else 9.sp,maxLines=1,color=MaterialTheme.colorScheme.onSurface)
+                        Column(horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.Center) {
+                            if(tab.label=="You" && photo.isNotBlank())
+                                app.orubus.exwa.ui.components.Avatar("You",24.dp,imageUrl=photo)
+                            else app.orubus.exwa.ui.screens.LineSymbol(tab.label,
+                                if(isSel)MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                if(labels)null else tab.label,isSel)
+                            Spacer(Modifier.height(2.dp))
+                            if(labels) Text(tab.label,fontSize=if(itemW<62.dp)10.sp else 11.sp,
+                                lineHeight=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
+                                fontWeight=if(isSel)FontWeight.SemiBold else FontWeight.Medium,
+                                color=if(isSel)MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         // badges — only when there is something real to show
                         when (tab.label) {
                             "Chats" -> if (unreadTotal > 0) Badge(
                                 (if (unreadTotal > 99) "99+" else unreadTotal.toString()), accent,
-                                Modifier.align(Alignment.TopEnd)
+                                Modifier.align(Alignment.TopEnd).padding(end=4.dp)
                             )
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -698,9 +817,10 @@ private fun Badge(text: String, accent: Color, modifier: Modifier = Modifier) {
     ) {
         Text(
             text,
-            fontSize = 10.sp,
+            fontSize = (11f/androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)).sp,
+            lineHeight = (15f/androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)).sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White
+            color = MaterialTheme.colorScheme.onPrimary
         )
     }
 }
@@ -710,3 +830,26 @@ private data class TabSpec(
     val filled: ImageVector,
     val outlined: ImageVector
 )
+
+@Composable
+private fun ClassicTabs(tabs:List<TabSpec>,current:Int,count:Int,labels:Boolean,modifier:Modifier,choose:(Int)->Unit){
+    val p=app.orubus.exwa.ui.theme.LocalPal.current
+    Row(modifier.background(p.bg).padding(vertical=8.dp)){
+        tabs.forEachIndexed{i,t->
+            val active=i==current
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                .selectable(selected=active,role=Role.Tab,onClick={choose(i)}).padding(vertical=3.dp),
+                horizontalAlignment=Alignment.CenterHorizontally){
+                Box(contentAlignment=Alignment.Center){
+                    Box(Modifier.width(58.dp).height(32.dp).background(if(active)MaterialTheme.colorScheme.primary.copy(alpha=.19f)
+                        else Color.Transparent,RoundedCornerShape(20.dp)),contentAlignment=Alignment.Center){
+                        Icon(if(active)t.filled else t.outlined,if(labels)null else t.label,tint=if(active)MaterialTheme.colorScheme.primary else p.textDim)
+                    }
+                    if(t.label=="Chats" && count>0)Badge(if(count>99)"99+" else count.toString(),MaterialTheme.colorScheme.primary,Modifier.align(Alignment.TopEnd))
+                }
+                if(labels)Text(t.label,color=if(active)p.text else p.textDim,fontSize=11.sp,lineHeight=17.sp,
+                    fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+        }
+    }
+}

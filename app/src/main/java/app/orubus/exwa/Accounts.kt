@@ -81,7 +81,7 @@ object Accounts {
     }
     fun existing(ctx:Context,phone:String)=profiles(ctx).firstOrNull {it.number!=slot && it.fingerprint==hash(phone)}
     fun switch(ctx:Context,n:Int) {
-        val host=ctx as? MainActivity ?:return
+        val host=ctx.exwaActivity() ?:return
         if(n==slot || n !in range)return
         runCatching {
             host.startActivity(Intent(host,activity(n)).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
@@ -111,7 +111,7 @@ fun AccountButton(pairing:Boolean=false,enabled:Boolean=true) {
     if(pairing)TextButton(onClick={opened=true},enabled=enabled) {
         Text("Accounts · "+Accounts.slot,color=if(enabled)Color.White else Color.Gray)
     } else IconButton(onClick={opened=true},enabled=enabled) {
-        Icon(Icons.Filled.AccountCircle,"Switch account "+Accounts.slot)
+        app.orubus.exwa.ui.screens.LineSymbol("You",androidx.compose.material3.MaterialTheme.colorScheme.onSurface,"Switch account "+Accounts.slot)
     }
     if(opened) AccountDialog{opened=false}
 }

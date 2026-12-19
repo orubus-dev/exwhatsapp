@@ -9,6 +9,7 @@ pub struct Plan {
     group: String,
     mode: String,
     peers: BTreeSet<String>,
+    identities: HashMap<String,String>,
     bundles: HashMap<String, signal::RemoteBundleWithSig>,
     message: proto::Message,
     id: String,
@@ -110,7 +111,13 @@ fn device_id(jid: &str, device: u32) -> String {
     base.replacen('@', &format!(":{device}@"), 1)
 }
 
-fn devices(batch: &[String], response: &Node, creds: &Creds) -> Result<BTreeSet<String>, String> {
+fn devices(batch:&[String],response:&Node,creds:&Creds)->Result<BTreeSet<String>,String>{
+    let (peers,missing)=device_batch(batch,response,creds)?;
+    if !missing.is_empty(){return Err("Incomplete device list".into())}
+    Ok(peers)
+}
+
+fn device_batch(batch: &[String], response: &Node, creds: &Creds) -> Result<(BTreeSet<String>,Vec<String>), String> {
     let me = creds.me.as_ref().ok_or("No linked account")?;
     let list = response
         .child("usync")
@@ -149,10 +156,128 @@ fn devices(batch: &[String], response: &Node, creds: &Creds) -> Result<BTreeSet<
             peers.insert(device_id(jid, index as u32));
         }
     }
-    if !missing.is_empty() {
-        return Err("Incomplete device list".into());
+    Ok((peers,missing.into_iter().map(str::to_owned).collect()))
+}
+
+// Audience checks resolve registered devices only. Do not request prekeys,
+// issue a media upload, encrypt a message or write anything to the timeline.
+async fn status_query(shared:Arc<Shared>,batch:Vec<String>,key:bool)
+    -> (Vec<String>,Result<Node,String>) {
+    let request=if key {
+        let users=batch.iter().map(|id|Node::new("user",vec![("jid",id)])).collect();
+        query("@s.whatsapp.net","encrypt",children("key",vec![],users))
+    } else {devices_request(&batch)};
+    let result=send_iq(&shared,request).await;
+    (batch,result)
+}
+
+// Bound in-flight IQs and pair every result with its own requested IDs.
+fn lookup_batches(shared:&Arc<Shared>,ids:&[String],size:usize,key:bool,parallel:usize)
+    -> impl futures_util::Stream<Item=(Vec<String>,Result<Node,String>)> {
+    let pending=ids.chunks(size).map(|batch|status_query(shared.clone(),batch.to_vec(),key)).collect::<Vec<_>>();
+    futures_util::stream::iter(pending).buffer_unordered(parallel)
+}
+
+async fn status_devices(shared:&Arc<Shared>,members:&[String],creds:&Creds)
+    ->Result<(BTreeSet<String>,Vec<String>,HashMap<String,String>),String>{
+    let own=strip_device(&creds.me.as_ref().ok_or("Not linked")?.id);
+    let mut peers=BTreeSet::new();
+    let mut pending=members.to_vec();
+    let mut identities=HashMap::new();
+    let own_lid=strip_device(&creds.me.as_ref().ok_or("Not linked")?.lid);
+    if valid_member(&own_lid) && own_lid.ends_with("@lid"){identities.insert(own.clone(),own_lid);}
+
+    for batch_size in [64,16] {
+        let mut retry=Vec::new();
+        let mut requests=lookup_batches(shared,&pending,batch_size,false,3);
+        while let Some((ref batch,response))=requests.next().await{
+            let response=response.map_err(|why|{
+                info!("status lookup: request unsuccessful");
+                if why=="Timed out" {"Status lookup timeout"}else{"Status lookup failed"}
+            })?;
+            let (found,_) = device_batch(batch,&response,creds)?;
+            // Only use phone/LID pairs supplied in this authenticated lookup
+            // for an explicitly selected recipient. Never add a new target.
+            if let Some(users)=response.child("usync").and_then(|n|n.child("list")){
+                for user in users.children().iter().filter(|n|n.tag=="user"){
+                    if let (Some(pn),Some(lid))=(user.attr("jid"),user.child("lid").and_then(|n|n.attr("val"))){
+                        if pn!=own && batch.iter().any(|u|u==pn) && valid_member(lid) && lid.ends_with("@lid"){
+                            identities.insert(pn.to_string(),lid.to_string());
+                        }
+                    }
+                }
+            }
+            for user in batch {
+                if !found.contains(user){retry.push(user.clone())}
+            }
+            peers.extend(found);
+        }
+        pending=retry;
+        if pending.is_empty(){break}
     }
-    Ok(peers)
+    // Availability of the sender's own mirror does not decide delivery to others.
+    pending.retain(|jid|jid!=&own);
+    let mut unique=BTreeSet::new();
+    if identities.values().any(|lid|!unique.insert(lid)){return Err("Check audience".into())}
+    let rejected:BTreeSet<_>=pending.iter().cloned().collect();
+    peers.retain(|jid|!rejected.contains(&strip_device(jid)));
+    info!("status lookup: requested={} unavailable={} devices={}",members.len()-1,pending.len(),peers.len());
+    Ok((peers,pending,identities))
+}
+
+// Count only primary devices listed in the original audience, never companions
+// or our own devices. A missing primary must never leave its linked devices in.
+fn status_count(members:&[String],peers:&BTreeSet<String>,own:&str)->Result<usize,String>{
+    let eligible:BTreeSet<_>=members.iter().map(String::as_str).collect();
+    if peers.iter().any(|p|!eligible.contains(strip_device(p).as_str())){
+        return Err("Check audience".into())
+    }
+    let count=members.iter().filter(|id|id.as_str()!=own && peers.contains(*id)).count();
+    if count==0{return Err("No reachable contacts".into())}
+    Ok(count)
+}
+
+fn remove_unverified(peers:&mut BTreeSet<String>,missing:&[String],bundles:&HashMap<String,signal::RemoteBundleWithSig>){
+    // A key for an unavailable companion must never be substituted with another device's key.
+    for device in missing {
+        if !bundles.contains_key(device){peers.remove(device);}
+    }
+    let primaries=peers.iter().filter(|jid|device_of(jid)==0).cloned().collect::<BTreeSet<_>>();
+    peers.retain(|jid|primaries.contains(&strip_device(jid)));
+}
+
+#[test]
+fn status_audience_intersection_skips_unreachable_contacts_only(){
+    let own="100@s.whatsapp.net";
+    let mut members=(200..524).map(|n|format!("{n}@s.whatsapp.net")).collect::<Vec<_>>();
+    members.push(own.into());
+    let mut peers=members.iter().cloned().collect::<BTreeSet<_>>();
+    peers.insert("200:3@s.whatsapp.net".into());
+    peers.insert("201:2@s.whatsapp.net".into());
+    peers.remove("202@s.whatsapp.net");
+    remove_unverified(&mut peers,&["200@s.whatsapp.net".into(),"201:2@s.whatsapp.net".into()],&HashMap::new());
+    assert_eq!(status_count(&members,&peers,own),Ok(322));
+    assert!(!peers.contains("200:3@s.whatsapp.net"));
+    assert!(peers.contains("201@s.whatsapp.net"));
+    peers.insert("799@s.whatsapp.net".into());
+    assert!(status_count(&members,&peers,own).is_err());
+    assert!(status_count(&members,&BTreeSet::from([own.to_string()]),own).is_err());
+    peers.remove("799@s.whatsapp.net");
+    peers.remove(own);
+    assert_eq!(status_count(&members,&peers,own),Ok(322));
+    assert!(status_count(&members,&BTreeSet::new(),own).is_err());
+}
+
+pub(super) async fn status_check(shared:&Arc<Shared>,mut list:Vec<String>)->Result<serde_json::Value,String>{
+    if !shared.connected.load(Ordering::SeqCst){return Err("Offline".into())}
+    let creds=load_creds(shared);
+    if !identity_ready(&creds){return Err("Repair link".into())}
+    let own=strip_device(&creds.me.as_ref().ok_or("Not linked")?.id);
+    list.retain(|id|id!=&own);
+    if !valid_audience(&list) || !valid_member(&own){return Err("Check audience".into())}
+    list.push(own);
+    let (peers,missing,_)=status_devices(shared,&list,&creds).await?;
+    Ok(json!({"total":list.len()-1,"unavailable":missing.len(),"devices":peers.len()}))
 }
 
 pub(super) async fn send(
@@ -160,11 +285,34 @@ pub(super) async fn send(
     group: &str,
     text: &str,
     quote: Option<(&str, &str, &str)>,
-    audio: Option<proto::AudioMessage>,
+    media: Option<proto::Message>,
     change: Option<(&str, action::Action<'_>)>,
 ) -> Result<serde_json::Value, String> {
+    deliver(shared,group,text,quote,media,change,None,0).await
+}
+
+pub(super) async fn deliver(
+    shared: &Arc<Shared>,
+    group: &str,
+    text: &str,
+    quote: Option<(&str, &str, &str)>,
+    media: Option<proto::Message>,
+    change: Option<(&str, action::Action<'_>)>,
+    audience: Option<Vec<String>>,
+    expiration:u32,
+) -> Result<serde_json::Value, String> {
+    deliver_pending(shared,group,text,quote,async {Ok(media)},change,audience,expiration).await
+}
+
+pub(super) async fn deliver_pending(
+    shared:&Arc<Shared>, group:&str, text:&str, quote:Option<(&str,&str,&str)>,
+    upload:impl std::future::Future<Output=Result<Option<proto::Message>,String>> + Send,
+    change:Option<(&str,action::Action<'_>)>, audience:Option<Vec<String>>, expiration:u32
+)->Result<serde_json::Value,String>{
     let task = async {
-        if db_of(shared).list_chat_row(group).is_none() {
+        let status = group == "status@broadcast";
+        if status != audience.is_some() {return Err("Confirm audience".into());}
+        if !status && !valid_member(group) && (!group.ends_with("@g.us") || db_of(shared).list_chat_row(group).is_none()) {
             return Err("Unknown chat".to_string());
         }
         let target = if let Some((id, _)) = change {
@@ -185,7 +333,13 @@ pub(super) async fn send(
         if !shared.connected.load(Ordering::SeqCst) {
             return Err("Offline".into());
         }
-        let (mode, members) = if group.ends_with("@g.us") {
+        let (mode, members) = if let Some(mut list) = audience {
+            let own = strip_device(&creds.me.as_ref().ok_or("Not linked")?.id);
+            list.retain(|id|id != &own);
+            if !valid_member(&own) || !valid_audience(&list) { return Err("Check audience".into()); }
+            list.push(own);
+            ("pn".into(),list)
+        } else if group.ends_with("@g.us") {
             let metadata = send_iq(
                 shared,
                 query(
@@ -224,77 +378,127 @@ pub(super) async fn send(
         } else {
             None
         };
-        let mut peers = BTreeSet::new();
-        for batch in members.chunks(100) {
-            let result = send_iq(shared, devices_request(batch)).await?;
-            peers.extend(devices(batch, &result, &creds)?);
-            info!("outgoing: devices resolved");
-        }
-        if !group.ends_with("@g.us") && members.iter().any(|u| !peers.contains(u)) {
-            return Err("Missing primary device".into());
-        }
-        if peers.is_empty() {
-            return Err("No recipients".into());
-        }
-        let missing: Vec<_> = {
-            let db = db_of(shared);
-            peers
-                .iter()
-                .filter(|id| signal::load_session(&db, &strip_device(id), device_of(id)).is_none())
-                .cloned()
-                .collect()
-        };
-        let mut bundles = HashMap::new();
-        for batch in missing.chunks(100) {
-            let users = batch
-                .iter()
-                .map(|id| Node::new("user", vec![("jid", id)]))
-                .collect();
-            let keys = send_iq(
-                shared,
-                query("@s.whatsapp.net", "encrypt", children("key", vec![], users)),
-            )
-            .await?;
-            for user in keys
-                .child("list")
-                .ok_or("Missing group keys")?
-                .children()
-                .iter()
-                .filter(|n| n.tag == "user")
-            {
-                let Some(raw) = user.attr("jid") else {
-                    continue;
-                };
-                let id = device_id(raw, device_of(raw));
-                if batch.contains(&id) {
-                    let bundle = parse_key_bundle(user).ok_or("Invalid group key")?;
-                    let signed = [&[5u8][..], &bundle.signed_prekey].concat();
-                    if !crypto::djb_verify(&bundle.identity, &signed, &bundle.signed_prekey_sig) {
-                        return Err("Group key verification failed".into());
+        let resolve=||async {
+            let mut identities=HashMap::new();
+            let mut peers=if status {
+                let (peers,_,mapping)=status_devices(shared,&members,&creds).await?;
+                identities=mapping;
+                status_count(&members,&peers,&author)?;
+                peers
+            }else{
+                let mut peers=BTreeSet::new();
+                for batch in members.chunks(100) {
+                    let result=send_iq(shared,devices_request(batch)).await?;
+                    peers.extend(devices(batch,&result,&creds)?);
+                    info!("outgoing: devices resolved");
+                }
+                peers
+            };
+            if !status && !group.ends_with("@g.us") && members.iter().any(|u| !peers.contains(u)) {
+                return Err("Missing primary device".into());
+            }
+            if peers.is_empty() {
+                return Err("No recipients".into());
+            }
+            let missing: Vec<_> = {
+                let db = db_of(shared);
+                peers
+                    .iter()
+                    .filter(|id| {
+                        let pn=strip_device(id);
+                        let identity=identities.get(&pn).unwrap_or(&pn);
+                        signal::load_session(&db,identity,device_of(id)).is_none()
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let mut bundles = HashMap::new();
+            let key_ids=missing.iter().map(|id|{
+                let pn=strip_device(id);
+                device_id(identities.get(&pn).unwrap_or(&pn),device_of(id))
+            }).collect::<Vec<_>>();
+            let key_targets=key_ids.iter().cloned().zip(missing.iter().cloned()).collect::<HashMap<_,_>>();
+            let mut queries=lookup_batches(shared,&key_ids,if status{40}else{100},true,if status{3}else{1});
+            while let Some((batch,reply))=queries.next().await {
+                let keys=reply?;
+                for user in keys
+                    .child("list")
+                    .ok_or("Missing group keys")?
+                    .children()
+                    .iter()
+                    .filter(|n| n.tag == "user")
+                {
+                    let Some(raw) = user.attr("jid") else {
+                        continue;
+                    };
+                    let id = device_id(raw, device_of(raw));
+                    if batch.contains(&id) {
+                        let Some(bundle) = parse_key_bundle(user) else {
+                            if status {continue}
+                            return Err("Invalid group key".into())
+                        };
+                        let signed = [&[5u8][..], &bundle.signed_prekey].concat();
+                        if !crypto::djb_verify(&bundle.identity, &signed, &bundle.signed_prekey_sig) {
+                            if status {continue}
+                            return Err("Group key verification failed".into());
+                        }
+                        bundles.insert(key_targets[&id].clone(), bundle);
                     }
-                    bundles.insert(id, bundle);
+                }
+            }
+            let skipped=if status{
+                info!("status post: needed={} verified={} mapped={}",missing.len(),bundles.len(),identities.len());
+                remove_unverified(&mut peers,&missing,&bundles);
+                let count=status_count(&members,&peers,&author)?;
+                info!("status post: ready={} skipped={}",count,members.len()-1-count);
+                members.len()-1-count
+            }else{0};
+            info!("outgoing: key lookup completed");
+            Ok::<_,String>((peers,identities,bundles,skipped))
+        };
+        // Resolve only after Send. Never submit until both operations succeeded.
+        // Discard stale device snapshots after a long transfer.
+        let started=std::time::Instant::now();
+        let (media,mut routes)=tokio::try_join!(upload,resolve())?;
+        if status && started.elapsed().as_secs()>=60 {routes=resolve().await?;}
+        let (peers,identities,bundles,skipped)=routes;
+        if status {info!("status post: prepared_ms={}",started.elapsed().as_millis());}
+        let ts=if status{crate::pipeline::now_millis()}else{ts};
+        let mut wmi = crate::pipeline::build_text_wmi(group, text, ts);
+        if let Some((id, author, body)) = quote {
+            let original=db_of(shared).message_by_id(id).map_err(|_|"Store")?;
+            if let Some(story)=original.as_ref().filter(|m|m.kind=="status" && m.chat_id=="status@broadcast"){
+                if story.deleted || story.view_once || story.from_me || !valid_member(group) ||
+                    strip_device(&story.sender)!=group || author!=group || !(0..86400000).contains(&ts.saturating_sub(story.ts)){
+                    return Err("Status no longer available".into())
+                }
+                apply_quote(&mut wmi,id,author,if story.body.is_empty(){"Status"}else{&story.body});
+                let info=wmi.message.as_mut().and_then(|m|m.extended_text_message.as_mut())
+                    .and_then(|m|m.context_info.as_mut()).ok_or("Missing status quote")?;
+                info.remote_jid=Some("status@broadcast".into());
+            }else{
+                apply_quote(&mut wmi, id, author, body);
+                if let Some(row)=original.as_ref().filter(|m|m.chat_id==group && !m.deleted && !m.view_once){
+                    if let Some(info)=wmi.message.as_mut().and_then(|m|m.extended_text_message.as_mut())
+                        .and_then(|m|m.context_info.as_mut()){
+                        if let Some(media)=quoted_attachment(row){info.quoted_message=Some(Box::new(media));}
+                    }
                 }
             }
         }
-        info!("outgoing: key lookup completed");
-        let mut wmi = crate::pipeline::build_text_wmi(group, text, ts);
-        if let Some((id, author, body)) = quote {
-            apply_quote(&mut wmi, id, author, body);
-        }
-        let message = match (mutation, audio) {
+        let mut message = match (mutation, media) {
             (Some(m), _) => m,
-            (_, Some(a)) => proto::Message {
-                audio_message: Some(a),
-                ..Default::default()
-            },
+            (_, Some(m)) => m,
             _ => wmi.message.ok_or("Missing message")?,
         };
         let id = wmi.key.and_then(|k| k.id).ok_or("Missing message ID")?;
+        if !status && change.is_none(){apply_timer(&mut message,expiration);}
         let data = crate::pipeline::extract_message(&message);
         let plan = Plan {
             group: group.into(),
             mode,
             peers,
+            identities,
             bundles,
             message,
             id: id.clone(),
@@ -321,14 +525,16 @@ pub(super) async fn send(
                 &id,
                 group,
                 &data.body,
-                &data.kind,
+                if status {"status"} else {&data.kind},
                 ts,
                 data.meta.to_string(),
             );
         }
-        Ok(json!({"id":id,"ts":ts}))
+        Ok(if status{json!({"id":id,"ts":ts,"skipped":skipped})}else{json!({"id":id,"ts":ts})})
     };
-    tokio::time::timeout(std::time::Duration::from_secs(48), task)
+    tokio::time::timeout(std::time::Duration::from_secs(
+        if group=="status@broadcast" { 240 } else { 48 }
+    ), task)
         .await
         .map_err(|_| "Send unconfirmed".to_string())?
 }
@@ -338,8 +544,8 @@ impl Plan {
     // sender key per message prevents access by former members and avoids
     // relying on a stale list of devices that received earlier keys.
     pub(super) fn seal(mut self, db: &crate::store::Store, creds: &Creds) -> Result<Node, String> {
-        let grouped = self.group.ends_with("@g.us");
-        let voice = self.message.audio_message.is_some();
+        let grouped = self.group.ends_with("@g.us") || self.group == "status@broadcast";
+        let media = media_type(&self.message);
         let mut key = signal::new_sender_key_state();
         let mut public = vec![5];
         public.extend_from_slice(&signal::pub_of_priv(&key.signing_key));
@@ -374,7 +580,8 @@ impl Plan {
         let mut updates = Vec::new();
         let mut fresh = false;
         for peer in &self.peers {
-            let base = strip_device(peer);
+            let pn=strip_device(peer);
+            let base=self.identities.get(&pn).unwrap_or(&pn).clone();
             let dev = device_of(peer);
             let mut session = match signal::load_session(db, &base, dev) {
                 Some(s) => s,
@@ -409,8 +616,8 @@ impl Plan {
                 out.payload
             };
             let mut enc = Node::new("enc", vec![("v", "2"), ("type", &out.enc_type)]);
-            if !grouped && voice {
-                enc.attrs.push(("mediatype".into(), "ptt".into()));
+            if !grouped && media.is_some() {
+                enc.attrs.push(("mediatype".into(), media.unwrap().into()));
             }
             enc.content = NodeContent::Bytes(bytes);
             nodes.push(children("to", vec![("jid", peer)], vec![enc]));
@@ -422,8 +629,8 @@ impl Plan {
         let mut payload = Vec::new();
         if grouped {
             let mut enc = Node::new("enc", vec![("v", "2"), ("type", "skmsg")]);
-            if voice {
-                enc.attrs.push(("mediatype".into(), "ptt".into()));
+            if media.is_some() {
+                enc.attrs.push(("mediatype".into(), media.unwrap().into()));
             }
             enc.content = NodeContent::Bytes(signal::encrypt_group_message(&mut key, &direct));
             payload.push(enc);
@@ -444,7 +651,7 @@ impl Plan {
             ("to", self.group.as_str()),
             (
                 "type",
-                if voice {
+                if media.is_some() {
                     "media"
                 } else if self.message.reaction_message.is_some() {
                     "reaction"
@@ -458,7 +665,7 @@ impl Plan {
             Some(14) => attrs.push(("edit", "1")),
             _ => {}
         }
-        if grouped {
+        if self.group.ends_with("@g.us") {
             attrs.push(("addressing_mode", &self.mode));
         }
         Ok(children("message", attrs, payload))
@@ -613,6 +820,12 @@ mod tests {
         assert!(!targets.contains("100:7@lid") && !targets.contains("222@lid"));
         assert!(targets.contains("101:7@lid"));
         assert!(devices(&["300@lid".into()], &response, &c).is_err());
+        let mut partial=members.clone();
+        partial.push("300@lid".into());
+        let (found,absent)=device_batch(&partial,&response,&c).unwrap();
+        assert_eq!(absent,vec!["300@lid"]);
+        assert_eq!(found,targets);
+        assert!(devices(&partial,&response,&c).is_err());
     }
 
     #[test]
@@ -623,6 +836,7 @@ mod tests {
             group: "101@lid".into(),
             mode: String::new(),
             peers: BTreeSet::new(),
+            identities: HashMap::new(),
             bundles: HashMap::new(),
             id: "example".into(),
             message: proto::Message {
@@ -695,6 +909,7 @@ mod tests {
             group: "12@g.us".into(),
             mode: "lid".into(),
             peers: BTreeSet::new(),
+            identities: HashMap::new(),
             bundles: HashMap::new(),
             message: wmi.message.unwrap(),
             id: "fixture".into(),
@@ -755,4 +970,77 @@ mod tests {
             assert_eq!(ext.meta["quoted"]["stanzaId"], "quote");
         }
     }
+}
+
+pub(super) fn valid_audience(list: &[String]) -> bool {
+    !list.is_empty() && list.iter().all(|id| valid_member(id) && id.ends_with("@s.whatsapp.net"))
+        && list.iter().collect::<BTreeSet<_>>().len() == list.len()
+}
+fn media_type(message:&proto::Message)->Option<&'static str>{
+    let m=message.view_once_message_v2.as_ref().and_then(|w|w.message.as_deref()).unwrap_or(message);
+    if m.image_message.is_some(){Some("image")}
+    else if m.video_message.is_some(){Some("video")}
+    else if m.document_message.is_some(){Some("document")}
+    else if m.sticker_message.is_some(){Some("sticker")}
+    else {m.audio_message.as_ref().map(|a|if a.ptt==Some(true){"ptt"}else{"audio"})}
+}
+#[test]
+fn explicit_status_and_ephemeral_media(){
+    assert!(!valid_audience(&[]));
+    assert!(valid_audience(&(0..201).map(|n|format!("12025550{n:03}@s.whatsapp.net")).collect::<Vec<_>>()));
+    assert!(!valid_audience(&["12025550122@s.whatsapp.net".into(),"12025550122@s.whatsapp.net".into()]));
+    assert!(!valid_audience(&["abc@s.whatsapp.net".into()]));
+    assert!(!valid_audience(&["23@g.us".into()]));
+    assert!(valid_audience(&["2348000000000@s.whatsapp.net".into()]));
+    let m = proto::Message{view_once_message_v2:Some(proto::FutureProofMessage{
+        message:Some(Box::new(proto::Message{image_message:Some(proto::ImageMessage{view_once:Some(true), caption:Some("private".into()),..Default::default()}),..Default::default()}))
+    }),..Default::default()};
+    assert_eq!(media_type(&m),Some("image"));
+    let row=crate::pipeline::extract_message(&m);
+    assert!(row.view_once && row.body.is_empty() && row.meta.get("mediaKey").is_none());
+}
+
+fn apply_timer(m:&mut proto::Message,expiration:u32){
+    if !matches!(expiration,86400|604800|7776000){return;}
+    if let Some(text)=m.conversation.take(){
+        m.extended_text_message=Some(proto::ExtendedTextMessage{text:Some(text),..Default::default()});
+    }
+    macro_rules! timed {
+        ($field:ident)=>{if let Some(v)=m.$field.as_mut(){v.context_info.get_or_insert_with(Default::default).expiration=Some(expiration);}};
+    }
+    timed!(extended_text_message);
+    timed!(image_message);
+    timed!(video_message);
+    timed!(document_message);
+    timed!(audio_message);
+    timed!(sticker_message);
+}
+#[test]
+fn expiry_preserves_text_and_media(){
+    let mut m=proto::Message{conversation:Some("test".into()),..Default::default()};
+    apply_timer(&mut m,86400);
+    let got=crate::pipeline::extract_message(&m);
+    assert_eq!(got.body,"test");
+    assert_eq!(got.meta["expiration"],86400);
+    let mut image=proto::Message{image_message:Some(Default::default()),..Default::default()};
+    apply_timer(&mut image,604800);
+    assert_eq!(crate::pipeline::extract_message(&image).meta["expiration"],604800);
+}
+
+// Only a visual reference travels in a reply. No original file paths or keys.
+fn quoted_attachment(m:&crate::store::MessageRow)->Option<proto::Message>{
+    if m.deleted || m.view_once || !matches!(m.kind.as_str(),"image"|"video"){return None}
+    let meta:serde_json::Value=serde_json::from_str(&m.meta).ok()?;
+    if meta["expiration"].as_u64().unwrap_or(0)!=0{return None}
+    let jpeg=meta["thumbnail"].as_str().filter(|s|s.len()<=45000)
+        .and_then(|s|decode_base64(s).ok()).filter(|b|b.len()<=32768 && b.starts_with(&[255,216,255]));
+    let mut out=proto::Message::default();
+    let caption=Some(m.body.chars().take(1024).collect());
+    if m.kind=="video" {
+        out.video_message=Some(proto::VideoMessage{caption,jpeg_thumbnail:jpeg,
+            seconds:meta["seconds"].as_u64().and_then(|n|n.try_into().ok()),..Default::default()});
+    }else{
+        out.image_message=Some(proto::ImageMessage{caption,jpeg_thumbnail:jpeg,..Default::default()});
+    }
+    Some(out)
 }

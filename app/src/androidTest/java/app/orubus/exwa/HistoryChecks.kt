@@ -1,5 +1,23 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.clampPhotoPan
+import app.orubus.exwa.ui.screens.storyPreviewBudget
+import kotlinx.coroutines.launch
+import app.orubus.exwa.data.StatusQueue
+import app.orubus.exwa.ui.screens.chatThumbnail
+import app.orubus.exwa.ui.screens.mayFetchPreview
+import app.orubus.exwa.ui.screens.canReshare
+import app.orubus.exwa.notify.MessageAlerts
+import app.orubus.exwa.ui.screens.muteDeadline
+import app.orubus.exwa.ui.screens.toggleMedia
+import app.orubus.exwa.data.StatusPrivacy
+import app.orubus.exwa.data.StatusContact
+import app.orubus.exwa.ui.screens.StickerPack
+import app.orubus.exwa.data.Outbox
+import app.orubus.exwa.data.Uploads
+import org.json.JSONObject
+import app.orubus.exwa.ui.screens.*
+import app.orubus.exwa.data.Message
 import app.orubus.exwa.notify.NotificationEngine
 import android.app.Activity
 import android.app.Instrumentation
@@ -23,7 +41,335 @@ class HistoryChecks : Instrumentation() {
         counts = arguments?.getString("localCounts") == "yes"
         start()
     }
+    private fun interfaceChecks(out:Bundle) {
+        // Old saved indices are identity keys, including after the tab reorder.
+        check(destinations(true,true,true)==listOf(1,3,2,0,4))
+        check(destinations(false,false,false)==listOf(0,4))
+        check(destinations(true,false,true)==listOf(1,3,0,4))
+        check(!canSubmit(" ",false) && !canSubmit("",false))
+        check(!canSubmit("reply",true) && canSubmit("reply",false))
+        check(app.orubus.exwa.ui.screens.recoverUnsentText("Draft","")=="Draft")
+        check(app.orubus.exwa.ui.screens.recoverUnsentText("Draft","New")=="Draft\nNew")
+        out.putString("sendRecovery","passed")
+        val now=System.currentTimeMillis()
+        val first=Message("one","status@broadcast",false,now-1000,"A1",sender="101:7@s.whatsapp.net")
+        val middle=first.copy(id="two",ts=now-500,sender="102@s.whatsapp.net",body="B1")
+        val latest=first.copy(id="three",ts=now,sender="101@s.whatsapp.net",body="A2")
+        val byPerson=storyGroups(listOf(latest,first,middle,latest))
+        check(byPerson.size==2 && byPerson[0]==listOf(first,latest) && byPerson[1]==listOf(middle))
+        check(storyGroups(listOf(latest.copy(fromMe=true),middle.copy(fromMe=true))).size==1)
+        check(storyGroups(listOf(first.copy(sender=""),middle.copy(sender=""))).size==2)
+        val opts=ExwaPrefs.Options()
+        val sample=first.copy(kind="image",chatId="111@s.whatsapp.net")
+        val thumbMeta=org.json.JSONObject().put("thumbnail","/9j/2Q==").put("mediaKey","test")
+            .put("directPath","/test").put("fileLength",4096L)
+        val legacy=JSONObject(thumbMeta.toString()).apply{remove("fileLength");remove("thumbnail");put("mimetype","image/jpeg")}
+        val storyPost=sample.copy(chatId="status@broadcast",kind="status")
+        check(storyPreviewBudget(storyPost,legacy,false)==1048576L)
+        check(storyPreviewBudget(sample,legacy,true)==0L)
+        check(storyPreviewBudget(storyPost.copy(viewOnce=true),legacy,true)==0L)
+        check(storyPreviewBudget(storyPost.copy(deleted=true),legacy,true)==0L)
+        legacy.put("fileLength",9L*1048576L).put("mimetype","video/mp4")
+        check(storyPreviewBudget(storyPost,legacy,true)==16777216L)
+        check(storyPreviewBudget(storyPost,legacy,false)==0L)
+        check(storyPreviewBudget(storyPost,legacy.put("fileLength",Long.MAX_VALUE),true)==0L)
+        out.putString("legacyStatusPreview","passed")
+        check(chatThumbnail(sample,thumbMeta)?.size==4)
+        check(chatThumbnail(sample.copy(kind="video"),thumbMeta)?.size==4)
+        check(chatThumbnail(sample.copy(viewOnce=true),thumbMeta)==null)
+        check(chatThumbnail(sample.copy(deleted=true),thumbMeta)==null)
+        check(mayFetchPreview(sample,thumbMeta) && !mayFetchPreview(sample.copy(viewOnce=true),thumbMeta))
+        check(!mayFetchPreview(sample,thumbMeta.put("fileLength",2000000000L)))
+        check(chatThumbnail(sample,thumbMeta.put("thumbnail","not-jpeg"))==null)
+        check(chatThumbnail(sample,thumbMeta.put("thumbnail","A".repeat(45001)))==null)
+        val mediaDir=app.orubus.exwa.Accounts.files(targetContext).resolve("media").apply{mkdirs()}
+        val previewFile=java.io.File.createTempFile("sample",".jpg",mediaDir)
+        try {
+            previewFile.writeBytes(byteArrayOf(1,2,3))
+            check(StickerMedia.cached(targetContext,sample,org.json.JSONObject().put("path",previewFile.path))==previewFile.canonicalFile)
+            check(StickerMedia.cached(targetContext,sample.copy(viewOnce=true),org.json.JSONObject().put("path",previewFile.path))==null)
+        }finally{previewFile.delete()}
+        check(quoteSummary(sample.copy(kind="video",body=""),165)=="Video (2:45)")
+        check(quoteSummary(sample.copy(kind="image",body=""),0)=="Photo")
+        check(quoteSummary(sample.copy(kind="image",body="Hidden",viewOnce=true),0)=="View once")
+        check(quoteSummary(sample.copy(body="Hidden",deleted=true),0)=="Message deleted")
+        out.putString("quoteCards","passed")
+        out.putString("inlineMedia","passed")
+        check(duckTrusted(android.net.Uri.parse("https://duck.ai/")))
+        check(duckTrusted(android.net.Uri.parse("https://duckduckgo.com/?ia=chat")))
+        for(url in listOf("http://duck.ai","https://duck.ai.example.com","https://duck.ai@other.test","file:///data/"))
+            check(!duckTrusted(android.net.Uri.parse(url)))
+        out.putString("duckOrigins","passed")
+        for(x in listOf(.40f,.46f,.50f,.54f,.60f)){
+            val middleHold=StoryGestures()
+            middleHold.down(x,true);middleHold.tick(6000)
+            check(middleHold.held && !middleHold.edge && middleHold.rate==1f)
+            middleHold.release()
+        }
+        for(x in listOf(.1f,.33f,.39f,.61f,.67f,.9f)){
+            val gesture=StoryGestures()
+            gesture.down(x,true)
+            check(gesture.edge)
+            for((ms,rate) in listOf(1999L to 1f,2000L to 2f,3250L to 2.5f,4500L to 3f,8000L to 3f)){
+                gesture.tick(ms);check(gesture.rate==rate)
+            }
+            gesture.release();check(gesture.rate==1f)
+            gesture.down(x,true);gesture.tick(2010);gesture.lock();gesture.tick(5000);gesture.release()
+            check(gesture.rate==2f)
+            gesture.down(.5f,true);gesture.tick(6000)
+            check(!gesture.edge && gesture.held && gesture.rate==2f)
+            gesture.release()
+            check(gesture.rate==2f && StoryGestures().rate==1f)
+        }
+        val far=androidx.compose.ui.geometry.Offset(9000f,-9000f)
+        check(clampPhotoPan(far,400f,800f,2f,1f)==androidx.compose.ui.geometry.Offset.Zero)
+        check(clampPhotoPan(far,400f,800f,2f,2f)==androidx.compose.ui.geometry.Offset(200f,0f))
+        val tallPan=clampPhotoPan(far,800f,400f,.5f,2f)
+        check(tallPan.x==0f && tallPan.y== -200f)
+        val migrated=ExwaPrefs.Options("""{"|rightControls":"true","|interface":"ios"}""")
+        check(!migrated.rightComposer() && migrated.rightComposer(false))
+        val separate=ExwaPrefs.Options("""{"|rightControls":"false","|iosRightControls":"true"}""")
+        check(!separate.rightComposer() && separate.rightComposer(true))
+        check(migrated.composerKey()=="iosRightControls" && separate.composerKey()=="rightControls")
+        out.putString("composerParity","passed")
+        check(useSideViewer(812f,375f,1f,false))
+        check(useSideViewer(812f,155f,1.8f,true))
+        check(!useSideViewer(375f,812f,1f,false))
+        check(!useSideViewer(812f,375f,3.5f,false))
+        out.putString("adaptivePhoto","passed")
+        out.putString("photoPan","passed")
+        out.putString("storyGestures","passed")
+        val post=first.copy(kind="status")
+        check(post.canReshare(opts,now))
+        check(!post.copy(deleted=true).canReshare(opts,now))
+        check(!post.copy(viewOnce=true).canReshare(opts,now))
+        check(!post.canReshare(opts,now+86400000))
+        check(!post.canReshare(ExwaPrefs.Options(JSONObject().put(latest.sender+"|private",true).toString()),now))
+        check(first.visibleStory(now,opts,emptySet()))
+        check(!first.visibleStory(now,opts,setOf(latest.sender)))
+        check(!first.visibleStory(now,ExwaPrefs.Options(org.json.JSONObject().put(latest.sender+"|locked",true).toString()),emptySet()))
+        check(!first.copy(viewOnce=true).visibleStory(now,opts,emptySet()))
+        check(!first.copy(ts=now-86400000L).visibleStory(now,opts,emptySet()))
+        check(!first.copy(ts=now+1).visibleStory(now,opts,emptySet()))
+        check(findMessages(listOf(first,latest.copy(deleted=true),first.copy(viewOnce=true),middle)," a ")==listOf(first))
+        check(findMessages(listOf(first)," ").isEmpty())
+        val midnight=java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        check(dayStamp(midnight)=="Today" && dayStamp(midnight-1)=="Yesterday")
+        check(!sameRun(first.copy(ts=midnight-1),first.copy(ts=midnight)))
+        check(sameRun(first.copy(ts=midnight),first.copy(ts=midnight+1)))
+        check(!sameRun(first,middle))
+        check(!sameRun(first,first.copy(ts=now+300001)))
+        for(flags in 0..31) {
+            val canPlay=playStory(flags and 1!=0,flags and 2!=0,flags and 4!=0,flags and 8!=0,flags and 16!=0)
+            check(canPlay==(flags==3))
+        }
+        val card=requireNotNull(renderStatusCard("A bright morning 🌱",android.graphics.Color.BLUE))
+        check(card.width==1080 && card.height==1920 && card.getPixel(0,0)==android.graphics.Color.BLUE)
+        card.recycle()
+        check(renderStatusCard("x".repeat(651),0)==null && renderStatusCard(" ",0)==null)
+        val favorites=PersonalList("one","Weekend",setOf("123@lid","family@g.us"))
+        val lists=listOf(favorites,PersonalList("two","Plans",emptySet()))
+        check(decodeLists(encodeLists(lists))==lists)
+        check(availableName("Weekend","one",lists))
+        check(!availableName(" weekend ","three",lists))
+        check(!availableName("ALL","three",lists))
+        check(!availableName(" ","three",lists))
+        check(availableName("Weekend","three",lists.drop(1)))
+        out.putString("personalLists","passed")
+        check(internationalNumber("+1 (202) 555-0122")=="12025550122")
+        check(internationalNumber("2025550122")==null && internationalNumber("+123x4567890")==null)
+        check(internationalNumber("+0123456789")==null)
+        check(sharedType(listOf("image/png","image/jpeg"))=="image/*")
+        check(sharedType(listOf("video/mp4","video/mp4"))=="video/mp4")
+        check(sharedType(listOf("audio/wav","text/plain"))=="*/*")
+        out.putString("selectionTypes","passed")
+        val url="https://wa.me/12025550122"
+        val qr=contactCode(url)
+        val pixels=IntArray(qr.width*qr.height)
+        qr.getPixels(pixels,0,qr.width,0,0,qr.width,qr.height)
+        val image=com.google.zxing.RGBLuminanceSource(qr.width,qr.height,pixels)
+        check(com.google.zxing.qrcode.QRCodeReader().decode(com.google.zxing.BinaryBitmap(
+            com.google.zxing.common.HybridBinarizer(image))).text==url)
+        qr.recycle()
+        check(runCatching{contactCode("invalid")}.isFailure)
+        out.putString("publicContactCode","passed")
+        val rules=org.json.JSONObject().put("1@lid|receipt","read")
+            .put("2@lid|receipt","delivery").put("3@lid|receipt","read")
+            .put("3@lid|private",true).put("4@lid|receipt","read")
+            .put("5@g.us|receipt","read").put("6@lid|locked",true).put("6@lid|receipt","read")
+        check(app.orubus.exwa.data.ExwaPrefs.Options(rules.toString()).receiptChats("[\"4@lid\"]")==
+            mapOf("1@lid" to "read","2@lid" to "delivery"))
+        check(app.orubus.exwa.data.ExwaPrefs.Options(rules.put("|ghost",true).toString()).receiptChats("[]").isEmpty())
+        rules.remove("|ghost")
+        val everyone=app.orubus.exwa.data.ExwaPrefs.Options(rules.put("|everyone","read").put("7@lid|receipt","quiet").toString())
+        val choices=everyone.receiptChats("[\"4@lid\"]")
+        check(choices["*"]=="read" && choices["7@lid"]=="quiet" && choices["2@lid"]=="delivery")
+        check(listOf("3@lid","4@lid","6@lid").all{choices[it]=="inactive"})
+        out.putString("selectiveReceipts","passed")
+        check(generateSequence(1f){app.orubus.exwa.ui.screens.nextSpeed(it)}.take(5)
+            .map{app.orubus.exwa.ui.screens.speedLabel(it)}.toList()==listOf("1×","1.5×","2×","3×","1×"))
+        out.putString("voiceRates","passed")
+        out.putString("interfaceChecks","passed")
+    }
+
     private suspend fun synthetic(out: Bundle) {
+        val name="test-outbox-"+java.util.UUID.randomUUID()+".db"
+        val number="12025550123"
+        val room="12025550124@s.whatsapp.net"
+        val storyDb="story-"+name
+        val story=JSONObject().put("text","First").put("kind","text")
+            .put("_privacy","snapshot").put("audience",org.json.JSONArray().put(room))
+        try{
+            StatusQueue(targetContext,storyDb).use{it.enqueue(number,story)}
+            StatusQueue(targetContext,storyDb).use{q->
+                val first=q.list(number,true).single()
+                check(q.list("12025550127").isEmpty())
+                kotlinx.coroutines.withTimeout(6000){
+                    val started=kotlinx.coroutines.CompletableDeferred<Unit>()
+                    val release=kotlinx.coroutines.CompletableDeferred<Unit>()
+                    val worker=launch{
+                        q.dispatch(first,{null}){p->
+                            check(!p.has("_privacy") && p.getString("text")=="First")
+                            started.complete(Unit)
+                            release.await()
+                            JSONObject().put("ok",true).put("result",JSONObject().put("id","a"))
+                        }
+                    }
+                    started.await()
+                    StatusQueue(targetContext,storyDb).use{ui->
+                        ui.enqueue(number,story.put("text","Second"))
+                        check(ui.list(number).map{it.state}==listOf("sending","queued"))
+                        check(!ui.cancel(first))
+                        ui.dispatch(first,{null}){error("double claim")}
+                        check(ui.list(number).first().state=="sending")
+                    }
+                    release.complete(Unit)
+                    worker.join()
+                }
+                val second=q.list(number).single()
+                check(JSONObject(second.payload).getString("text")=="Second")
+                q.dispatch(second,{null}){JSONObject().put("error","Offline")}
+                check(q.list(number).single().state=="queued")
+                q.dispatch(second,{"Privacy changed"}){error("audience changed")}
+                check(q.list(number).single().error=="Privacy changed")
+                check(q.retry(q.list(number).single()))
+                q.dispatch(second,{null}){JSONObject().put("error","Send unconfirmed")}
+                check(q.list(number,true).isEmpty() && q.list(number).single().state=="unconfirmed")
+                check(q.retry(q.list(number).single()))
+                q.writableDatabase.execSQL("UPDATE posts SET state='sending'")
+                q.recover()
+                check(q.list(number).single().state=="unconfirmed")
+                check(q.cancel(q.list(number).single()) && q.list(number).isEmpty())
+                q.enqueue(number,story)
+                check(q.cancel(q.list(number).single()) && q.list(number).isEmpty())
+                check(runCatching{q.enqueue(number,JSONObject())}.isFailure)
+            }
+            out.putString("statusQueue","passed")
+        }finally{targetContext.deleteDatabase(storyDb)}
+        val payload=JSONObject().put("to",room).put("text","Hello")
+        try{
+            Outbox(targetContext,name).use{queue->
+                queue.add(number,"messages.send",payload)
+                queue.add(number,"messages.reply",payload)
+                check(queue.next("12025550125")==null)
+                check(queue.list(number,room).size==2)
+            }
+            Outbox(targetContext,name).use{queue->
+                queue.listenForSends{wake->
+                    val startWake=android.os.SystemClock.elapsedRealtime()
+                    Outbox.notifyReady(targetContext)
+                    kotlinx.coroutines.withTimeout(2000L){wake.receive()}
+                    out.putString("signalMs",(android.os.SystemClock.elapsedRealtime()-startWake).toString())
+                    check(queue.list(number,room).size==2)
+                }
+                out.putString("outboxWake","passed")
+                val first=queue.next(number)!!
+                check(first.method=="messages.send")
+                check(!queue.dispatch(first){_,_->JSONObject().put("ok",false).put("error","Offline")})
+                check(queue.next(number)==first)
+                check(queue.dispatch(first){_,_->JSONObject().put("ok",true).put("result",JSONObject().put("id","receipt"))})
+                check(queue.receipt(first.id)=="receipt")
+                check(queue.receipt(first.id+1)==null)
+                val pending=first.timelineMessage(room)
+                val repeat=first.copy(id=first.id+1).timelineMessage(room)
+                check(pending.id!=repeat.id && pending.body==repeat.body && pending.status=="pending")
+                val confirmed=pending.copy(id="receipt",status="sent")
+                val read=confirmed.copy(status="read")
+                check(mergeConfirmed(listOf(read),listOf(confirmed,confirmed))==listOf(read))
+                check(mergeConfirmed(listOf(read),listOf(confirmed.copy(id="second"))).size==2)
+                check(sameRun(confirmed,repeat))
+                out.putString("timelineHandoff","passed")
+                out.putString("receiptIdentity","passed")
+                queue.dispatch(first){_,_->error("duplicate send")}
+                check(queue.list(number,room).size==1)
+                val next=queue.next(number)!!
+                check(next.method=="messages.reply")
+                queue.dispatch(next){_,_->throw java.io.IOException()}
+                check(queue.next(number)==null)
+                check(queue.list(number,room).single().state=="unconfirmed")
+                check(!queue.remove(next))
+                check(queue.change(next.copy(state="unconfirmed"),"queued"))
+                check(queue.change(next,"sending"))
+                queue.recover()
+                check(queue.next(number)==null && queue.list(number,room).single().state=="unconfirmed")
+                check(queue.remove(next.copy(state="unconfirmed")))
+                queue.add(number,"messages.react",JSONObject().put("chatId",room).put("emoji","👍"))
+                check(queue.next(number)!!.preview().contains("👍"))
+                check(queue.remove(queue.next(number)!!))
+                out.putString("offlineOrderAndRecovery","passed")
+                out.putString("reactionOutbox","passed")
+                check(app.orubus.exwa.data.Outbox.file(targetContext,JSONObject().put("file","../invalid"))==null)
+                val bitmap=android.graphics.Bitmap.createBitmap(20,10,android.graphics.Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(android.graphics.Color.GREEN)
+                val dir=targetContext.cacheDir.resolve("captures").apply{mkdirs()}
+                val file=java.io.File.createTempFile("test",".png",dir)
+                try{
+                    file.outputStream().use{bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}
+                    val uri=androidx.core.content.FileProvider.getUriForFile(targetContext,targetContext.packageName+".fileprovider",file)
+                    val item=Uploads.stage(targetContext,uri,"caption",true)
+                    val staged=Outbox.file(targetContext,item)!!
+                    try{
+                        check(item.getBoolean("once") && item.getString("mime")=="image/jpeg")
+                        val sticker=makeSticker(staged.readBytes(),false,90,true)
+                        val decoded=android.graphics.BitmapFactory.decodeByteArray(sticker,0,sticker.size)
+                        check(decoded.width==512 && decoded.height==512)
+                        queue.add(number,"messages.media",item.put("to",room))
+                        val job=queue.next(number)!!
+                        check(job.preview()=="View once")
+                        check(queue.remove(job) && !staged.exists())
+                        out.putString("viewOnceStaging","passed")
+                        out.putString("stickerEditor","passed")
+                        val pack=dir.resolve(java.util.UUID.randomUUID().toString()).apply{mkdirs()}
+                        try{
+                            val workers=java.util.concurrent.Executors.newFixedThreadPool(4)
+                            try{
+                                val attempts=(1..12).map{workers.submit<Boolean>{StickerPack.save(pack,sticker)}}
+                                check(attempts.count{it.get()}==1)
+                            }finally{workers.shutdown()}
+                            check(pack.listFiles()!!.size==1)
+                            check(pack.listFiles()!!.single().renameTo(pack.resolve("legacy.webp")))
+                            pack.resolve("older.webp").writeBytes(sticker)
+                            check(!StickerPack.save(pack,sticker) && StickerPack.index(pack).size==1)
+                            check(StickerPack.save(pack,sticker+1.toByte()) && StickerPack.index(pack).size==2)
+                            out.putString("stickerDuplicates","passed")
+                            val incoming=pack.resolve("legacy.webp")
+                            check(StickerPack.importFile(pack,incoming)==StickerPack.id(sticker))
+                            val second=pack.resolve("new").apply{mkdirs()}
+                            repeat(3){StickerPack.importFile(second,incoming)}
+                            check(StickerPack.index(second).size==1)
+                            val msg=app.orubus.exwa.data.Message("1","12@lid",false,1,"","sticker",meta="{}")
+                            fun allowed(item:app.orubus.exwa.data.Message,hidden:String="[]")=
+                                app.orubus.exwa.ui.screens.maySaveSticker(item,app.orubus.exwa.data.ExwaPrefs.Options(),hidden)
+                            check(allowed(msg) && !allowed(msg.copy(deleted=true)) && !allowed(msg.copy(viewOnce=true)))
+                            check(!allowed(msg.copy(meta="{\"expiration\":86400}")) && !allowed(msg,"[\"12@lid\"]"))
+                            out.putString("incomingStickerLibrary","passed")
+                        }finally{pack.deleteRecursively()}
+                    }finally{staged.delete()}
+                }finally{file.delete();bitmap.recycle()}
+            }
+        }finally{targetContext.deleteDatabase(name)}
+
+        interfaceChecks(out)
         val file = java.io.File.createTempFile("history-test", ".db", targetContext.cacheDir)
         val chat = "2345678999@lid"
         try {
@@ -71,11 +417,11 @@ class HistoryChecks : Instrumentation() {
             } else marker.writeBytes(digest)
             out.putString("handoff","passed")
             val activity=org.json.JSONObject().put("chatId","12@lid").put("online",true)
-            check(app.orubus.exwa.ui.screens.sharedActivity(activity,"12@lid",50000L)=="Online")
+            check(app.orubus.exwa.ui.screens.sharedActivity(activity,"12@lid",50000L)=="online")
             check(app.orubus.exwa.ui.screens.sharedActivity(activity,"42@lid",50000L)==null)
             activity.put("online",false).put("last","deny")
             check(app.orubus.exwa.ui.screens.sharedActivity(activity,"12@lid",50000L)=="")
-            check(app.orubus.exwa.ui.screens.sharedActivity(activity.put("last",20),"12@lid",50000L)!!.startsWith("Last seen"))
+            check(app.orubus.exwa.ui.screens.sharedActivity(activity.put("last",20),"12@lid",50000L)!!.startsWith("last seen today at "))
             out.putString("presence","passed")
             val reader = HistoryReader(targetContext,file)
             val list = reader.chats()
@@ -91,6 +437,54 @@ class HistoryChecks : Instrumentation() {
             check(HistoryReader.preview("text","sample",true,false) == "Deleted · sample")
             check(HistoryReader.preview("text","sample",true,true) == "Message deleted")
             out.putString("contacts","passed")
+            check(reader.chats(alias).first().name=="Test name")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
+                db.execSQL("INSERT INTO prefs VALUES('address:12025550122@s.whatsapp.net','Synced contact')")
+                val ref=org.json.JSONObject().put("mediaKey","test").put("directPath","/test").put("digest","a".repeat(64)).toString()
+                for(group in listOf("favorite","recent"))db.execSQL("INSERT INTO prefs VALUES(?,?)",arrayOf("pack:"+group+":sticker",ref))
+            }
+            check(reader.chats(alias).first().name=="Synced contact")
+            check(reader.contacts().any{it.name=="Synced contact"})
+            val statusBook=reader.statusContacts(app.orubus.exwa.data.ExwaPrefs.Options(),"[]","")
+            val pn="12025550122@s.whatsapp.net"
+            check(pn in StatusPrivacy().targets(statusBook))
+            check(reader.statusContacts(app.orubus.exwa.data.ExwaPrefs.Options(),"[]","12025550122").none{it.id==pn})
+            check(reader.statusContacts(app.orubus.exwa.data.ExwaPrefs.Options(),org.json.JSONArray(listOf(pn)).toString(),"").none{it.id==pn})
+            val people=listOf(StatusContact(pn,"Saved",true),StatusContact("12025550123@s.whatsapp.net","Sender",false))
+            check(StatusPrivacy.parse("").targets(people)==listOf(pn))
+            check(StatusPrivacy("except",setOf(pn)).targets(people).isEmpty())
+            val only=StatusPrivacy("only",setOf(people.last().id))
+            check(StatusPrivacy.parse(only.encode()).targets(people)==listOf(people.last().id))
+            check(only.targets(people.take(1)).isEmpty() && StatusPrivacy.parse("{").targets(people).isEmpty())
+            out.putString("statusPrivacy","passed")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{ db->
+                db.beginTransaction()
+                try{
+                    repeat(204){index->
+                        db.execSQL("INSERT INTO messages VALUES(?,'status@broadcast',0,?,'Post','status',0,0,'read','',?,0,'')",
+                            arrayOf("story-test-"+index,100000000L-index,if(index==203)"12025550122@s.whatsapp.net" else "12025550123@s.whatsapp.net"))
+                    }
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+                val feed=reader.statusFeed(100000001L)
+                check(feed.size==204 && feed.map{it.sender}.distinct().size==2)
+                check(reader.statusFeed(186400001L).isEmpty())
+                db.execSQL("DELETE FROM messages WHERE id LIKE 'story-test-%'")
+            }
+            check(app.orubus.exwa.ui.screens.statusConfirmation(0)=="Status posted.")
+            check(app.orubus.exwa.ui.screens.statusConfirmation(1).endsWith("1 unavailable contact."))
+            check(app.orubus.exwa.ui.screens.statusConfirmation(24).endsWith("24 unavailable contacts."))
+            check(app.orubus.exwa.ui.screens.statusFailure("No reachable contacts").contains("Nothing was sent"))
+            out.putString("partialStatusAudience","passed")
+            check(app.orubus.exwa.ui.screens.statusFailure("Incomplete device list").contains("Nothing was sent"))
+            check(app.orubus.exwa.ui.screens.statusFailure("Send unconfirmed").contains("Check My status"))
+            out.putString("statusHistoryAndErrors","passed")
+            val synced=reader.recentStickers(app.orubus.exwa.data.ExwaPrefs.Options(),"[]")
+            check(synced.count{it.id.startsWith("pack:")}==1 && synced.first().id=="pack:favorite:sticker")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
+                db.execSQL("DELETE FROM prefs WHERE k LIKE 'pack:%' OR k LIKE 'address:%'")
+            }
+            out.putString("transferredContactsAndStickers","passed")
             val first = reader.page(chat)
             val second = reader.page(chat,requireNotNull(first.older))
             val last = reader.page(chat,requireNotNull(second.older))
@@ -168,6 +562,26 @@ class HistoryChecks : Instrumentation() {
             check(reader.library(chat,"Pinned",opts).single().id=="17")
             check(reader.library(chat,"Collections",opts).single().id=="14")
             check(reader.library(chat,"Media",opts).single().id=="204")
+            val firstKey="fixture-"+java.util.UUID.randomUUID()
+            val otherKey=firstKey+"B"
+            try {
+                check(settings.stageReply(firstKey,"Original"))
+                check(!settings.stageReply(firstKey,"New"))
+                check(settings.chatDraft(firstKey).first()=="Original")
+                check(settings.chatDraft(otherKey).first().isBlank())
+                check(!settings.stageReply(otherKey," "))
+                check(settings.draftPreviews.first()[firstKey]=="Original")
+                settings.setChatDraft(otherKey,"one\ntwo")
+                check(settings.draftPreviews.first()[otherKey]=="one two")
+                settings.saveOption("mutedStatus","true",firstKey)
+                check(settings.options.first().on("mutedStatus",firstKey))
+                check(!settings.options.first().on("mutedStatus",otherKey))
+                out.putString("statusDrafts","passed")
+            }finally{
+                settings.clearChatDraft(firstKey)
+                settings.clearChatDraft(otherKey)
+                settings.saveOption("mutedStatus","",firstKey)
+            }
             out.putString("chatTools","passed")
             val automatic=ExwaPrefs.Options(org.json.JSONObject().put("$chat|keyword","hours")
                 .put("$chat|response","Open weekdays").put("$chat|respond","true").toString())
@@ -190,6 +604,11 @@ class HistoryChecks : Instrumentation() {
                 check(!active("msg"))
                 emit("message.new",org.json.JSONObject().put("chatId",chat).put("body","Local notification test"))
                 check(active("msg"))
+                val card=nm.activeNotifications.first{it.tag=="msg-"+testId}.notification
+                check(card.actions.orEmpty().map{it.title.toString()}==listOf("Reply","Mute"))
+                check(card.actions[0].remoteInputs.single().resultKey=="text")
+                check(card.group!=null && card.contentIntent!=null)
+                out.putString("notificationActions","passed")
                 emit("message.update",org.json.JSONObject().put("deleted",true))
                 check(!active("msg"))
                 emit("call.alert",org.json.JSONObject().put("ringing",true))
@@ -197,6 +616,35 @@ class HistoryChecks : Instrumentation() {
                 emit("call.alert",org.json.JSONObject().put("ringing",false))
                 check(!active("call"))
                 out.putString("alerts","passed")
+                val selection=listOf("video","photo","clip")
+                check(toggleMedia(selection,"photo")==listOf("video","clip"))
+                check(toggleMedia(toggleMedia(selection,"video"),"video")==listOf("photo","clip","video"))
+                out.putString("orderedSelection","passed")
+                val now=System.currentTimeMillis()
+                for(n in listOf(30L,60L,120L,480L,13L))check(muteDeadline(now,n)==now+n*60000)
+                settings.saveOption("muteUntil",(now+60000).toString(),chat)
+                val timed=settings.options.first()
+                check(timed.silenced(chat,now=now) && !timed.silenced(chat,now=now+60000))
+                check(!timed.silenced(otherKey,now=now))
+                testId=java.util.UUID.randomUUID().toString()
+                emit("message.new",JSONObject().put("chatId",chat).put("body","Muted test"))
+                check(!active("msg"))
+                settings.saveOption("muteUntil","",chat)
+                settings.saveOption("muteUntil",Long.MAX_VALUE.toString())
+                check(settings.options.first().silenced(otherKey))
+                settings.saveOption("muteUntil","")
+                out.putString("muteDurations","passed")
+                MessageAlerts.show(targetContext,"one",chat,"Test A","First","messages",false)
+                kotlinx.coroutines.delay(350)
+                MessageAlerts.show(targetContext,"two",chat,"Test A","Second","messages",false)
+                kotlinx.coroutines.delay(350)
+                MessageAlerts.show(targetContext,"three",otherKey,"Test B","Redacted","messages",true)
+                kotlinx.coroutines.delay(500)
+                val cards=nm.activeNotifications.filter{it.notification.group==card.group && it.id==2}
+                check(cards.size==2 && cards.first{it.tag=="msg-two"}.notification.number==2)
+                check(cards.first{it.tag=="msg-three"}.notification.actions.isNullOrEmpty())
+                MessageAlerts.cancel(targetContext,"")
+                out.putString("groupedAlerts","passed")
                 testId=java.util.UUID.randomUUID().toString()
                 settings.option("locked",true,chat)
                 emit("message.new",org.json.JSONObject().put("chatId",chat).put("body","Private test"))
@@ -222,6 +670,15 @@ class HistoryChecks : Instrumentation() {
             check(String(StickerMedia.open(key,audio,true)) == "test audio")
             check(runCatching { StickerMedia.open(key,audio) }.isFailure)
             out.putString("audio","passed")
+            val packed=java.io.File.createTempFile("encrypted",".bin",targetContext.cacheDir)
+            val plain=java.io.File.createTempFile("decoded",".bin",targetContext.cacheDir)
+            try{
+                packed.writeBytes(vector)
+                StickerMedia.unpackFile(key,packed,plain,"image")
+                check(plain.readText()=="test sticker")
+                check(runCatching{StickerMedia.unpackFile(key,packed,plain,"document")}.isFailure)
+                out.putString("streamedFile","passed")
+            }finally{packed.delete();plain.delete()}
             vector[4] = 1
             check(runCatching { StickerMedia.open(key,vector) }.isFailure)
             val dir = targetContext.filesDir.resolve("media").apply { mkdirs() }
@@ -239,6 +696,23 @@ class HistoryChecks : Instrumentation() {
                 check(!app.orubus.exwa.ui.screens.permanentEligible(kept.copy(fromMe=true)))
                 check(app.orubus.exwa.ui.screens.permanentBytes(targetContext,kept.copy(kind="text",body="test")).decodeToString()=="test")
                 out.putString("permanentCopy","passed")
+                val large=targetContext.cacheDir.resolve("captures").apply{mkdirs()}.resolve("test-large.bin")
+                try{
+                    val len=80L*1024*1024+37
+                    java.io.RandomAccessFile(large,"rw").use{it.setLength(len);it.seek(65534);it.writeInt(105);it.seek(len-1);it.write(47)}
+                    val picked=androidx.core.content.FileProvider.getUriForFile(targetContext,targetContext.packageName+".fileprovider",large)
+                    var progress=0L
+                    val payload=Uploads.stage(targetContext,picked,force="document"){progress=it}
+                    val file=requireNotNull(Outbox.file(targetContext,payload))
+                    try{
+                        check(file.length()==len && progress==len)
+                        val original=app.orubus.exwa.ui.screens.StickerPack.fileId(large)
+                        check(payload.getString("stagedHash")==original)
+                        check(app.orubus.exwa.ui.screens.StickerPack.fileId(file)==original)
+                        out.putString("originalFileIntegrity","passed")
+                    }finally{file.delete()}
+                    out.putString("largeFile80MiB","passed")
+                }finally{large.delete()}
                 out.putString("media","passed")
                 val zip=java.io.ByteArrayOutputStream()
                 check(app.orubus.exwa.ui.screens.saveBatch(targetContext,msg.chatId,listOf(msg),zip){_,_->}==1)
