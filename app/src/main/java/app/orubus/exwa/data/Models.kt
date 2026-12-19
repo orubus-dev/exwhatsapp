@@ -19,7 +19,8 @@ data class Chat(
     val profile: String = "",
     val localMatch: Boolean = false,
     val photoUri: String? = null,
-    val customPhoto:Boolean=false
+    val customPhoto:Boolean=false,
+    val previewReceipt:String=""
 )
 
 data class Message(

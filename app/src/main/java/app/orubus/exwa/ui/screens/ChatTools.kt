@@ -1,5 +1,13 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import app.orubus.exwa.ui.theme.LocalPal
 import app.orubus.exwa.exwaActivity
 import android.content.Context
 import android.content.Intent
@@ -53,7 +61,93 @@ internal fun ExportText(text:String,title:String) {
 }
 
 @Composable
-internal fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,exit:()->Unit) {
+internal fun ChatSettingsPage(id:String,person:Chat?,title:String,subtitle:String,prefs:ExwaPrefs,
+    o:ExwaPrefs.Options,close:()->Unit,pickContact:()->Unit,exit:()->Unit){
+    val pal=LocalPal.current
+    val scope=rememberCoroutineScope()
+    var name by remember(id){mutableStateOf(title)}
+    var about by remember(id){mutableStateOf(o.get("about",id))}
+    var section by remember(id){mutableIntStateOf(0)}
+    var busy by remember{mutableStateOf(false)}
+    val ctx=LocalContext.current
+    val group=id.endsWith("@g.us")
+    fun save(){
+        if(busy)return
+        busy=true
+        scope.launch{
+            runCatching{
+                if(name.trim()!=title)prefs.label(id,name.trim())
+                if(about!=o.get("about",id))prefs.option("about",about.trim(),id)
+            }.onSuccess{close()}.onFailure{busy=false;ctx.notice("Couldn’t save these details")}
+        }
+    }
+    SettingsWindow(close){
+        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal=16.dp)){
+            Row(Modifier.fillMaxWidth().heightIn(min=58.dp),verticalAlignment=Alignment.CenterVertically){
+                IconButton(onClick=close){Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(20.dp))}
+                Text("Chat settings",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold,maxLines=1,
+                    overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                TextButton(onClick={save()},enabled=!busy){Text("Done",fontWeight=FontWeight.Bold)}
+            }
+            val tabs=if(o.on("business",default=true)&&!o.concealed(id))listOf("Details","Privacy","Alerts","Replies")
+                else listOf("Details","Privacy","Alerts")
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(pal.surfaceHi).padding(3.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                tabs.forEachIndexed{i,label->
+                    val selected=section==i
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                        .background(if(selected)pal.bg else Color.Transparent)
+                        .clickable{section=i}.heightIn(min=40.dp),contentAlignment=Alignment.Center){
+                        Text(label,fontSize=12.sp,maxLines=1,fontWeight=if(selected)FontWeight.Bold else FontWeight.Medium,
+                            color=if(selected)pal.text else pal.textDim)
+                    }
+                }
+            }
+            val scroll=rememberScrollState()
+            LaunchedEffect(section){scroll.scrollTo(0)}
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(top=14.dp,bottom=30.dp)){
+                if(section==0){
+                    Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
+                        if(person!=null)ExpandableAvatar(person,92.dp) else app.orubus.exwa.ui.components.Avatar(title,92.dp)
+                        Text(title,Modifier.padding(top=8.dp),fontSize=19.sp,fontWeight=FontWeight.Bold,maxLines=2,
+                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        val line=person?.phone?.let{HistoryReader.formatted(it)} ?: if(group)"Group" else subtitle
+                        if(line.isNotBlank() && line!=title)Text(line,color=pal.textDim,fontSize=13.sp,maxLines=1,
+                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(pal.surfaceHi)
+                        .padding(horizontal=15.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                        Text("On this device",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=pal.textDim)
+                        OutlinedTextField(name,{name=it.take(80)},Modifier.fillMaxWidth(),singleLine=true,
+                            shape=RoundedCornerShape(14.dp),label={Text(if(group)"Group name" else "Name")})
+                        OutlinedTextField(about,{about=it.take(180)},Modifier.fillMaxWidth(),maxLines=3,
+                            shape=RoundedCornerShape(14.dp),label={Text(if(group)"Description" else "About")})
+                        Row(verticalAlignment=Alignment.CenterVertically){
+                            TextButton(onClick={scope.launch{prefs.label(id,"");close()}}){Text("Use default name")}
+                        }
+                        if(id.endsWith("@lid") && (person?.phone==null || person.localMatch)){
+                            TextButton(onClick=pickContact){Text("Match an imported contact")}
+                            if(person?.localMatch==true) TextButton(onClick={scope.launch{prefs.matchNumber(id,null);close()}}){
+                                Text("Remove local match")
+                            }
+                        }
+                    }
+                }else{
+                    Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                        if(person!=null)ExpandableAvatar(person,40.dp)
+                        Text(title,Modifier.padding(start=10.dp),fontSize=16.sp,fontWeight=FontWeight.SemiBold,
+                            maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+                ChatOptions(id,prefs,o,section,exit)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,section:Int,exit:()->Unit) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
@@ -62,11 +156,13 @@ internal fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,exit:()
             scope.launch {prefs.option("photo",uri.toString(),chat)}
         }.onFailure {ctx.notice("Couldn’t keep permission for this photo.")}
     }
-    var about by remember {mutableStateOf(o.get("about",chat))}
-    OutlinedTextField(about,{about=it.take(180)},label={Text(if(chat.endsWith("@g.us"))"Local description" else "Local About")})
-    Row {
-        TextButton(onClick={scope.launch{prefs.option("about",about,chat);ctx.notice("Saved locally")}}){Text("Set info")}
-        TextButton(onClick={pick.launch(arrayOf("image/*"))}) { Text("Photo") }
+    if(section==0){
+    Row(verticalAlignment=Alignment.CenterVertically){
+        TextButton(onClick={pick.launch(arrayOf("image/*"))}) {
+            Icon(Icons.Filled.PhotoCamera,null,Modifier.size(19.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Change photo")
+        }
         if(o.get("photo",chat)!="") TextButton(onClick={scope.launch{prefs.option("photo","",chat)}}){Text("Reset")}
     }
     Section("Wallpaper")
@@ -85,7 +181,9 @@ internal fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,exit:()
             Spacer(Modifier.width(6.dp))
         }
     }
-    Section("Only for this conversation")
+    }
+    if(section==1){
+    Section("Conversation privacy")
     for((key,title) in listOf("locked" to "Lock conversation","hidden" to "Hide conversation")) {
         GlassRow(title,"Device authentication required",o.on(key,chat)) { enabled->
             val host=ctx.exwaActivity()
@@ -103,6 +201,9 @@ internal fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,exit:()
     }
     OptionRow(prefs,"private","Private reads","Hide reads, plays, typing and recording.",chat=chat)
     OptionRow(prefs,"previews","Hide previews",chat=chat)
+    }
+    if(section==2){
+    Section("Notifications")
     var muteOptions by remember{mutableStateOf(false)}
     if(muteOptions)MuteDuration(prefs,chat){muteOptions=false}
     TextButton(onClick={muteOptions=true}){Text(if(o.muteUntil(chat)>muteClock())"Muted · Change duration" else "Mute messages")}
@@ -129,18 +230,20 @@ internal fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,exit:()
             .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,channel))}
             .onFailure {ctx.notice("Open your notification channels in Android settings.")}
     }) {Text("Choose Android alert sound")}
-    if(chat.endsWith("@g.us")) {
-        var folder by remember {mutableStateOf(o.get("folder",chat))}
+    }
+    var folder by remember(chat){mutableStateOf(o.get("folder",chat))}
+    if(section==0 && chat.endsWith("@g.us")) {
         OutlinedTextField(folder,{folder=it.take(28)},label={Text("Group folder")})
         TextButton(onClick={scope.launch{prefs.option("folder",folder.trim(),chat)}}){Text("Save folder")}
     }
     if(o.on("business",default=true) && !o.concealed(chat)) {
-        Section("Business replies")
-        var word by remember {mutableStateOf(o.get("keyword",chat))}
+        var word by androidx.compose.runtime.saveable.rememberSaveable(chat){mutableStateOf(o.get("keyword",chat))}
         var answer by remember {mutableStateOf(o.get("response",chat))}
         var ai by remember {mutableStateOf(o.on("autoAi",chat,true))}
-        OutlinedTextField(word,{word=it.take(64)},singleLine=true,label={Text("Exact keyword")})
-        OutlinedTextField(answer,{answer=it.take(500)},label={Text("Reply template")})
+        if(section!=3)return
+        Section("Business replies")
+        OutlinedTextField(word,{word=it.take(64)},Modifier.fillMaxWidth().padding(bottom=10.dp),singleLine=true,label={Text("Exact keyword")})
+        OutlinedTextField(answer,{answer=it.take(500)},Modifier.fillMaxWidth().padding(bottom=12.dp),label={Text("Reply template")})
         GlassRow("Orubus rewrite","Orubus receives this template. AI can make mistakes. No incoming text is uploaded.",ai){ai=it}
         Text("Saving activates automatic replies in this conversation. Only new exact matches qualify, once every ten minutes. Ghost mode and private reads pause replies.")
         val valid=word.trim().length>=2 && answer.isNotBlank() && !answer.trim().equals(word.trim(),true) && (!ai || word.none{it.isDigit()})

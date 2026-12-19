@@ -497,6 +497,37 @@ class HistoryChecks : Instrumentation() {
             val sender = reader.groupSenders(chat,emptyMap(),emptyMap(),emptyMap()).getValue(chat)
             check(sender.filter(Char::isDigit)=="12025550122" && sender.contains("Test name"))
             out.putString("groupLabels","passed")
+            val sampleId="2345678999@lid"
+            val friend="12025550122@s.whatsapp.net"
+            val local=reader.groupSenders(chat,emptyMap(),emptyMap(),mapOf(friend to "Avery"))
+            check(local.getValue(sampleId)=="Avery")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
+                db.execSQL("INSERT OR REPLACE INTO prefs VALUES('address:12025550122@s.whatsapp.net','Casey')")
+                db.execSQL("UPDATE messages SET from_me=1,status='read' WHERE id='204'")
+            }
+            val mapped=reader.people(setOf("2345678999:4@lid",friend,"123456@lid"),ExwaPrefs(targetContext))
+            check(mapped[sampleId]=="Casey" && mapped[friend]=="Casey" && mapped["123456@lid"]==null)
+            check(!HistoryReader.usefulName("Contact · 1093") && HistoryReader.usefulName("Avery 🌱"))
+            out.putString("crossScreenNames","passed")
+            check(reader.chats().first().previewReceipt=="read")
+            check(previewTick("read",null,null)=="read" && previewTick("read","test",null)=="")
+            check(previewTick("sent",null,"Queued")=="pending" && previewTick("",null,null)=="")
+            check(previewTick("read",null,"Failed")=="")
+            out.putString("inboxTicks","passed")
+            val fixtureDir=java.io.File.createTempFile("story-test",".tmp",targetContext.cacheDir)
+            check(fixtureDir.delete() && fixtureDir.mkdir())
+            try{
+                val time=System.currentTimeMillis()
+                val story=Message("s1","status@broadcast",false,time-1000,"",kind="status",sender=friend)
+                val replay=fixtureDir.resolve(StickerMedia.statusPrefix(story)+"a.jpg").apply{writeText("ok")}
+                val stale=fixtureDir.resolve(StickerMedia.statusPrefix(story.copy(ts=time-86400001))+"b.jpg").apply{writeText("old")}
+                val other=fixtureDir.resolve("other.jpg").apply{writeText("chat")}
+                StickerMedia.pruneStories(fixtureDir,listOf(story),time)
+                check(replay.exists() && !stale.exists() && other.exists())
+                StickerMedia.pruneStories(fixtureDir,listOf(story.copy(deleted=true)),time)
+                check(!replay.exists() && other.exists())
+            }finally{fixtureDir.deleteRecursively()}
+            out.putString("repeatStatus","passed")
             val nm = targetContext.getSystemService(android.app.NotificationManager::class.java)
             val settings = ExwaPrefs(targetContext)
             val head="OpusHead".toByteArray()+byteArrayOf(1,1,56,1,-128,-69,0,0,0,0,0)

@@ -1,4 +1,4 @@
-# exwa 0.3.22 — Solstice
+# exwa 0.3.23 — Solstice
 
 Send a message and it appears in the conversation immediately. A small clock stays beside it until the service confirms receipt. Solstice also brings a new photo viewer, two interface layouts, and more control over Status playback.
 
@@ -8,10 +8,14 @@ Send a message and it appears in the conversation immediately. A small clock sta
 - **Two layouts.** Choose ExWhatsApp or iOS WhatsApp under Appearance. The iOS layout puts Plus on the left and the sticker button in the text field. Each layout remembers its own control alignment.
 - **Photos and videos.** Preview attachments in the conversation. Tap a photo to open it, double-tap to zoom, or rotate the phone for more room. The viewer can place controls alongside the picture. Send original files as documents when retaining every byte matters.
 - **Voice and stickers.** Listen outside the chat, change playback speed up to 3×, and manage saved stickers and local packs. Eligible incoming stickers are saved once.
+- **Delivery at a glance.** A clock or receipt appears to the left of your last outgoing message in Chats. Drafts and incoming messages keep their own previews.
+- **Contact names.** Group messages, notifications and Status use your saved Android names when contacts permission and a reliable number match are available. Imported names and profile names provide fallbacks. Private alerts still hide the sender.
+- **Chat details.** Tap a profile picture to enlarge it. Chat settings now groups local details, privacy, alerts and replies on a full screen. The iOS layout softens scrolling content beneath the header and composer.
 - **Notifications.** Reply from a message alert or mute a chat for a preset or custom time.
 
 ## Status
 
+- Reopen a watched Status from private, account-specific storage while it is available. Android may reclaim the cache.
 - Add another update while an earlier one is uploading. Review pending posts in Updates and manage your audience in Status privacy.
 - Hold the left or right side for two seconds to reach 2×. Keep holding for 2.5× and 3×. Drag down to keep the speed across updates. Hold the center to pause.
 - More incoming Status formats are recognized. The feed depends on what the service sends to this linked device. A post acknowledgment does not guarantee every intended viewer received it.
@@ -22,8 +26,8 @@ Install the matching package over your existing app. Keep the existing installat
 
 | Installed app | Signed Android download |
 | --- | --- |
-| exwa | [exwa-0.3.22.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.22/exwa-0.3.22.apk) |
-| exwa2 | [exwa2-0.3.22.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.22/exwa2-0.3.22.apk) |
+| exwa | [exwa-0.3.23.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.23/exwa-0.3.23.apk) |
+| exwa2 | [exwa2-0.3.23.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.23/exwa2-0.3.23.apk) |
 
 Each APK comes with a SHA-256 checksum. **Lab users should keep Lab installed.** These two packages have separate app identities and cannot inherit Lab’s linked sessions.
 

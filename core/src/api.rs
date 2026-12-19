@@ -135,7 +135,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
 
         // the linked account's own profile — real name + real avatar
         "profile.get" => crate::session::get_own_profile(shared).await,
-        "profile.preview" => {
+        "profile.preview" | "profile.image" => {
             let jid = params.get("jid").and_then(|x| x.as_str()).unwrap_or("");
             if !["g.us", "s.whatsapp.net", "lid"].contains(&jid.split('@').nth(1).unwrap_or(""))
                 || shared.db.lock().unwrap().list_chat_row(jid).is_none() {
@@ -143,11 +143,13 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             }
             let jid = jid.to_string();
             let shared = Arc::clone(shared);
+            let full = method == "profile.image";
             // Keep live events, sends and read requests moving while the
             // picture service responds. The UI limits concurrent previews.
             tokio::spawn(async move {
-                let url = crate::session::fetch_picture(&shared, &jid, "preview").await;
-                shared.emit("profile.preview", json!({ "jid": jid, "url": url.unwrap_or_default() }));
+                let size = if full { "image" } else { "preview" };
+                let url = crate::session::fetch_picture(&shared, &jid, size).await;
+                shared.emit(if full { "profile.image" } else { "profile.preview" }, json!({ "jid": jid, "url": url.unwrap_or_default() }));
             });
             Ok(json!({ "pending": true }))
         }

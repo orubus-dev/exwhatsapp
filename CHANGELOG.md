@@ -5,6 +5,13 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.3.23 — Solstice
+
+- Show outgoing receipt icons beside the chat preview, and keep drafts and hidden chats private.
+- Resolve saved names for group authors, alerts and Status. Fall back to available profile names.
+- Enlarge profile photos and open a full-screen chat settings page with four sections.
+- Refine the header fade and blur. Reuse downloaded Status media in each account’s private cache.
+
 ## 0.3.22 — Solstice
 
 - Show outgoing text immediately, wake the account sender on new work and reconnect, and keep one message row as its receipt changes.

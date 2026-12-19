@@ -54,10 +54,8 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     val kind=mime.substringBefore('/')
     val clip=media && kind in listOf("video","audio")
     var bytes by remember {mutableStateOf<java.io.File?>(null)}
-    DisposableEffect(bytes){
-        val temp=bytes
-        onDispose{if(temp?.parentFile==ctx.cacheDir.resolve(app.orubus.exwa.Accounts.scoped("playback")))temp.delete()}
-    }
+    // Keep authenticated media in the account's private cache for repeat viewing.
+    var waiting by remember(m.storyKey()){mutableStateOf(false)}
     var ready by remember {mutableStateOf(!media)}
     var error by remember {mutableStateOf(false)}
     var attempt by remember {mutableIntStateOf(0)}
@@ -97,6 +95,10 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
         try {bytes=StickerMedia.mediaFile(ctx,m.copy(kind=kind))}
         catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:Exception){error=true}
+    }
+    LaunchedEffect(ready,attempt,error){
+        waiting=false
+        if(!ready && !error){kotlinx.coroutines.delay(230);waiting=true}
     }
     LaunchedEffect(ready,bytes) {
         val file=bytes
@@ -192,6 +194,9 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                     finally{exporting=false}
                 }
             }
+            if(media && !ready && !error)StoryArtwork.get(m)?.let{
+                coil.compose.AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
+            }
             if(!media && m.body.length<=350){
                 Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=24.dp,vertical=104.dp),
                     contentAlignment=Alignment.Center){
@@ -206,7 +211,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                 }else coil.compose.AsyncImage(data,"Image status",Modifier.fillMaxSize(),
                     onSuccess={ready=true},onError={error=true})
             }
-            if(!ready && !error) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
+            if(waiting && !ready && !error) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(.78f),
                 .2f to Color.Transparent,.73f to Color.Transparent,1f to Color.Black.copy(.85f)))
                 .pointerInput(Unit){awaitPointerEventScope{while(true)awaitPointerEvent()}})
@@ -228,7 +233,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                 Row(Modifier.padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
                     IconButton(onClick=close,modifier=Modifier.width(34.dp)){Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(21.dp),tint=Color.White)}
                     if(contact==null) Avatar(m.displayName(),36.dp,m.ownerKey().hashCode())
-                    else app.orubus.exwa.ui.components.ChatAvatar(contact,36.dp)
+                    else ExpandableAvatar(contact,36.dp){paused=it}
                     Column(Modifier.weight(1f).padding(start=10.dp)){
                         Text(m.displayName(),color=Color.White,fontSize=14.sp,lineHeight=17.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                         val minutes=((System.currentTimeMillis()-m.ts)/60000).coerceAtLeast(0)

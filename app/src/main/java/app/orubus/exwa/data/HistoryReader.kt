@@ -1,5 +1,6 @@
 package app.orubus.exwa.data
 
+import kotlinx.coroutines.flow.first
 import app.orubus.exwa.Accounts
 import app.orubus.exwa.call.CallWire
 
@@ -28,6 +29,13 @@ class HistoryReader(private val context: Context, private val file: File = Accou
 
         fun formatted(phone: String): String =
             PhoneNumberUtils.formatNumber(phone, Locale.getDefault().country) ?: phone
+
+        fun usefulName(s:String):Boolean {
+            val value=s.trim()
+            return value.isNotEmpty() && value!="null" && !value.endsWith("@lid") &&
+                !value.endsWith("@s.whatsapp.net") && !value.endsWith("@c.us") &&
+                !value.startsWith("Contact · ") && !value.matches(Regex("[+()0-9 .-]+"))
+        }
 
         fun title(jid: String, name: String, phone: String? = number(jid)): String {
             val real = name.trim().takeUnless { it.isBlank() || it == "null" || it == jid || it.endsWith("@lid") }
@@ -183,7 +191,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         val sql = """
             SELECT c.jid, coalesce(nullif(trim(c.name),''), n.v, ''), c.ts,
                    c.unread,c.muted,c.pinned,c.archived,c.favorite,
-                   m.ts,substr(m.body,1,180),m.kind,m.deleted,m.view_once, a.v, ab.v, n.v
+                   m.ts,substr(m.body,1,180),m.kind,m.deleted,m.view_once, a.v, ab.v, n.v, m.from_me, m.status
             FROM chats c LEFT JOIN prefs n ON n.k='contact:'||c.jid
             LEFT JOIN prefs ab ON ab.k='address:'||c.jid
             LEFT JOIN prefs a ON a.k='number:'||c.jid
@@ -216,7 +224,8 @@ class HistoryReader(private val context: Context, private val file: File = Accou
                 val local = if (known == null && jid.endsWith("@lid")) matches[jid]?.let(::number) else null
                 rows += Chat(jid, c.getString(1), text, if (hasContent) c.getLong(8) else c.getLong(2),
                     c.getInt(3), c.getInt(4)!=0,c.getInt(5)!=0,c.getInt(6)!=0,c.getInt(7)!=0,
-                    jid.endsWith("@g.us"),hasContent, known ?: local, localMatch = local != null)
+                    jid.endsWith("@g.us"),hasContent, known ?: local, localMatch = local != null,
+                    previewReceipt=if(hasContent && c.getInt(16)!=0 && c.getInt(11)==0)c.getString(17).orEmpty() else "")
             }
         }
         val names = savedNames(rows.mapNotNull { it.phone }.toSet())
@@ -234,6 +243,47 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             row.copy(name = title(row.id, name, row.phone), profile = profile, photoUri = contact?.photo)
         }
             .sortedWith(compareByDescending<Chat> { it.pinned }.thenByDescending { it.ts }.thenBy { it.id })
+    }
+
+    // Resolve people without requiring a direct chat. Only verified number pairs
+    // or explicit local matches may associate a private identity with a phone.
+    suspend fun people(ids:Set<String>,prefs:ExwaPrefs):Map<String,String>{
+        val wanted=ids.map(::base).filter{it.isNotBlank()}.toSet()
+        if(wanted.isEmpty())return emptyMap()
+        val labels=prefs.labels.first()
+        val links=prefs.phoneAliases.first().toMutableMap()
+        val matches=prefs.localMatches.first()
+        return read{db->
+            val profile=mutableMapOf<String,String>()
+            val address=mutableMapOf<String,String>()
+            fun fetch(prefix:String,keys:Set<String>,store:MutableMap<String,String>){
+                for(batch in keys.chunked(150)){
+                    val slots=batch.joinToString(","){"?"}
+                    db.rawQuery("SELECT k,v FROM prefs WHERE k IN ($slots)",batch.map{prefix+it}.toTypedArray()).use{c->
+                        while(c.moveToNext()){
+                            val id=c.getString(0).removePrefix(prefix)
+                            val v=c.getString(1).orEmpty().trim()
+                            if(prefix=="number:"){
+                                if(id.endsWith("@lid") && number(v)!=null)store[id]=base(v)
+                            }else if(usefulName(v))store[id]=v.take(120)
+                        }
+                    }
+                }
+            }
+            fetch("number:",wanted.filter{it.endsWith("@lid")}.toSet(),links)
+            val paired=wanted.associateWith{id->if(id.endsWith("@lid"))links[id]?:matches[id] else id}
+            val all=wanted+paired.values.filterNotNull()
+            fetch("contact:",all,profile)
+            fetch("address:",all,address)
+            val phones=paired.mapValues{it.value?.let(::number)}
+            val device=savedNames(phones.values.filterNotNull().toSet())
+            wanted.mapNotNull{id->
+                val pair=paired[id]
+                val local=device[phones[id]]?.name
+                val value=local ?: labels[id] ?: labels[pair] ?: address[id] ?: address[pair] ?: profile[id] ?: profile[pair]
+                value?.takeIf{it.isNotBlank()}?.let{id to it}
+            }.toMap()
+        }
     }
 
     // A sender may never have had a direct chat. Read the actual author,
@@ -264,8 +314,9 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             val phone = phones[id]
             val linked = pairs[id] ?: matches[id]
             val profile = profiles[id] ?: profiles[linked]
-            val name = labels[id] ?: labels[linked] ?: saved[phone]?.name
-            val display = name ?: profile?.let { "~" + it.removePrefix("~") }
+            val name = saved[phone]?.name ?: labels[id] ?: labels[linked]
+            if(!name.isNullOrBlank())return@associateWith name
+            val display = profile?.let { "~" + it.removePrefix("~") }
             when {
                 phone == null -> display ?: title(id,"")
                 display == null || display.filter(Char::isDigit) == phone.drop(1) -> formatted(phone)

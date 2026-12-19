@@ -37,7 +37,7 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp):Modifier{
     return graphicsLayer{compositingStrategy=CompositingStrategy.Offscreen}.drawWithCache{
         val w=size.width
         val h=size.height
-        val blur=if(Build.VERSION.SDK_INT>=31)BlurEffect(4.dp.toPx(),4.dp.toPx(),TileMode.Clamp) else null
+        val blur=if(Build.VERSION.SDK_INT>=31)BlurEffect(8.dp.toPx(),8.dp.toPx(),TileMode.Clamp) else null
         upper.renderEffect=blur
         lower.renderEffect=blur
         val paint=Paint()
@@ -48,7 +48,7 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp):Modifier{
                 list.record(source,layoutDirection,IntSize(w.roundToInt(),h.roundToInt())){source.drawContent()}
                 drawLayer(list)
             }
-            val extra=(5f+moving*8f).dp.toPx()
+            val extra=(11f+moving*7f).dp.toPx()
             val a=if(top>0.dp)minOf(top.toPx()+extra,h*.46f) else 0f
             val b=if(bottom>0.dp)minOf(bottom.toPx()+extra,h*.46f) else 0f
             fun band(start:Float,length:Float,flip:Boolean){
@@ -57,8 +57,9 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp):Modifier{
                 val y0=if(flip)end else start
                 val y1=if(flip)start else end
                 val alpha=Brush.verticalGradient(
-                    0f to Color.Transparent,.38f to Color.Black.copy(.08f),
-                    .68f to Color.Black.copy(.28f),.87f to Color.Black.copy(.71f),1f to Color.Black,
+                    0f to Color.Transparent,.40f to Color.Black.copy(.07f),
+                    .63f to Color.Black.copy(.17f),.78f to Color.Black.copy(.36f),
+                    .89f to Color.Black.copy(.76f),1f to Color.Black,
                     startY=y0,endY=y1)
                 clipRect(0f,start,w,end){
                     if(blur!=null){
@@ -68,7 +69,7 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp):Modifier{
                         }
                         drawContext.canvas.saveLayer(Rect(0f,start,w,end),paint)
                         translate(top=start){drawLayer(layer)}
-                        drawRect(Brush.verticalGradient(0f to Color.Black,.55f to Color.Black,
+                        drawRect(Brush.verticalGradient(0f to Color.Black,.68f to Color.Black,
                             1f to Color.Transparent,startY=y0,endY=y1),blendMode=BlendMode.DstIn)
                         drawContext.canvas.restore()
                     }

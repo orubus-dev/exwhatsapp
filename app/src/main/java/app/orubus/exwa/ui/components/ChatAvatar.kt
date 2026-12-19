@@ -24,24 +24,26 @@ internal class Portraits {
 
     fun cached(id: String) = recent.get(id)?.takeIf { it.first > android.os.SystemClock.elapsedRealtime() }
 
-    suspend fun preview(id: String): String? = slots.withPermit {
-        cached(id)?.let { return@withPermit it.second }
+    suspend fun preview(id: String,full:Boolean=false): String? = slots.withPermit {
+        val eventName=if(full)"profile.image" else "profile.preview"
+        val cacheKey=if(full)"full:"+id else id
+        cached(cacheKey)?.let { return@withPermit it.second }
         val url = withTimeoutOrNull(10000) {
             coroutineScope {
                 val response = async(start = CoroutineStart.UNDISPATCHED) {
                     CoreBus.events.first { event ->
-                        event.optString("event") == "profile.preview" &&
+                        event.optString("event") == eventName &&
                             event.optJSONObject("data")?.optString("jid") == id
                     }.getJSONObject("data").optString("url").takeIf { it.startsWith("https://") }
                 }
-                if (!CoreBus.request("profile.preview", JSONObject().put("jid",id)).optBoolean("ok")) {
+                if (!CoreBus.request(eventName, JSONObject().put("jid",id)).optBoolean("ok")) {
                     response.cancel()
                     null
                 } else response.await()
             }
         }
         val lifetime = if (url == null) 60000L else 600000L
-        recent.put(id, (android.os.SystemClock.elapsedRealtime() + lifetime) to url)
+        recent.put(cacheKey, (android.os.SystemClock.elapsedRealtime() + lifetime) to url)
         url
     }
 }
@@ -51,7 +53,12 @@ internal val LocalPortraits = staticCompositionLocalOf<Portraits?> { null }
 
 @Composable
 internal fun ChatAvatar(chat: Chat, size: Dp) {
-    if(chat.customPhoto) { Avatar(chat.name,size,chat.id.hashCode(),chat.photoUri);return }
+    Avatar(chat.name,size,chat.id.hashCode(),portraitSource(chat))
+}
+
+@Composable
+internal fun portraitSource(chat: Chat):String? {
+    if(chat.customPhoto)return chat.photoUri
     val portraits = LocalPortraits.current
     val ctx=androidx.compose.ui.platform.LocalContext.current.applicationContext
     var picture by remember(chat.id, portraits) { mutableStateOf(portraits?.cached(chat.id)?.second) }
@@ -83,5 +90,5 @@ internal fun ChatAvatar(chat: Chat, size: Dp) {
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { /* Keep the local thumbnail on transient errors. */ }
     }
-    Avatar(chat.name, size, chat.id.hashCode(), picture ?: chat.photoUri)
+    return picture ?: chat.photoUri
 }

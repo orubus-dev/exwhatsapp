@@ -1,5 +1,12 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -189,11 +196,11 @@ internal fun SwipeChat(open:Boolean, setOpen:(Boolean)->Unit, chat:Chat, pin:()-
 internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, options:ExwaPrefs.Options,
                          authors:Map<String,String>,edit:()->Unit,library:(String)->Unit,back:()->Unit) {
     val p=LocalPal.current
-    FullPage(back) {
+    SettingsWindow(back) {
         Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal=14.dp),
             horizontalAlignment=Alignment.CenterHorizontally) {
             ExwaTopBar(if(chat?.isGroup==true)"Group info" else "Contact info",onBack=back)
-            if(chat!=null) ChatAvatar(chat,114.dp) else Avatar(name,114.dp)
+            if(chat!=null) ExpandableAvatar(chat,96.dp) else Avatar(name,96.dp)
             Text(name,Modifier.padding(top=12.dp),fontSize=24.sp,lineHeight=29.sp,fontWeight=FontWeight.Bold)
             chat?.phone?.takeIf{!name.startsWith("+") && about.trim()!=HistoryReader.formatted(it)}?.let{Text(HistoryReader.formatted(it),color=p.textDim)}
             if(about.isNotBlank())Text(about,Modifier.padding(8.dp),color=p.textDim)
@@ -228,7 +235,12 @@ internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, op
                     }
                 }
                 Row(Modifier.fillMaxWidth().clickable(onClick=edit).padding(16.dp)) {
-                    Text("Edit local details and chat settings",Modifier.weight(1f))
+                    Icon(Icons.Filled.Tune,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)){
+                        Text("Chat settings",fontWeight=FontWeight.Medium)
+                        Text("Local details and privacy",fontSize=12.sp,lineHeight=16.sp,color=p.textDim)
+                    }
                     Icon(Icons.Filled.ChevronRight,null)
                 }
             }
@@ -274,5 +286,76 @@ internal fun MediaWindow(close:()->Unit,content:@Composable ()->Unit){
         win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT)
         edgeWindow(win,immersive)
         onDispose{root.disposeComposition();modal.dismiss()}
+    }
+}
+
+@Composable
+internal fun ExpandableAvatar(chat:Chat,size:Dp,enabled:Boolean=true,visibility:(Boolean)->Unit={}){
+    val thumb=portraitSource(chat)
+    var expanded by remember(chat.id){mutableStateOf(false)}
+    Box(Modifier.size(size).clip(CircleShape).clickable(enabled=enabled,onClickLabel="View profile photo"){
+        expanded=true;visibility(true)
+    }){Avatar(chat.name,size,chat.id.hashCode(),thumb)}
+    if(!expanded)return
+    val ctx=LocalContext.current
+    val portraits=LocalPortraits.current
+    var big by remember(chat.id){mutableStateOf<String?>(null)}
+    var finished by remember(chat.id){mutableStateOf(false)}
+    LaunchedEffect(chat.id,chat.customPhoto){
+        if(!chat.customPhoto && portraits!=null && CoreBus.connected){
+            big=runCatching{portraits.preview(chat.id,true)}.getOrNull()
+        }
+        finished=true
+    }
+    fun close(){expanded=false;visibility(false)}
+    MediaWindow({close()}){
+        var zoom by remember{mutableFloatStateOf(1f)}
+        var offset by remember{mutableStateOf(Offset.Zero)}
+        var ratio by remember{mutableFloatStateOf(1f)}
+        var area by remember{mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)}
+        fun clamp(pt:Offset)=clampPhotoPan(pt,area.width.toFloat(),area.height.toFloat(),ratio,zoom)
+        val gesture=rememberTransformableState{factor,pan,_->
+            val old=zoom
+            zoom=(zoom*factor).coerceIn(1f,5f)
+            offset=clamp(offset*(zoom/old)+pan)
+        }
+        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(Color(0xff1f2934),Color(0xff10151c),Color(0xff19222b)))).safeDrawingPadding()){
+            val source=big ?: thumb
+            Box(Modifier.fillMaxSize().padding(vertical=58.dp).clipToBounds().onSizeChanged{area=it}
+                .transformable(gesture).pointerInput(source){
+                    detectTapGestures(onDoubleTap={point->
+                        zoom=if(zoom>1f)1f else 2.5f
+                        offset=clamp((Offset(area.width/2f,area.height/2f)-point)*(zoom-1))
+                    })
+                },contentAlignment=Alignment.Center){
+                Avatar(chat.name,144.dp,chat.id.hashCode(),thumb)
+                if(source!=null)coil.compose.AsyncImage(
+                    coil.request.ImageRequest.Builder(ctx).data(source).diskCachePolicy(coil.request.CachePolicy.DISABLED).build(),
+                    "Profile photo",Modifier.fillMaxSize().graphicsLayer{
+                        scaleX=zoom;scaleY=zoom;translationX=clamp(offset).x;translationY=clamp(offset).y
+                    },contentScale=ContentScale.Fit,onSuccess={r->
+                        val d=r.result.drawable
+                        if(d.intrinsicWidth>0 && d.intrinsicHeight>0)ratio=d.intrinsicWidth.toFloat()/d.intrinsicHeight
+                    },onError={if(big!=null)big=null})
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                IconButton(onClick={close()}){Icon(Icons.Filled.Close,"Close photo",tint=Color.White)}
+                Text(chat.name,Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=17.sp,
+                    maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White)
+            }
+            if(finished && source==null)Text("No profile photo available",Modifier.align(Alignment.BottomCenter)
+                .padding(bottom=24.dp),color=Color.White.copy(.78f),fontSize=14.sp)
+        }
+    }
+}
+
+@Composable
+internal fun SettingsWindow(close:()->Unit,body:@Composable ()->Unit){
+    val p=LocalPal.current
+    MediaWindow(close){
+        Surface(Modifier.fillMaxSize(),color=p.bg,contentColor=p.text){
+            Box(Modifier.fillMaxSize().displayCutoutPadding().then(pageEntrance())){body()}
+        }
     }
 }

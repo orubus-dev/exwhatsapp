@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import app.orubus.exwa.Accounts
@@ -101,10 +102,29 @@ internal object StickerMedia {
         }
     }
 
+    private val pendingDownloads=Array(32){kotlinx.coroutines.sync.Mutex()}
+    internal fun statusPrefix(m:Message)="story-"+m.ts+"-"+
+        java.util.UUID.nameUUIDFromBytes(m.storyKey().toByteArray()).toString()+"-"
+
+    // Original files in the user's library and ordinary chat downloads are never touched.
+    // Trim only our own completed status cache entries. The cap is an eviction policy.
+    internal fun pruneStories(folder:File,rows:List<Message>,now:Long,maxBytes:Long=256L*1024*1024){
+        val forbidden=rows.filter{it.deleted || it.viewOnce}.mapTo(hashSetOf()){statusPrefix(it)}
+        val files=folder.listFiles()?.filter{it.isFile && it.name.startsWith("story-")}?:return
+        var size=0L
+        for(file in files.sortedByDescending{it.lastModified()}){
+            val stamp=file.name.substringAfter("story-").substringBefore('-').toLongOrNull()?:continue
+            val expired=now-stamp>=86400000L
+            if(expired || forbidden.any{file.name.startsWith(it)} || size>maxBytes)file.delete()
+            else size+=file.length()
+        }
+    }
+
     private fun cacheTarget(ctx:Context,m:Message,direct:String,key:ByteArray):File {
         val dir=ctx.cacheDir.resolve(Accounts.scoped("playback")).apply{mkdirs()}
         val id=MessageDigest.getInstance("SHA-256").digest(key+direct.toByteArray())
-        return dir.resolve(Base64.encodeToString(id,Base64.NO_WRAP or Base64.URL_SAFE)+"."+mediaSuffix(m))
+        val prefix=if(m.chatId=="status@broadcast")statusPrefix(m) else ""
+        return dir.resolve(prefix+Base64.encodeToString(id,Base64.NO_WRAP or Base64.URL_SAFE)+"."+mediaSuffix(m))
     }
 
     // Only completed, authenticated downloads can have this name. Never inspect partial files.
@@ -132,6 +152,7 @@ internal object StickerMedia {
         require(request.url.host=="mmg.whatsapp.net" && request.url.port==443)
         val cached=cacheTarget(ctx,m,direct,key)
         val dir=requireNotNull(cached.parentFile)
+        pendingDownloads[Math.floorMod(cached.name.hashCode(),pendingDownloads.size)].withLock {
         slots.withPermit{
             if(cached.isFile && cached.length()>0)return@withPermit cached
             val encrypted=File.createTempFile("in-",".part",dir)
@@ -164,6 +185,7 @@ internal object StickerMedia {
                 require(plain.length()>0 && plain.renameTo(cached))
                 cached
             }finally{encrypted.delete();plain.delete()}
+        }
         }
     }
 

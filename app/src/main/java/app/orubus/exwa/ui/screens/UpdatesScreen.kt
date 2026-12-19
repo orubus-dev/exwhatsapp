@@ -74,7 +74,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     val hostContext=androidx.compose.ui.platform.LocalContext.current
     val reader=remember(hostContext){HistoryReader(hostContext)}
     LaunchedEffect(request) {
-        loading=true
+        loading=statuses.isEmpty()
         val guard=kotlinx.coroutines.sync.Mutex()
         suspend fun reload()=guard.withLock {
             runCatching {
@@ -112,6 +112,12 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         }
     }
 
+    LaunchedEffect(statuses){
+        withContext(Dispatchers.IO){
+            val folder=hostContext.cacheDir.resolve(app.orubus.exwa.Accounts.scoped("playback"))
+            runCatching{StickerMedia.pruneStories(folder,statuses,System.currentTimeMillis())}
+        }
+    }
     var viewing by remember {mutableStateOf<String?>(null)}
     var query by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
     val options=prefs?.options?.collectAsStateWithLifecycle(initialValue=null)?.value ?: return
@@ -138,8 +144,15 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     }.getOrNull()}
     val active=statuses.filter { excluded!=null && it.visibleStory(now,options,excluded) }
     val addressBook=remember(contacts){contacts.associateBy { HistoryReader.base(it.id) }}
-    val named=remember(active,addressBook){active.map {m->
-        addressBook[m.ownerKey()]?.let {m.copy(senderName=it.name)} ?: m
+    val ids=remember(active){active.filterNot{it.fromMe}.mapTo(hashSetOf()){it.ownerKey()}}
+    val book by produceState<Map<String,String>>(emptyMap(),ids,addressBook,request){
+        value=runCatching{reader.people(ids,prefs)}.getOrDefault(emptyMap())
+    }
+    val named=remember(active,addressBook,book){active.map {m->
+        val person=addressBook[m.ownerKey()]
+        val name=book[m.ownerKey()] ?: listOf(person?.name.orEmpty(),m.senderName,person?.profile.orEmpty())
+            .firstOrNull{HistoryReader.usefulName(it)} ?: person?.name ?: m.senderName
+        m.copy(senderName=name)
     }}
     val retained=remember(named){named.filter{it.deleted}.sortedByDescending{it.ts}}
     val live=remember(named){named.filterNot{it.deleted}}
@@ -365,8 +378,9 @@ private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen
     val meta=remember(m?.meta){runCatching{JSONObject(m?.meta.orEmpty())}.getOrNull()}
     val kind=meta?.optString("mimetype").orEmpty().substringBefore('/')
     val preview by produceState<Any?>(null,m?.storyKey(),m?.meta,refresh){
-        value=null
-        if(m==null || meta==null || m.viewOnce || m.deleted || kind !in setOf("video","image"))return@produceState
+        if(m==null || meta==null || m.viewOnce || m.deleted || kind !in setOf("video","image")){
+            value=null;return@produceState
+        }
         val item=m.copy(kind=kind)
         value=withContext(Dispatchers.IO){
             (StoryArtwork.get(m) ?: StoryArtwork.read(context,m))?.let{return@withContext it}

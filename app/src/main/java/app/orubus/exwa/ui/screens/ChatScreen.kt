@@ -387,31 +387,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             rename = false
         }
     })
-    if (rename && !picking) {
-        var name by remember { mutableStateOf(chatTitle) }
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { rename = false },
-            title = { Text("Chat details") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(chat?.phone?.let { HistoryReader.formatted(it) } ?: if (chatId.endsWith("@lid"))
-                        "This transfer did not include the phone number." else subtitle,
-                        modifier = Modifier.padding(bottom = 14.dp))
-                    if (chatId.endsWith("@lid") && (chat?.phone == null || chat.localMatch)) {
-                        TextButton(onClick = { picking = true }) { Text("Match an imported contact") }
-                        if (chat?.localMatch == true) TextButton(onClick = {
-                            scope.launch { prefs.matchNumber(chatId, null); rename = false }
-                        }) { Text("Remove local match") }
-                    }
-                    androidx.compose.material3.OutlinedTextField(
-                        name, { name = it.take(80) }, singleLine = true, label = { Text("Name on this device") })
-                    ChatOptions(chatId,prefs,o,onBack)
-                }
-            },
-            confirmButton = { TextButton(onClick = { scope.launch { prefs.label(chatId,name); rename = false } }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { scope.launch { prefs.label(chatId,""); rename = false } }) { Text("Use default") } }
-        )
-    }
+    if(rename && !picking)ChatSettingsPage(chatId,chat,chatTitle,subtitle,prefs,o,
+        close={rename=false},pickContact={picking=true},exit={rename=false;onBack()})
 
     // ---- snapshot: the half-typed message survives app exit -------------
     var draftLoaded by remember(chatId) { mutableStateOf(false) }
@@ -718,7 +695,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     else->"${match+1} of ${hits.size}"+(if(older!=null)" or more" else "")+" · "+dayStamp(hit.ts)
                 },Modifier.fillMaxWidth().background(cp.header).padding(start=16.dp,bottom=6.dp),color=cp.textDim,fontSize=13.sp)
             }
-            val topReach=if(iosThread && !finding && !tools && ttl=="0")52.dp else 0.dp
+            val topReach=if(iosThread && !finding && !tools && ttl=="0")58.dp else 0.dp
             val bottomReach=if(iosThread && !finding && !recording && pending==null && sendError==null &&
                 replyTo==null && editing==null)46.dp else 0.dp
             Box(Modifier.weight(1f).fillMaxWidth()){
@@ -1585,20 +1562,19 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
     if(LocalIos.current){
         val glass=if(LocalPal.current.dark)Color(0x4A121722) else Color.White.copy(.72f)
         val small=LocalConfiguration.current.screenWidthDp<345
-        Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=12.dp,vertical=7.dp),
+        Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)5.dp else 12.dp,vertical=7.dp),
             verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick=back),contentAlignment=Alignment.Center){
                 Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).background(glass,CircleShape).padding(10.dp),tint=cp.text)
             }
             Row(Modifier.weight(1f).clickable(enabled=!recording,onClick=details).padding(horizontal=5.dp),
                 verticalAlignment=Alignment.CenterVertically){
-                if(!small){
-                    if(chat!=null)app.orubus.exwa.ui.components.ChatAvatar(chat,35.dp) else Avatar(chatTitle,35.dp)
-                    Spacer(Modifier.width(7.dp))
-                }
+                val portraitSize=if(small)30.dp else 35.dp
+                if(chat!=null)ExpandableAvatar(chat,portraitSize,!recording) else Avatar(chatTitle,portraitSize)
+                Spacer(Modifier.width(if(small)4.dp else 7.dp))
                 Column{
                     Text(chatTitle,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        fontWeight=FontWeight.SemiBold,fontSize=13.sp,lineHeight=16.sp,color=cp.text)
+                        fontWeight=FontWeight.SemiBold,fontSize=if(small)12.sp else 13.sp,lineHeight=16.sp,color=cp.text)
                     val status=activityLabel.ifBlank{if(chat?.isGroup==true)subtitle else "tap for contact info"}
                     Text(status,modifier=if(activityLabel.isNotBlank() && app.orubus.exwa.features.LocalMotion.current)
                         Modifier.basicMarquee(iterations=Int.MAX_VALUE,initialDelayMillis=1150,velocity=32.dp) else Modifier,
@@ -1637,8 +1613,8 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
                     )
                 }
                 Spacer(Modifier.width(2.dp))
-                Box(Modifier.clickable(enabled=!recording) { details() }) {
-                    if (chat!=null) app.orubus.exwa.ui.components.ChatAvatar(chat,36.dp) else Avatar(chatTitle,36.dp)
+                Box {
+                    if (chat!=null) ExpandableAvatar(chat,36.dp,!recording) else Avatar(chatTitle,36.dp)
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f).clickable(enabled=!recording) {details()}) {

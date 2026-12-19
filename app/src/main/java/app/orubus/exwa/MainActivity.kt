@@ -470,7 +470,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     // One read serves the dock, list, group browser and chat titles. Collapse
     // bursts of history events and run the reads outside the render thread.
     LaunchedEffect(aliases, matches, refreshTick, current, openChatId) {
-        val refreshEvents = setOf("socket.opened", "message.new", "message.update",
+        val refreshEvents = setOf("socket.opened", "message.new", "message.update", "message.status",
             "chats.updated", "history.progress")
         CoreBus.events.filter { it.optString("event") in refreshEvents }
             .onStart { emit(JSONObject()) }.conflate().collect {

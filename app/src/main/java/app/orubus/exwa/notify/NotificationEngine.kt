@@ -159,6 +159,11 @@ object NotificationEngine {
                     remember(id)
                     val hidePreview = flags.hiddenPreviews || prefs.appLock.first() || options.on("previews",chatId) ||
                         (kind!="text" && options.on("hideMedia")) || data.optBoolean("viewOnce")
+                    val who=app.orubus.exwa.data.HistoryReader.base(if(status || chatId.endsWith("@g.us"))author else chatId)
+                    val alertName=if(hidePreview)"" else runCatching{
+                        app.orubus.exwa.data.HistoryReader(ctx).people(setOf(who),prefs)[who]
+                    }.getOrNull() ?: app.orubus.exwa.data.HistoryReader.title(who,
+                        data.optString("pushName").ifBlank{data.optString("senderName")})
                     if (call) {
                         if(rtc!=null && !options.on("calls",default=true))return
                         val video=rtc?.video ?: data.optBoolean("video")
@@ -171,21 +176,19 @@ object NotificationEngine {
                             options.on(if(video) "silentVideo" else "silentVoice")) return
                         if(rtc!=null) {
                             CallInbox.record(ctx,data,rtc)
-                            post(ctx,"rtc-"+rtc.id,if(video)"Incoming exwa video call" else "Incoming exwa voice call",
+                            post(ctx,"rtc-"+rtc.id,if(alertName.isNotBlank())alertName else if(video)"Incoming exwa video call" else "Incoming exwa voice call",
                                 "Tap to answer in exwa","calls")
                             return
                         }
-                        post(ctx,id,if (video) "Incoming video call" else "Incoming voice call",
+                        post(ctx,id,if(alertName.isNotBlank())alertName else if (video) "Incoming video call" else "Incoming voice call",
                             "Incoming call · alert only","calls")
                         return
                     }
                     if (status) {
-                        post(ctx,"status-$id","New status update","Open exwa to view","statuses")
+                        post(ctx,"status-$id",if(hidePreview)"New status update" else alertName+" · Status","Open exwa to view","statuses")
                         return
                     }
-                    val who = if (chatId.endsWith("@g.us") && sender.isNotBlank()) author else chatId
-                    val title = if (hidePreview) "exwa" else
-                        app.orubus.exwa.data.HistoryReader.title(who, data.optString("pushName"))
+                    val title=if(hidePreview)"exwa" else alertName
                     val bodyText = when {
                         hidePreview -> "New message"
                         kind != "text" && body.isBlank() -> "[$kind]"

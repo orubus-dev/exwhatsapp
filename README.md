@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.3.22_Solstice-5865F2?style=flat-square"></a>
+  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.3.23_Solstice-5865F2?style=flat-square"></a>
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-14181F?style=flat-square">
   <img alt="core" src="https://img.shields.io/badge/core-Rust%20%2B%20JNI-DEA584?style=flat-square">
   <img alt="ui" src="https://img.shields.io/badge/UI-Jetpack%20Compose-5865F2?style=flat-square">
@@ -51,8 +51,8 @@ and relay need compatible versions. See the [Solstice release notes](RELEASE.md)
   Use Download to save ordinary attachments. View-once items are excluded.
 - **Quiet receipts.** Hide blue ticks and ghost your last-seen while still
   chatting from the session.
-- **Post a text update.** Draft it in Updates, choose My status in WhatsApp,
-  verify the audience and confirm there.
+- **Post a Status.** Open Updates to share text, photos, videos or a voice note.
+  Review your saved audience in Status privacy. Add another post while an upload is pending.
 - **Own your updates.** In-app OTA against a manifest you can read
   (`ota/latest.json`, sha256-pinned) — no store gatekeeper, no surprise
   binaries.
@@ -77,9 +77,10 @@ one accent color, and a flowing wave that never stops moving.
 - **Surface languages** — Liquid Glass (the Orubus glass engine: real blur +
   refraction) or flat Material, switchable in settings. The login screen
   always stays shader-free so it is instant on every device.
-- **Everything you leave behind is kept** — half-typed numbers, drafts,
-  pairing codes, last tab, accent and theme choices: exwa snapshots them as
-  you go, so leaving and returning changes nothing.
+- **Chat layouts.** Choose ExWhatsApp or the iOS layout under Appearance. Each
+  saves its own composer alignment.
+- **Offline messages.** Text appears immediately. If the connection drops, waiting
+  messages stay on the device. Check unconfirmed sends before retrying.
 
 ## Features
 
@@ -88,11 +89,11 @@ one accent color, and a flowing wave that never stops moving.
 | Pairing-code login | no QR scanner needed; code in seconds, paste in WhatsApp |
 | Background session | foreground engine service, boot receiver, sticky restart |
 | Privacy pipeline | anti-delete, hidden reads, presence controls and Ghost mode |
-| Updates | Recent text statuses and a draft composer with WhatsApp confirmation |
+| Updates | Direct Status posting, queued uploads, privacy settings and variable playback speed |
 | Media | photo collages, video compression, offline English transcription and short MP4 sound clips |
 | Calls | direct foreground voice and video between compatible exwa clients |
-| Notifications | native system notifications from the live event feed |
-| Snapshot restore | inputs, drafts and settings survive process death |
+| Notifications | grouped message alerts, quick replies and timed mute |
+| Snapshot restore | chat drafts and settings persist across restarts |
 | OTA updates | sha256-pinned manifest, in-app PackageInstaller flow |
 | Accent themes | 8 accents + monochrome alternation, persisted |
 

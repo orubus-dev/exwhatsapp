@@ -1,5 +1,8 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.foundation.layout.defaultMinSize
 import app.orubus.exwa.data.HistoryReader
 import androidx.compose.material.icons.filled.Lock
@@ -420,7 +423,8 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                             {scope.launch { ChatLocal(prefs).toggle(chat.id,"unreadMark");reloadLocal() }},fl.unreadMark,
                             {menuFor=chat}) {
                         ChatRow(
-                            chat = chat,
+                            canExpand = !options.concealed(chat.id),
+                            chat = if(options.concealed(chat.id))chat.copy(previewReceipt="") else chat,
                             marker = queue[chat.id]?.takeUnless{options.concealed(chat.id)},
                             draft = drafts[chat.id]?.takeUnless { options.concealed(chat.id) },
                             flags = fl,
@@ -508,7 +512,7 @@ private fun Chip(label: String, selected: Boolean, accent: Color, onClick: () ->
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(marker:String?,
+private fun ChatRow(canExpand:Boolean,marker:String?,
     chat: Chat,
     draft:String?,
     flags: ChatLocal.Flags,
@@ -526,7 +530,7 @@ private fun ChatRow(marker:String?,
             .padding(start=16.dp,end=if(ios)12.dp else 16.dp).padding(vertical=if(ios)8.dp else 10.dp).heightIn(min=54.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        app.orubus.exwa.ui.components.ChatAvatar(chat,50.dp)
+        ExpandableAvatar(chat,50.dp,canExpand)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -563,7 +567,17 @@ private fun ChatRow(marker:String?,
                     )
                     Spacer(Modifier.width(4.dp))
                 }
-                if(marker!=null)Text(marker+" · ",fontWeight=FontWeight.SemiBold,color=accent,fontSize=14.sp)
+                val receipt=previewTick(chat.previewReceipt,draft,marker)
+                if(receipt.isNotEmpty()){
+                    val read=receipt=="read" || receipt=="played"
+                    Icon(when(receipt){
+                        "pending"->Icons.Filled.Schedule
+                        "sent"->Icons.Filled.Check
+                        else->Icons.Filled.DoneAll
+                    },receipt,Modifier.size(17.dp),tint=if(read)if(p.dark)Color(0xff53bdeb) else Color(0xff007abc) else p.textDim)
+                    Spacer(Modifier.width(3.dp))
+                }
+                if(marker!=null && receipt!="pending")Text(marker+" · ",fontWeight=FontWeight.SemiBold,color=accent,fontSize=14.sp)
                 if(draft!=null)Text("Draft · ",fontWeight=FontWeight.SemiBold,color=accent,fontSize=14.sp)
                 Text(
                     draft ?: ((if(chat.name.startsWith("+") && chat.profile.isNotBlank())"~"+chat.profile.removePrefix("~").take(22)+" · " else "") +
@@ -690,4 +704,12 @@ private fun MenuRow(
         Spacer(Modifier.width(16.dp))
         Text(label, fontSize = 15.sp, color = tint)
     }
+}
+
+internal fun previewTick(receipt:String,draft:String?,marker:String?)=when{
+    draft!=null->""
+    marker=="Sending" || marker=="Queued"->"pending"
+    marker!=null->""
+    receipt in setOf("sent","delivered","read","played")->receipt
+    else->""
 }

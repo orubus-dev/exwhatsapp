@@ -36,8 +36,8 @@ internal fun verifiedCallId(values:List<Pair<Long,String>>,phone:String):Long? {
 internal fun CallActions(chat:Chat?,picked:()->Unit={}) {
     if(chat==null || chat.isGroup || chat.localMatch || !app.orubus.exwa.call.CallWire.direct(chat.id))return
     Row {
-        IconButton(modifier=Modifier.size(if(LocalIos.current)40.dp else 42.dp),onClick={picked();CallLaunch.start(chat,true)}){LineSymbol("video",MaterialTheme.colorScheme.onSurface,"Video call")}
-        IconButton(modifier=Modifier.size(if(LocalIos.current)40.dp else 42.dp),onClick={picked();CallLaunch.start(chat,false)}){LineSymbol("Calls",MaterialTheme.colorScheme.onSurface,"Voice call",modifier=Modifier.size(21.dp))}
+        IconButton(modifier=Modifier.size(if(LocalIos.current && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp<345)34.dp else if(LocalIos.current)40.dp else 42.dp),onClick={picked();CallLaunch.start(chat,true)}){LineSymbol("video",MaterialTheme.colorScheme.onSurface,"Video call")}
+        IconButton(modifier=Modifier.size(if(LocalIos.current && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp<345)34.dp else if(LocalIos.current)40.dp else 42.dp),onClick={picked();CallLaunch.start(chat,false)}){LineSymbol("Calls",MaterialTheme.colorScheme.onSurface,"Voice call",modifier=Modifier.size(21.dp))}
     }
 }
 
