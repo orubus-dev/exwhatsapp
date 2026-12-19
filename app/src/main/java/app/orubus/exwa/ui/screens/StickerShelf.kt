@@ -115,15 +115,59 @@ internal fun ForwardMessage(m:Message,close:()->Unit){
     }
 }
 
+// API 29 software decoders can return a uniform green buffer when scaling.
+// Retry at a second sync point. Never decode an unbounded full-size frame.
+internal fun codecPlaceholder(b:Bitmap):Boolean {
+    val rgb=b.getPixel(0,0)
+    return (rgb and 0xff00ff)==0 && (rgb ushr 8 and 255) in 80..170 &&
+        (1..15).all{b.getPixel(it%4*b.width/4,it/4*b.height/4)==rgb}
+}
+
+internal fun MediaMetadataRetriever.previewFrame(limit:Int):Bitmap? {
+    val w=extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toLongOrNull()?:0
+    val h=extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toLongOrNull()?:0
+    val original=android.os.Build.VERSION.SDK_INT<=29 && w*h in 1..2500000L
+    for(at in longArrayOf(0L,500000L)){
+        val b=try{
+            if(original)getFrameAtTime(at,MediaMetadataRetriever.OPTION_CLOSEST)
+            else getScaledFrameAtTime(at,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,limit,limit)
+        }catch(_:RuntimeException){null}?:continue
+        if(codecPlaceholder(b)){b.recycle();continue}
+        val ratio=minOf(limit.toFloat()/b.width,limit.toFloat()/b.height,1f)
+        if(ratio>=1f)return b
+        return Bitmap.createScaledBitmap(b,(ratio*b.width).toInt().coerceAtLeast(1),
+            (ratio*b.height).toInt().coerceAtLeast(1),true).also{if(it!==b)b.recycle()}
+    }
+    return null
+}
+
+// One short-lived cache per open conversation. Only normal chat previews use it.
+// Editing, stickers, Status, view-once and pending uploads have separate lifetimes.
+internal class ConversationPosters {
+    private val memory=object:android.util.LruCache<String,Bitmap>(6*1024*1024){
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
+    private val locks=Array(4){Any()}
+    fun get(file:File):Bitmap? {
+        if(!file.isFile || file.length()<=0L)return null
+        val id=file.path+":"+file.lastModified()+":"+file.length()
+        synchronized(locks[Math.floorMod(id.hashCode(),locks.size)]){
+            memory.get(id)?.let{return it}
+            return videoStill(file)?.also{memory.put(id,it)}
+        }
+    }
+}
+internal val LocalPosters=androidx.compose.runtime.staticCompositionLocalOf<ConversationPosters?>{null}
+
 internal fun videoStill(file:File):Bitmap?{
     val reader=MediaMetadataRetriever()
-    return try{reader.setDataSource(file.absolutePath);reader.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,512,512)}
+    return try{reader.setDataSource(file.absolutePath);reader.previewFrame(512)}
         finally{reader.release()}
 }
 
 internal fun videoStill(data:ByteArray):Bitmap?{
     val reader=MediaMetadataRetriever()
-    return try{reader.setDataSource(VoiceSource(data));reader.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,512,512)}
+    return try{reader.setDataSource(VoiceSource(data));reader.previewFrame(512)}
         finally{reader.release()}
 }
 

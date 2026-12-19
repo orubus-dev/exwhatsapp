@@ -165,8 +165,9 @@ internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null
         finally{loading=false}
     }
     val f=file
+    val posters=LocalPosters.current
     val poster by produceState<android.graphics.Bitmap?>(null,identity,f){
-        value=if(video && f!=null)withContext(Dispatchers.IO){runCatching{videoStill(f)}.getOrNull()}else null
+        value=if(video && f!=null)withContext(Dispatchers.IO){runCatching{if(posters==null)videoStill(f) else posters.get(f)}.getOrNull()}else null
     }
     fun openItem(){
         opened=true
@@ -278,7 +279,7 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
             }
             Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
                 listOf(Color(0xff17232d),androidx.compose.ui.graphics.lerp(Color(0xff17232d),ambient,.42f),Color(0xff17232d)))))
-            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))){
+            BoxWithConstraints(Modifier.fillMaxSize().then(if(video)Modifier else viewerEntrance()).windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))){
             val typing=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
             val compact=maxHeight<215.dp
             var imageRatio by remember(f){mutableFloatStateOf(0f)}

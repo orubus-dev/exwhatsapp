@@ -219,7 +219,7 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
         dismissButton={TextButton(onClick={askDiscard=false}){Text("Keep editing")}}
     )
     val note=file
-    val iosMic=LocalIos.current && note==null
+    val iosMic=(LocalIos.current || app.orubus.exwa.ui.theme.LocalCollection.current!=null) && note==null
     Box(Modifier.then(if(note!=null)Modifier.fillMaxWidth() else Modifier.width(if(iosMic)42.dp else 48.dp))) {
         // Keep the pointer receiver mounted when the composer changes size.
         if(note==null || recorder!=null) Box(

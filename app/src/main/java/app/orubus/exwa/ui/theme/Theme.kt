@@ -100,6 +100,7 @@ fun Accent.onPaper(): Color = if (isMono) Duo.Ink else primary
 fun ExwaTheme(
     accent: Accent = Accent.WHATSAPP,
     ios: Boolean = false,
+    style: CollectionStyle? = null,
     darkMode: String = "dark", // system | dark | light
     content: @Composable () -> Unit
 ) {
@@ -118,17 +119,23 @@ fun ExwaTheme(
         else -> accent.dim
     }
     val ink = if (dark) Color.White else Color.Black
-    val background = if (dark) palFor(true).pill else palFor(false).pill
+    val styled=style?.palette(dark)
+    val background = (styled ?: palFor(dark)).pill
     var readable = primary
     repeat(12) {
         val a = readable.luminance()
         val b = background.luminance()
         if ((maxOf(a,b)+.05f)/(minOf(a,b)+.05f) < 4.5f) readable = lerp(readable,ink,.07f)
     }
-    val palette=palFor(dark).let {if(ios && dark) it.copy(bg=Color(0xFF0C0D0C),pill=Color(0xFF212221),
+    val palette=styled ?: palFor(dark).let {if(ios && dark) it.copy(bg=Color(0xFF0C0D0C),pill=Color(0xFF212221),
         bubbleIn=Color(0xFF1D1D1C),textDim=Color(0xFFA5A6A5)) else it}
     val tinted = scheme.copy(
         background=palette.bg,
+        surface=styled?.surface ?: scheme.surface,
+        surfaceVariant=styled?.pill ?: scheme.surfaceVariant,
+        onSurfaceVariant=styled?.textDim ?: scheme.onSurfaceVariant,
+        surfaceContainer=styled?.surface ?: scheme.surfaceContainer,
+        outlineVariant=styled?.outline ?: scheme.outlineVariant,
         primary = readable,
         onPrimary = if (readable.luminance() > .179f) Color.Black else Color.White,
         secondary = accent.dim,
@@ -137,7 +144,7 @@ fun ExwaTheme(
     // the surface palette rides the same switch — screens paint from the
     // palette, never from hardcoded ink, so light mode is GLOBAL
     androidx.compose.runtime.CompositionLocalProvider(
-        app.orubus.exwa.ui.theme.LocalPal provides palette
+        LocalCollection provides style, LocalPal provides palette
     ) {
         MaterialTheme(colorScheme = tinted) {
             androidx.compose.runtime.CompositionLocalProvider(

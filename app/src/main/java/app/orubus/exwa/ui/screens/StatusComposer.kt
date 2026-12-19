@@ -200,7 +200,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
         }
     }
     val background by androidx.compose.animation.animateColorAsState(
-        if(media)Color.Black else Color(design?.second ?: 0xff36596b.toInt()),label="Canvas")
+        if(media)Color.Black else Color(design?.second ?: 0xff36596b.toInt()),animationSpec=androidx.compose.animation.core.tween(if(app.orubus.exwa.features.LocalMotion.current)185 else 0),label="Canvas")
     val green=if(LocalIos.current)Color(0xff1db657) else Color(0xff25d366)
     val choosingMedia=media && attachment==null
     fun chooseFile(){
@@ -451,9 +451,7 @@ private fun StatusVideo(uri:android.net.Uri){
                         val small=android.graphics.Bitmap.createScaledBitmap(frame,
                             (frame.width*scale).toInt().coerceAtLeast(1),(frame.height*scale).toInt().coerceAtLeast(1),true)
                         if(small!==frame)frame.recycle()
-                        val rgb=small.getPixel(0,0)
-                        if((rgb and 0xff00ff)==0 && (rgb ushr 8 and 255) in 80..170 &&
-                            (1..15).all{small.getPixel(it%4*small.width/4,it/4*small.height/4)==rgb}){
+                        if(codecPlaceholder(small)){
                             small.recycle()
                             return null
                         }

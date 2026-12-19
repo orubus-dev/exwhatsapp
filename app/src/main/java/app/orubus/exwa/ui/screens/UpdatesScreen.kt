@@ -113,9 +113,10 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     }
 
     LaunchedEffect(statuses){
-        withContext(Dispatchers.IO){
-            val folder=hostContext.cacheDir.resolve(app.orubus.exwa.Accounts.scoped("playback"))
-            runCatching{StickerMedia.pruneStories(folder,statuses,System.currentTimeMillis())}
+        val folder=hostContext.cacheDir.resolve(app.orubus.exwa.Accounts.scoped("playback"))
+        while(true){
+            withContext(Dispatchers.IO){runCatching{StickerMedia.pruneStories(folder,statuses,System.currentTimeMillis())}}
+            kotlinx.coroutines.delay(60000L)
         }
     }
     var viewing by remember {mutableStateOf<String?>(null)}

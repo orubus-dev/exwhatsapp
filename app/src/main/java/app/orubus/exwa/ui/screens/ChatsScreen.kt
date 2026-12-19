@@ -1,7 +1,8 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.ui.theme.CollectionStyle
+import app.orubus.exwa.ui.theme.LocalCollection
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.foundation.layout.defaultMinSize
 import app.orubus.exwa.data.HistoryReader
@@ -243,6 +244,13 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
         app.orubus.exwa.features.SearchScreen(chats.filterNot {options.concealed(it.id)}, {deep=false;openChat(it)}, {deep=false},query,openResult)
     }
     Box(Modifier.fillMaxSize().background(p.bg)) {
+        val collection=LocalCollection.current
+        if(collection!=null) {
+            coil.compose.AsyncImage(collection.image,null,Modifier.fillMaxWidth().height(242.dp),
+                contentScale=androidx.compose.ui.layout.ContentScale.Crop,alpha=if(p.dark).46f else .28f)
+            Box(Modifier.fillMaxWidth().height(243.dp).background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to p.bg.copy(.38f),.46f to p.bg.copy(.22f),1f to p.bg)))
+        }
         val title=when(filter){8->custom?.name?:"Chat list";4->"Archived";5->"No history";else->"Chats"}
         val atTop by remember(listState){androidx.compose.runtime.derivedStateOf{listState.firstVisibleItemIndex==0}}
         var searchExpanded by remember {mutableStateOf(false)}
@@ -252,6 +260,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
             Row(Modifier.fillMaxWidth().padding(start=17.dp,end=12.dp).heightIn(min=if(ios)62.dp else 64.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
+                    fontFamily=if(collection==CollectionStyle.SUN)androidx.compose.ui.text.font.FontFamily.Serif else androidx.compose.ui.text.font.FontFamily.Default,
                     fontWeight=FontWeight.Bold,fontSize=if(expanded && ios)27.sp else if(expanded)30.sp else 22.sp,
                     lineHeight=38.sp,color=p.text)
                 if(compactHeight)IconButton(onClick={searchExpanded=!searchExpanded;setQuery("");focus.clearFocus()}){
@@ -266,7 +275,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
             if(!compactHeight || query.isNotEmpty() || searchExpanded) Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal=16.dp).clip(RoundedCornerShape(if(ios)12.dp else 28.dp))
+                    .padding(horizontal=16.dp).clip(RoundedCornerShape(collection?.corner?.dp ?: if(ios)12.dp else 28.dp))
                     .background(p.pill).padding(start=14.dp,end=2.dp).heightIn(min=if(ios)39.dp else 50.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -410,7 +419,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize().chatFade(listState,if(ios && listState.canScrollBackward)10.dp else 0.dp,
-                    if(ios)74.dp else 0.dp),state=listState,contentPadding=PaddingValues(bottom=92.dp)) {
+                    if(ios || collection!=null)74.dp else 0.dp),state=listState,contentPadding=PaddingValues(bottom=96.dp)) {
                     items(shown, key = { it.id }) { chat ->
                         val fl = (locals[chat.id] ?: ChatLocal.Flags()).copy(
                             pinned = chat.pinned, muted = options.muteUntil(chat.id,chat.muted || locals[chat.id]?.muted==true)>muteNow, archived = chat.archived, favorite = chat.favorite)
@@ -436,7 +445,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                         if(fill>0f)Box(Modifier.align(Alignment.Center).fillMaxWidth(fill.coerceIn(0f,1f)).fillMaxHeight()
                             .height(78.dp).background(accent.copy(alpha=.2f),androidx.compose.foundation.shape.RoundedCornerShape(18.dp)))
                         }
-                        Box(
+                        if(collection!=CollectionStyle.IRIS)Box(
                             Modifier
                                 .padding(start = 78.dp)
                                 .fillMaxWidth()
@@ -522,15 +531,18 @@ private fun ChatRow(canExpand:Boolean,marker:String?,
 ) {
     val p = LocalPal.current
     val ios=LocalIos.current
+    val collection=LocalCollection.current
     val effectiveUnread = chat.unread > 0 || flags.unreadMark
     Row(
         Modifier
             .fillMaxWidth()
+            .then(if(collection==CollectionStyle.IRIS)Modifier.padding(horizontal=10.dp,vertical=3.dp)
+                .clip(RoundedCornerShape(21.dp)).background(if(effectiveUnread)p.surfaceHi else p.surface) else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongPress)
             .padding(start=16.dp,end=if(ios)12.dp else 16.dp).padding(vertical=if(ios)8.dp else 10.dp).heightIn(min=54.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ExpandableAvatar(chat,50.dp,canExpand)
+        ExpandableAvatar(chat,when(collection){CollectionStyle.TIDE->44.dp;CollectionStyle.SUN->54.dp;else->50.dp},canExpand)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -543,8 +555,9 @@ private fun ChatRow(canExpand:Boolean,marker:String?,
                 }
                 Text(
                     chat.name,
+                    fontFamily=if(collection==CollectionStyle.SUN)androidx.compose.ui.text.font.FontFamily.Serif else androidx.compose.ui.text.font.FontFamily.Default,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = if(ios)13.sp else 17.sp,lineHeight=if(ios)16.sp else 21.sp,
+                    fontSize = if(ios)13.sp else if(collection==CollectionStyle.TIDE)15.sp else 17.sp,lineHeight=if(ios)16.sp else 21.sp,
                     color = p.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -584,7 +597,7 @@ private fun ChatRow(canExpand:Boolean,marker:String?,
                         (if (chat.archived) "Archived · " else "") + chat.lastMessage),
                     fontSize = if(ios)12.sp else 15.sp,lineHeight=if(ios)15.sp else 19.sp,
                     color = p.textDim,
-                    maxLines = 2,
+                    maxLines = if(collection==CollectionStyle.TIDE)1 else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )

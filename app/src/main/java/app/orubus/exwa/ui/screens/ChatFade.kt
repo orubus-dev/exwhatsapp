@@ -57,8 +57,8 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp):Modifier{
                 val y0=if(flip)end else start
                 val y1=if(flip)start else end
                 val alpha=Brush.verticalGradient(
-                    0f to Color.Transparent,.40f to Color.Black.copy(.07f),
-                    .63f to Color.Black.copy(.17f),.78f to Color.Black.copy(.36f),
+                    0f to Color.Transparent,.40f to Color.Black.copy(if(blur==null).025f else .07f),
+                    .63f to Color.Black.copy(if(blur==null).075f else .17f),.78f to Color.Black.copy(.3f),
                     .89f to Color.Black.copy(.76f),1f to Color.Black,
                     startY=y0,endY=y1)
                 clipRect(0f,start,w,end){

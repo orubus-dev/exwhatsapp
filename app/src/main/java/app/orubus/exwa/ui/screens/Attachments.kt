@@ -525,7 +525,7 @@ internal fun PickedVideo(uri:Uri,modifier:Modifier=Modifier.fillMaxWidth().heigh
             val reader=android.media.MediaMetadataRetriever()
             try{
                 reader.setDataSource(ctx,uri)
-                reader.getScaledFrameAtTime(0,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,720,720)
+                reader.previewFrame(720)
             }finally{reader.release()}
         }.getOrNull()}
     }

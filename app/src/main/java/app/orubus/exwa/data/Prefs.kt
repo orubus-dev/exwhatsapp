@@ -162,7 +162,10 @@ class ExwaPrefs(private val context: Context) {
         fun on(key:String, chat:String="", default:Boolean=false) =
             get(key,chat).toBooleanStrictOrNull() ?: default
         // The original setting belongs to ExWhatsApp. The iOS composer has its own layout.
-        fun composerKey(ios:Boolean=get("interface")=="ios")=if(ios)"iosRightControls" else "rightControls"
+        fun composerKey(ios:Boolean=get("interface")=="ios")=when(val id=get("interface")){
+            "tide","sun","iris" -> "composer-"+id
+            else -> if(ios)"iosRightControls" else "rightControls"
+        }
         fun rightComposer(ios:Boolean=get("interface")=="ios")=on(composerKey(ios))
         fun concealed(chat:String) = on("locked",chat) || on("hidden",chat)
         fun quiet(chat:String) = on("ghost") || on("private",chat) || concealed(chat)
@@ -198,6 +201,16 @@ class ExwaPrefs(private val context: Context) {
             val obj=org.json.JSONObject(it[K.options] ?: "{}")
             if(value.isEmpty())obj.remove("$chat|$key") else obj.put("$chat|$key",value)
             it[K.options]=obj.toString()
+        }
+    }
+
+    suspend fun saveChatBackdrop(chat:String,name:String){
+        require(chat.isNotBlank())
+        context.dataStore.edit { values->
+            val obj=org.json.JSONObject(values[K.options] ?: "{}")
+            obj.remove("$chat|wallPhoto")
+            if(name.isBlank())obj.remove("$chat|wall") else obj.put("$chat|wall",name)
+            values[K.options]=obj.toString()
         }
     }
 

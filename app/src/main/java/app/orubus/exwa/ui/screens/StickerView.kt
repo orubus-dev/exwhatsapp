@@ -115,8 +115,9 @@ internal object StickerMedia {
         for(file in files.sortedByDescending{it.lastModified()}){
             val stamp=file.name.substringAfter("story-").substringBefore('-').toLongOrNull()?:continue
             val expired=now-stamp>=86400000L
-            if(expired || forbidden.any{file.name.startsWith(it)} || size>maxBytes)file.delete()
-            else size+=file.length()
+            val length=file.length()
+            if(expired || forbidden.any{file.name.startsWith(it)} || (size>0L && length>maxBytes-size))file.delete()
+            else size+=length
         }
     }
 
@@ -154,7 +155,10 @@ internal object StickerMedia {
         val dir=requireNotNull(cached.parentFile)
         pendingDownloads[Math.floorMod(cached.name.hashCode(),pendingDownloads.size)].withLock {
         slots.withPermit{
-            if(cached.isFile && cached.length()>0)return@withPermit cached
+            if(cached.isFile && cached.length()>0){
+                if(m.chatId=="status@broadcast")cached.setLastModified(System.currentTimeMillis())
+                return@withPermit cached
+            }
             val encrypted=File.createTempFile("in-",".part",dir)
             val plain=File.createTempFile("out-",".part",dir)
             try{

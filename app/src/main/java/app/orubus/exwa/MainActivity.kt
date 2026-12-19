@@ -1,5 +1,13 @@
 package app.orubus.exwa
 
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.IntOffset
+import app.orubus.exwa.ui.screens.pageEntrance
+import app.orubus.exwa.ui.screens.sectionEntrance
+import androidx.compose.foundation.border
+import app.orubus.exwa.ui.theme.CollectionStyle
+import app.orubus.exwa.ui.theme.LocalCollection
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -265,7 +273,9 @@ open class MainActivity : ComponentActivity() {
                 bars.isAppearanceLightNavigationBars = light || !linked
             }
             val themeOptions by prefs.options.collectAsStateWithLifecycle(initialValue=null)
-            ExwaTheme(accent = Accent.byId(accentId), darkMode = darkMode, ios = themeOptions?.get("interface")=="ios") {
+            val style=CollectionStyle.find(themeOptions?.get("interface"))
+            val chosen=style?.let{ themeOptions?.get("accent-"+it.key).orEmpty().ifBlank{it.accent.id} } ?: accentId
+            ExwaTheme(accent = Accent.byId(chosen), darkMode = darkMode, style=style, ios = themeOptions?.get("interface")=="ios") {
                 Root(
                     linked = linked,
                     wizardDone = wizardDone,
@@ -602,8 +612,10 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.features.LocalMotion provides opts.on("motion",default=true),app.orubus.exwa.ui.screens.LocalIos provides ios,app.orubus.exwa.ui.screens.LocalImmersive provides immersive) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val dark = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
+        val motionEnabled=app.orubus.exwa.features.LocalMotion.current
         val top by androidx.compose.animation.core.animateDpAsState(
-            if(app.orubus.exwa.ui.screens.NotePlayback.current==null)0.dp else 52.dp,label="Voice note bar")
+            if(app.orubus.exwa.ui.screens.NotePlayback.current==null)0.dp else 52.dp,animationSpec=if(motionEnabled)androidx.compose.animation.core.tween(200)
+                else androidx.compose.animation.core.snap(),label="Voice note bar")
         Box(Modifier.fillMaxSize().padding(top=top).then(if(inChat || focusPage)Modifier else Modifier.displayCutoutPadding())){
         when {
             aiDraft != null -> OrubusScreen(prefs, aiDraft.orEmpty()) { aiDraft = null }
@@ -614,10 +626,13 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                     privateList=false; messageTarget=null; openChatId=c.id
                 }) }
             }
-            inChat -> androidx.compose.runtime.key(openChatId) { androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null}) } }
+            inChat -> androidx.compose.runtime.key(openChatId) { androidx.compose.runtime.CompositionLocalProvider(
+                app.orubus.exwa.ui.screens.LocalPosters provides remember{app.orubus.exwa.ui.screens.ConversationPosters()},
+                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null}) } }
             else -> {
+                val sectionMotion=sectionEntrance(current)
                 stash.SaveableStateProvider(current) {
-                Box(Modifier.fillMaxSize().then(if(current==4 || current==1 && focusPage) Modifier else Modifier.navigationBarsPadding())
+                Box(Modifier.fillMaxSize().then(sectionMotion).then(if(current==4 || current==1 && focusPage) Modifier else Modifier.navigationBarsPadding())
                     .then(if(current in 1..3 && !(current==1 && focusPage)) Modifier.statusBarsPadding().padding(bottom=88.dp) else Modifier)) {
                     when (current) {
                         0 -> ChatsScreen(opts,rows, chats == null && !unavailable, unavailable, chatListState,
@@ -637,17 +652,20 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                     val bg = MaterialTheme.colorScheme.background
                     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
                         .height(106.dp).background(Brush.verticalGradient(
-                            listOf(bg.copy(alpha = 0f), bg.copy(alpha = 0.42f), bg))))
+                            if(LocalCollection.current!=null)listOf(Color.Transparent,bg.copy(.92f),bg,bg) else listOf(bg.copy(alpha = 0f), bg.copy(alpha = 0.42f), bg))))
                 }
                 if(!focusPage){
                     val buttons=visibleTabs.map{tabs[it]}
                     val position=visibleTabs.indexOf(current).coerceAtLeast(0)
                     val showAI=opts.on("nav",default=true)
+                    val collection=LocalCollection.current
                     Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max=520.dp)
-                        .fillMaxWidth().then(if(ios)Modifier.padding(horizontal=16.dp,vertical=10.dp)
+                        .fillMaxWidth().then(if(collection!=null)Modifier.padding(horizontal=9.dp,vertical=8.dp)
+                            else if(ios)Modifier.padding(horizontal=16.dp,vertical=10.dp)
                             else Modifier.background(app.orubus.exwa.ui.theme.LocalPal.current.bg).padding(start=2.dp,end=8.dp)),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(ios)10.dp else 2.dp)){
-                        if(ios)FloatingTabBar(buttons,position,MaterialTheme.colorScheme.primary,
+                        if(collection!=null)CollectionTabs(collection,buttons,position,unread,Modifier.weight(1f)){current=visibleTabs[it]}
+                        else if(ios)FloatingTabBar(buttons,position,MaterialTheme.colorScheme.primary,
                             unread,glass,dark,Modifier.weight(1f),opts.on("labels"),accountPhoto){current=visibleTabs[it]}
                         else ClassicTabs(buttons,position,unread,opts.on("labels",default=true),Modifier.weight(1f)){current=visibleTabs[it]}
                         if(showAI){
@@ -673,7 +691,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                 controller.isAppearanceLightNavigationBars=false
                 onDispose{controller.isAppearanceLightStatusBars=previous;controller.isAppearanceLightNavigationBars=nav}
             }
-            Box(Modifier.fillMaxSize().background(Color.Black)){
+            Box(Modifier.fillMaxSize().background(Color.Black).then(pageEntrance(.065f,220,true))){
                 app.orubus.exwa.ui.screens.StatusComposer({statusMode=null},prefs,mode)
             }
         }
@@ -751,7 +769,7 @@ private fun FloatingTabBar(
             }
             val labels = showLabels && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.45f
             val tabH = if(labels) 58.dp else 52.dp
-            val blobX by animateDpAsState(
+            val blobX = animateDpAsState(
                 targetValue = itemW * selected,
                 animationSpec = if(app.orubus.exwa.features.LocalMotion.current) spring(dampingRatio = 0.72f, stiffness = 380f) else androidx.compose.animation.core.snap(),
                 label = "tab-blob"
@@ -760,7 +778,7 @@ private fun FloatingTabBar(
             Box(Modifier.fillMaxWidth().height(tabH).clip(shape).horizontalScroll(scroll)){
             Box(
                 Modifier
-                    .offset(x = blobX)
+                    .offset { IntOffset(blobX.value.roundToPx(),0) }
                     .width(itemW).height(tabH)
                     .clip(selectionShape)
                     .background(if (darkTheme) Color(0xff070a0e) else Color.White)
@@ -849,6 +867,61 @@ private fun ClassicTabs(tabs:List<TabSpec>,current:Int,count:Int,labels:Boolean,
                 }
                 if(labels)Text(t.label,color=if(active)p.text else p.textDim,fontSize=11.sp,lineHeight=17.sp,
                     fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun CollectionTabs(style:CollectionStyle,tabs:List<TabSpec>,current:Int,count:Int,modifier:Modifier,choose:(Int)->Unit){
+    val p=app.orubus.exwa.ui.theme.LocalPal.current
+    val accent=MaterialTheme.colorScheme.primary
+    val sun=style==CollectionStyle.SUN
+    val iris=style==CollectionStyle.IRIS
+    val frame=RoundedCornerShape(if(sun)12.dp else 32.dp)
+    val animate=app.orubus.exwa.features.LocalMotion.current
+    BoxWithConstraints(modifier.clip(frame).background(Brush.horizontalGradient(listOf(p.surface,p.surfaceHi,p.surface)))
+        .then(Modifier.border(1.dp,p.divider,frame)).padding(horizontal=3.dp,vertical=4.dp)){
+        val expanded=maxWidth >= (tabs.size*46+74).dp && androidx.compose.ui.platform.LocalDensity.current.fontScale<=1.25f
+        val unit=maxWidth/(tabs.size+if(expanded)1.3f else 0f)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            tabs.forEachIndexed { i,t ->
+                val on=i==current
+                val span = androidx.compose.animation.core.animateFloatAsState(
+                    if(on && expanded)2.3f else 1f,
+                    animationSpec=androidx.compose.animation.core.tween(if(animate)220 else 0),label="Navigation width")
+                val showCount=i==0 && count>0
+                // Sample animation state during measurement. Icons, text and click
+                // handlers no longer recompose on every frame of the dock expansion.
+                Box(Modifier.layout { measurable, constraints ->
+                    val width=(unit*span.value).roundToPx().coerceIn(constraints.minWidth,constraints.maxWidth)
+                    val child=measurable.measure(constraints.copy(minWidth=width,maxWidth=width))
+                    layout(width,child.height){child.placeRelative(0,0)}
+                }.height(50.dp)){
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(if(sun)9.dp else 25.dp))
+                    .background(if(on && !sun)if(iris)accent.copy(.19f) else accent else Color.Transparent)
+                    .selectable(selected=on,role=Role.Tab,onClick={choose(i)}),contentAlignment=Alignment.Center){
+                    val color=if(!on)p.textDim else if(iris || sun)accent else MaterialTheme.colorScheme.onPrimary
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+                        Icon(if(on)t.filled else t.outlined,t.label,Modifier.size(22.dp),tint=color)
+                        if(on && expanded)Text(t.label,Modifier.padding(start=5.dp,end=if(showCount)12.dp else 0.dp),color=color,maxLines=1,
+                            fontFamily=if(sun)FontFamily.Serif else FontFamily.Default,
+                            fontSize=13.sp,fontWeight=FontWeight.SemiBold,overflow=TextOverflow.Ellipsis)
+                    }
+                    if(on && sun)Box(Modifier.align(Alignment.BottomCenter).width(26.dp).height(3.dp).background(accent,CircleShape))
+                }
+                if(showCount){
+                    val badgeInk=if(on && !sun && !iris)MaterialTheme.colorScheme.onPrimary else accent
+                    Box(Modifier.align(Alignment.TopEnd).padding(end=4.dp,top=1.dp)
+                        .background(badgeInk,CircleShape).defaultMinSize(minWidth=17.dp,minHeight=17.dp)
+                        .padding(horizontal=4.dp),contentAlignment=Alignment.Center){
+                        val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+                        Text(if(count>99)"99+" else count.toString(),fontSize=(10f/scale).sp,lineHeight=(13f/scale).sp,
+                            fontWeight=FontWeight.Bold,color=if(on && !sun && !iris)accent else MaterialTheme.colorScheme.onPrimary)
+                    }
+                }
+                }
             }
         }
     }

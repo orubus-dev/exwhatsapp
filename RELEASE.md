@@ -1,11 +1,20 @@
-# exwa 0.3.23 — Solstice
+# exwa 0.3.24 — Opaline
 
-Send a message and it appears in the conversation immediately. A small clock stays beside it until the service confirms receipt. Solstice also brings a new photo viewer, two interface layouts, and more control over Status playback.
+Open **You → Appearance** and try three original themes. Keep your ExWhatsApp or iOS layout if you prefer. Your existing selection stays in place.
+
+## A change of scene
+
+- **Nocturne** pairs a bioluminescent shoreline with a compact inbox and an expanding tab dock.
+- **Golden Hour** brings warm light over the Lagos lagoon, serif titles and an underlined navigation bar.
+- **Iris** combines opalescent glass, violet accents and rounded conversation cards.
+- Pick a different accent or wallpaper for each signature theme. Customize individual conversations in Chat settings. A personal photo takes precedence.
+- Tab changes, media previews and settings use shorter animations. Reduced motion skips these transitions.
+- Video previews retry on older Android decoders that return a green frame. The chat reuses recent previews while it is open.
 
 ## Chats and media
 
 - **Quick sends.** Text and quoted replies appear before the network round trip. Offline sends wait on the device, in account order. Hold a waiting text to cancel. When confirmation is uncertain, check the conversation before choosing Retry.
-- **Two layouts.** Choose ExWhatsApp or iOS WhatsApp under Appearance. The iOS layout puts Plus on the left and the sticker button in the text field. Each layout remembers its own control alignment.
+- **Classic layouts.** Select ExWhatsApp or iOS WhatsApp under Appearance. The iOS layout puts Plus on the left and the sticker button in the text field. Each layout remembers its own control alignment.
 - **Photos and videos.** Preview attachments in the conversation. Tap a photo to open it, double-tap to zoom, or rotate the phone for more room. The viewer can place controls alongside the picture. Send original files as documents when retaining every byte matters.
 - **Voice and stickers.** Listen outside the chat, change playback speed up to 3×, and manage saved stickers and local packs. Eligible incoming stickers are saved once.
 - **Delivery at a glance.** A clock or receipt appears to the left of your last outgoing message in Chats. Drafts and incoming messages keep their own previews.
@@ -26,8 +35,8 @@ Install the matching package over your existing app. Keep the existing installat
 
 | Installed app | Signed Android download |
 | --- | --- |
-| exwa | [exwa-0.3.23.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.23/exwa-0.3.23.apk) |
-| exwa2 | [exwa2-0.3.23.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.23/exwa2-0.3.23.apk) |
+| exwa | [exwa-0.3.24.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24/exwa-0.3.24.apk) |
+| exwa2 | [exwa2-0.3.24.apk](https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24/exwa2-0.3.24.apk) |
 
 Each APK comes with a SHA-256 checksum. **Lab users should keep Lab installed.** These two packages have separate app identities and cannot inherit Lab’s linked sessions.
 

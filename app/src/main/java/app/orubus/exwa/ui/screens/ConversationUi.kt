@@ -41,20 +41,43 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import app.orubus.exwa.features.LocalMotion
 
+// Keep only the destination mounted. A transition must never recreate a player,
+// the outbox, a camera session or a screen that marks messages as read.
 @Composable
-internal fun pageEntrance():Modifier {
-    val motion=LocalMotion.current
-    val progress=remember {androidx.compose.animation.core.Animatable(if(motion)0f else 1f)}
-    LaunchedEffect(motion) {
-        if(motion) progress.animateTo(1f,androidx.compose.animation.core.tween(235,
+internal fun pageEntrance(distance:Float=.11f,duration:Int=235,vertical:Boolean=false):Modifier {
+    if(!LocalMotion.current)return Modifier
+    val progress=remember {androidx.compose.animation.core.Animatable(0f)}
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f,androidx.compose.animation.core.tween(duration,
             easing=androidx.compose.animation.core.LinearOutSlowInEasing))
-        else progress.snapTo(1f)
     }
     val sign=if(androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl)-1 else 1
     return Modifier.graphicsLayer {
-        translationX=(1f-progress.value)*size.width*.18f*sign
-        alpha=.75f+progress.value*.25f
+        val rest=1f-progress.value
+        val shift=rest*minOf(size.width,520.dp.toPx())*distance
+        if(vertical)translationY=shift else translationX=shift*sign
+        alpha=1f-.17f*rest
     }
+}
+
+// A small entrance for the new tab. Recomposition and receipt events leave it alone.
+@Composable
+internal fun sectionEntrance(index:Int):Modifier {
+    val last=remember { intArrayOf(index) }
+    val direction=remember(index){index.compareTo(last[0])}
+    androidx.compose.runtime.SideEffect{last[0]=index}
+    return androidx.compose.runtime.key(index){
+        if(direction==0) Modifier else pageEntrance(direction*.047f,190)
+    }
+}
+
+@Composable
+internal fun viewerEntrance():Modifier {
+    if(!LocalMotion.current)return Modifier
+    val scale=remember{androidx.compose.animation.core.Animatable(.955f)}
+    LaunchedEffect(Unit){scale.animateTo(1f,androidx.compose.animation.core.tween(215,
+        easing=androidx.compose.animation.core.LinearOutSlowInEasing))}
+    return Modifier.graphicsLayer {scaleX=scale.value;scaleY=scale.value}
 }
 
 internal val LocalImmersive=staticCompositionLocalOf{false}
@@ -322,7 +345,7 @@ internal fun ExpandableAvatar(chat:Chat,size:Dp,enabled:Boolean=true,visibility:
         Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
             listOf(Color(0xff1f2934),Color(0xff10151c),Color(0xff19222b)))).safeDrawingPadding()){
             val source=big ?: thumb
-            Box(Modifier.fillMaxSize().padding(vertical=58.dp).clipToBounds().onSizeChanged{area=it}
+            Box(Modifier.fillMaxSize().padding(vertical=58.dp).then(viewerEntrance()).clipToBounds().onSizeChanged{area=it}
                 .transformable(gesture).pointerInput(source){
                     detectTapGestures(onDoubleTap={point->
                         zoom=if(zoom>1f)1f else 2.5f

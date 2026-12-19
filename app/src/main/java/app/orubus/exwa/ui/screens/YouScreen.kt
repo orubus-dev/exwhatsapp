@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.ui.theme.CollectionStyle
+import app.orubus.exwa.ui.theme.LocalCollection
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.FormatSize
@@ -99,7 +101,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     val phone by prefs.phone.collectAsStateWithLifecycle(initialValue = "")
-    val accentId by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
+    val originalAccent by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val uiMode by prefs.uiMode.collectAsStateWithLifecycle(initialValue = "glass")
 
@@ -118,7 +120,13 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     val featureStore = remember { app.orubus.exwa.features.FeatureStore(ctx) }
 
     val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
-    val wallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
+    val originalWall by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
+    val collection=LocalCollection.current
+    val accentId=collection?.let {options?.get("accent-"+it.key).orEmpty().ifBlank{it.accent.id}} ?: originalAccent
+    val wallpaper=collection?.let {options?.get("wall-"+it.key).orEmpty().ifBlank{"Default"}} ?: originalWall
+    fun changeWall(name:String){scope.launch{
+        if(collection==null)prefs.setWallpaper(name) else prefs.saveOption("wall-"+collection.key,name)
+    }}
     val statusAlerts by prefs.statusAlerts.collectAsStateWithLifecycle(initialValue = false)
     val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
     var totals by remember { mutableStateOf<app.orubus.exwa.data.HistoryReader.Totals?>(null) }
@@ -316,17 +324,18 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             }
         }
     }
-    if(expanded!=null) FullPage({expanded=null}){
+    if(expanded!=null) SettingsWindow({expanded=null}){
         Column(Modifier.fillMaxSize().systemBarsPadding()){
             app.orubus.exwa.ui.components.ExwaTopBar(if(expanded=="appearance")"Appearance" else "Chat wallpaper",onBack={expanded=null})
             LazyColumn(Modifier.fillMaxWidth().padding(horizontal=14.dp),contentPadding=androidx.compose.foundation.layout.PaddingValues(bottom=32.dp)){
         if (expanded == "appearance") {
             item {
-                val ios=options?.get("interface")=="ios"
+                val interfaceId=options?.get("interface").orEmpty().ifBlank{"exwa"}
+                CollectionGallery(interfaceId){key->scope.launch{prefs.saveOption("interface",key)}}
                 Text("Interface",Modifier.padding(start=16.dp,top=12.dp,bottom=8.dp),color=LocalPal.current.textDim,fontSize=14.sp)
                 InfoCard{
                     listOf("exwa" to "ExWhatsApp UI","ios" to "iOS WhatsApp UI").forEach{(key,label)->
-                        val active=ios==(key=="ios")
+                        val active=interfaceId==key
                         Row(Modifier.fillMaxWidth().clickable{scope.launch{prefs.saveOption("interface",key)}}.padding(16.dp),
                             verticalAlignment=Alignment.CenterVertically){
                             Column(Modifier.weight(1f)){
@@ -365,7 +374,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                                 row.forEach { a -> AccentSwatch(
                                     accent = a,
                                     selected = a.id == accentId,
-                                    onClick = { scope.launch { prefs.setAccent(a.id) } }
+                                    onClick = { scope.launch { if(collection==null)prefs.setAccent(a.id) else prefs.saveOption("accent-"+collection.key,a.id) } }
                                 ) }
                             }
                             Spacer(Modifier.height(10.dp))
@@ -453,7 +462,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                             CardRow(Icons.Filled.FormatSize,"Message size",scale){
                                 scope.launch{prefs.option("bubbleScale",when(scale){"Small"->"Standard";"Standard"->"Large";else->"Small"})}
                             }
-                            CardRow(Icons.Filled.Tune,"Composer controls",if(right)"All on right" else if(composerKey=="iosRightControls")"Plus on left" else "Split"){
+                            CardRow(Icons.Filled.Tune,"Composer controls",if(right)"All on right" else if(composerKey=="iosRightControls" || collection!=null)"Plus on left" else "Split"){
                                 scope.launch{prefs.option(composerKey,!right)}
                             }
                             app.orubus.exwa.features.OptionRow(prefs,"hideStatusBar","Immersive view","Swipe from an edge to reveal system controls.",true)
@@ -461,9 +470,10 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                         }
                     }else InfoCard{
                 if (expanded == "wallpaper") {
+                    CollectionGallery(if(wallpaper=="Default")collection?.title.orEmpty() else wallpaper,true,::changeWall)
                     for (name in listOf("Default", "Lagoon", "Dusk", "Graphite")) {
-                        CardRow(Icons.Filled.Palette, name, if (name == wallpaper) "Selected" else null) {
-                            scope.launch { prefs.setWallpaper(name) }
+                        CardRow(Icons.Filled.Palette, if(name=="Default")"Theme default" else name, if (name == wallpaper) "Selected" else null) {
+                            changeWall(name)
                         }
                     }
                 }

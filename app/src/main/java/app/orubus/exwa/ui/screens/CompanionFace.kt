@@ -56,7 +56,15 @@ internal fun CompanionFace(modifier:Modifier,thinking:Boolean=false,answering:Bo
     val energy=animateFloatAsState(if(thinking)1f else if(answering).65f else 0f,
         if(motion)spring(.78f,260f)else snap(),label="Activity")
     val ink=lerp(Color.Black,accent,.115f)
-    Canvas(modifier.semantics{contentDescription=when{thinking->"Orubus thinking";answering->"Orubus responding";else->"Orubus AI"}}){
+    // Isolate the only continuously animated surface from the list and tab bar.
+    val idle=remember(ink,accent){
+        lights.map{(x,y,z)->
+            val lit=lerp(ink,accent,(.38f+.58f*z-.032f*(x+y)).coerceIn(.25f,1f))
+            val specular=(.48f-.05f*((x+2)*(x+2)+(y+3)*(y+3))).coerceAtLeast(0f)
+            if(abs(y)<=2 && abs(x)<=5)lerp(ink,lit,.56f) else lerp(lit,Color.White,specular)
+        }
+    }
+    Canvas(modifier.graphicsLayer().semantics{contentDescription=when{thinking->"Orubus thinking";answering->"Orubus responding";else->"Orubus AI"}}){
         val t=phase?.value?:0f
         val angle=2f*PI.toFloat()*t
         val pulse=sin(angle*4)
@@ -72,18 +80,24 @@ internal fun CompanionFace(modifier:Modifier,thinking:Boolean=false,answering:Bo
         translate(0f,r*.038f*pulse){
             drawCircle(halo,r*1.12f)
             drawCircle(ink,r)
-            for((x,y,z) in lights){
-                val dx=x*unit*cos(yaw)+r*z*sin(yaw)
-                val dy=y*unit*cos(pitch)+r*z*sin(pitch)
+            val xStep=unit*cos(yaw)
+            val yStep=unit*cos(pitch)
+            val xShift=r*sin(yaw)
+            val yShift=r*sin(pitch)
+            val speaking=answering && sin(angle*22)>.1f
+            lights.forEachIndexed{index,(x,y,z)->
+                val dx=x*xStep+z*xShift
+                val dy=y*yStep+z*yShift
                 val pos=center+Offset(dx,dy)
                 val eye=abs(x) in 1..4 && (y==0 || y==1 && close<.95f)
-                val mouth=(y==3 && abs(x)<=1 || x==0 && y==4) && (yawn>.35f || answering && sin(angle*22)>.1f)
-                val wave=(1f+sin(7f*z-angle*12))*.5f*energyNow
+                val mouth=(y==3 && abs(x)<=1 || x==0 && y==4) && (yawn>.35f || speaking)
+                val wave=if(energyNow==0f)0f else (1f+sin(7f*z-angle*12))*.5f*energyNow
                 val shade=(.38f+.58f*z-.032f*(x+y)+wave*.25f).coerceIn(.25f,1f)
-                val lit=lerp(ink,accent,shade)
+                val lit=if(wave==0f)ink else lerp(ink,accent,shade)
                 val specular=(.48f-.05f*((x+2)*(x+2)+(y+3)*(y+3))).coerceAtLeast(0f)
                 val color=when{
                     eye || mouth->Color.White
+                    wave==0f->idle[index]
                     abs(y)<=2 && abs(x)<=5 -> lerp(ink,lit,.56f)
                     else->lerp(lit,Color.White,specular+wave*.36f)
                 }

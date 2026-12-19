@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.ui.theme.CollectionStyle
+import app.orubus.exwa.ui.theme.LocalCollection
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.basicMarquee
 import app.orubus.exwa.exwaActivity
@@ -170,15 +172,18 @@ private val reactionRow = listOf("👍", "❤️", "😂", "😮", "😢", "🙏
 fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                memberNames: Map<String,String>, aliases: Map<String,String>, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (String) -> Unit, messageTarget:String?, targetConsumed:()->Unit) {
     val scope = rememberCoroutineScope()
-    val iosThread=LocalIos.current
+    val style=LocalCollection.current
+    val iosThread=LocalIos.current || style!=null
     val shortWindow=LocalConfiguration.current.screenHeightDp<480
     val clipboard = LocalClipboardManager.current
     val accent = MaterialTheme.colorScheme.primary
     val cp = bubblePalette()
-    val wallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
+    val globalWallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
     val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
     val o=options ?: return
     val ctx=LocalContext.current
+    val wallpaper=style?.let{o.get("wall-"+it.key).ifBlank{"Default"}} ?: globalWallpaper
+    val art=CollectionStyle.backdrop(style,wallpaper,o.get("wall",chatId),o.get("wallPhoto",chatId))
     val wall = when (o.get("wall",chatId).ifBlank { wallpaper }) {
         "Lagoon" -> listOf(Color(0xFF123941), Color(0xFF194E52), Color(0xFF102B36))
         "Dusk" -> listOf(Color(0xFF312844), Color(0xFF603C59), Color(0xFF25304D))
@@ -564,6 +569,13 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val backDispatcher=androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     Box(Modifier.fillMaxSize().then(pageEntrance())) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(wall)))
+        if(art!=null){
+            val p=LocalPal.current
+            coil.compose.AsyncImage(art.image,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+            val dim=if(p.dark && art==CollectionStyle.SUN).51f else if(!p.dark && art!=CollectionStyle.SUN).26f else .07f
+            Box(Modifier.fillMaxSize().background(p.bg.copy(dim)).background(
+                Brush.verticalGradient(0f to p.bg.copy(.91f),.18f to Color.Transparent,.8f to Color.Transparent,1f to p.bg.copy(.8f))))
+        }
         o.get("wallPhoto",chatId).takeIf {it.startsWith("content://")}?.let { uri->
             coil.compose.AsyncImage(android.net.Uri.parse(uri),null,Modifier.fillMaxSize(),
                 contentScale=androidx.compose.ui.layout.ContentScale.Crop,alpha=.72f)
@@ -848,10 +860,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         Modifier.padding(bottom=14.dp) else Modifier),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val iosBar=LocalIos.current
+                val iosBar=iosThread
                 val right=o.rightComposer(iosBar)
                 val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
-                val glass=if(LocalPal.current.dark)Color(0x78101418) else Color.White.copy(.82f)
+                val glass=if(style!=null)LocalPal.current.surface.copy(.96f) else if(LocalPal.current.dark)Color(0x78101418) else Color.White.copy(.82f)
                 val togglePack={
                     pack=!pack
                     if(pack){focusManager.clearFocus();keyboard?.hide()} else {composerFocus.requestFocus();keyboard?.show()}
@@ -1135,7 +1147,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                 action="Collection" to target;selected=null
                             }
                             MessageMenuRow(Icons.Filled.MoreHoriz,if(expanded)"Fewer tools" else "More tools"){expanded=!expanded}
-                            androidx.compose.animation.AnimatedVisibility(visible=expanded) { Column {
+                            val animateMenu=app.orubus.exwa.features.LocalMotion.current
+                            androidx.compose.animation.AnimatedVisibility(visible=expanded,
+                                enter=if(animateMenu)androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(185)) else androidx.compose.animation.EnterTransition.None,
+                                exit=if(animateMenu)androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(150)) else androidx.compose.animation.ExitTransition.None) { Column {
                             if(target.kind=="text" && target.body.isNotBlank()){
                                 for((key,label) in listOf("copy" to "Select text","local" to "Edit locally","translate" to "Translate into")){
                                     if(o.on(key,default=true)) MessageMenuRow(Icons.Filled.ContentCopy,label){action=label to target;selected=null}
@@ -1246,11 +1261,14 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
 
     val onOut = if (LocalPal.current.dark) Color.White else Color(0xFF0F1F16)
     val local=if(options.on("local",default=true) && !msg.deleted && !msg.viewOnce) options.get("local:"+msg.id,msg.chatId) else ""
-    val iosBubble=LocalIos.current
+    val iosBubble=LocalIos.current || LocalCollection.current!=null
     val mediaBubble=iosBubble && msg.kind in setOf("image","video") && !msg.viewOnce && !msg.deleted && options.on("gallery",default=true)
     val size=when(options.get("bubbleScale")){"Small"->14.sp;"Large"->19.sp;"Standard"->16.sp;else->if(options.on("compact"))13.sp else if(iosBubble)14.sp else 16.sp}
     val shape=options.get("shape").ifBlank{if(LocalIos.current || options.on("round"))"" else "Classic"}
-    val bubbleShape = if(shape=="Classic")RoundedCornerShape(18.dp) else if(shape=="Square")RoundedCornerShape(5.dp) else if(shape=="Round" || (shape.isEmpty() && options.on("round"))) RoundedCornerShape(24.dp) else RoundedCornerShape(
+    val customCorner=LocalCollection.current?.corner
+    val bubbleShape = if(customCorner!=null && options.get("shape").isBlank()) RoundedCornerShape(
+        customCorner.dp,customCorner.dp,if(end && mine)5.dp else customCorner.dp,if(end && !mine)5.dp else customCorner.dp)
+        else if(shape=="Classic")RoundedCornerShape(18.dp) else if(shape=="Square")RoundedCornerShape(5.dp) else if(shape=="Round" || (shape.isEmpty() && options.on("round"))) RoundedCornerShape(24.dp) else RoundedCornerShape(
         topStart=12.dp, topEnd=12.dp, bottomStart=if(end && !mine) 3.dp else 12.dp,
         bottomEnd=if(end && mine) 3.dp else 12.dp
     )
@@ -1487,6 +1505,13 @@ internal fun sameRun(a:Message?,b:Message?)=a!=null && b!=null && a.fromMe==b.fr
 private fun bubblePalette():ChatPal {
     val dark=LocalPal.current.dark
     val accent=MaterialTheme.colorScheme.primary
+    val collection=LocalCollection.current
+    if(collection!=null){
+        val p=LocalPal.current
+        val tone=lerp(p.bg,accent,if(dark).24f else .16f)
+        return chatPal(dark).copy(wallTop=p.bg,wallMid=p.surface,wallBottom=p.bg,header=p.bg,
+            bubbleOutTop=tone,bubbleOutBottom=lerp(tone,p.bubbleOut,.5f),bubbleIn=p.bubbleIn,text=p.text,textDim=p.textDim)
+    }
     val classic=accent==Color(0xFF00A884) || accent==Color(0xFF00704A)
     if(!LocalIos.current && classic)return if(dark) chatPal(true).copy(
         wallTop=Color(0xFF12161C),wallMid=Color(0xFF14161A),wallBottom=Color(0xFF2C2A20),
@@ -1559,10 +1584,10 @@ internal val LocalOwnPortrait=androidx.compose.runtime.staticCompositionLocalOf{
 private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtitle:String,activityLabel:String,
     recording:Boolean,finding:Boolean,calls:Boolean,back:()->Unit,details:()->Unit,menu:()->Unit){
     val cp=bubblePalette()
-    if(LocalIos.current){
-        val glass=if(LocalPal.current.dark)Color(0x4A121722) else Color.White.copy(.72f)
-        val small=LocalConfiguration.current.screenWidthDp<345
-        Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)5.dp else 12.dp,vertical=7.dp),
+    if(LocalIos.current || LocalCollection.current!=null){
+        val glass=if(LocalCollection.current!=null)LocalPal.current.surface.copy(.9f) else if(LocalPal.current.dark)Color(0x4A121722) else Color.White.copy(.72f)
+        val small=LocalConfiguration.current.screenWidthDp<345 || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.2f
+        Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)3.dp else 10.dp,vertical=7.dp),
             verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick=back),contentAlignment=Alignment.Center){
                 Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).background(glass,CircleShape).padding(10.dp),tint=cp.text)

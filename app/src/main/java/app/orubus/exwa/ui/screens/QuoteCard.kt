@@ -48,13 +48,14 @@ internal fun QuoteCard(q:Message?,name:String,ink:Color,modifier:Modifier=Modifi
     val allowed=q!=null && !q.deleted && !q.viewOnce
     val meta=remember(q?.meta,allowed){if(allowed)runCatching{JSONObject(q?.meta.orEmpty())}.getOrNull() else null}
     val poster=allowed && (q?.kind=="image" || q?.kind=="video")
+    val posters=LocalPosters.current
     val preview by produceState<Any?>(null,q?.id,q?.chatId,q?.meta,poster){
         value=null
         if(!poster || meta==null)return@produceState
         value=chatThumbnail(q,meta)
         val local=withContext(Dispatchers.IO){
             val file=StickerMedia.cached(ctx,q,meta) ?:return@withContext null
-            if(q.kind=="video")runCatching{videoStill(file)}.getOrNull() else file
+            if(q.kind=="video")runCatching{if(posters==null)videoStill(file) else posters.get(file)}.getOrNull() else file
         }
         if(local!=null)value=local
     }

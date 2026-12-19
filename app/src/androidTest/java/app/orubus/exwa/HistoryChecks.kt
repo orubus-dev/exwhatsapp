@@ -1,5 +1,7 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.theme.CollectionStyle
+import androidx.compose.ui.graphics.luminance
 import app.orubus.exwa.ui.screens.clampPhotoPan
 import app.orubus.exwa.ui.screens.storyPreviewBudget
 import kotlinx.coroutines.launch
@@ -509,6 +511,36 @@ class HistoryChecks : Instrumentation() {
             check(mapped[sampleId]=="Casey" && mapped[friend]=="Casey" && mapped["123456@lid"]==null)
             check(!HistoryReader.usefulName("Contact · 1093") && HistoryReader.usefulName("Avery 🌱"))
             out.putString("crossScreenNames","passed")
+            for(style in CollectionStyle.entries){
+                check(CollectionStyle.find(style.key)==style)
+                check(CollectionStyle.backdrop(style,"Default","","")==style)
+                check(CollectionStyle.backdrop(style,"Default","Graphite","")==null)
+                check(CollectionStyle.backdrop(style,"Default","Iris","content://test/photo")==null)
+                check(CollectionStyle.backdrop(null,"Default",style.title,"")==style)
+                check(ExwaPrefs.Options(org.json.JSONObject().put("|interface",style.key).toString()).composerKey()=="composer-"+style.key)
+                targetContext.resources.openRawResource(style.image).use{check(it.read()!=-1)}
+                for(dark in listOf(true,false)){
+                    val palette=style.palette(dark)
+                    for(bg in listOf(palette.bg,palette.surface,palette.bubbleIn,palette.bubbleOut,palette.pill)){
+                        val x=palette.text.luminance()
+                        val y=bg.luminance()
+                        check((maxOf(x,y)+.05f)/(minOf(x,y)+.05f)>=4.5f)
+                    }
+                }
+            }
+            check(CollectionStyle.find("ios")==null && CollectionStyle.find("exwa")==null)
+            out.putString("themeContrast","passed")
+            out.putString("wallpaperPriority","passed")
+            android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888).also{b->
+                b.eraseColor(0xff008000.toInt())
+                check(codecPlaceholder(b))
+                b.setPixel(16,16,android.graphics.Color.WHITE)
+                check(!codecPlaceholder(b))
+                b.eraseColor(android.graphics.Color.BLACK)
+                check(!codecPlaceholder(b))
+                b.recycle()
+            }
+            out.putString("codecPlaceholder","passed")
             check(reader.chats().first().previewReceipt=="read")
             check(previewTick("read",null,null)=="read" && previewTick("read","test",null)=="")
             check(previewTick("sent",null,"Queued")=="pending" && previewTick("",null,null)=="")

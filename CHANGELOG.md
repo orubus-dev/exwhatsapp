@@ -5,6 +5,13 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.3.24 — Opaline
+
+- Choose from three new signature themes and their original wallpapers. Preserve existing layout and conversation choices.
+- Add directional transitions for tab navigation, photo viewing and settings. Honor reduced motion.
+- Reduce repeated mascot shading, tab recomposition and video decoding. Retry blank green video thumbnails.
+- Refresh recently watched Status cache entries and evict older ones while Updates stays open.
+
 ## 0.3.23 — Solstice
 
 - Show outgoing receipt icons beside the chat preview, and keep drafts and hidden chats private.

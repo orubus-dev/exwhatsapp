@@ -91,21 +91,25 @@ internal fun ChatSettingsPage(id:String,person:Chat?,title:String,subtitle:Strin
             }
             val tabs=if(o.on("business",default=true)&&!o.concealed(id))listOf("Details","Privacy","Alerts","Replies")
                 else listOf("Details","Privacy","Alerts")
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(pal.surfaceHi).padding(3.dp),
+            val large=androidx.compose.ui.platform.LocalDensity.current.fontScale>1.35f ||
+                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp<335
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(pal.surfaceHi)
+                .then(if(large)Modifier.horizontalScroll(rememberScrollState()) else Modifier).padding(3.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 tabs.forEachIndexed{i,label->
                     val selected=section==i
-                    Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                        .background(if(selected)pal.bg else Color.Transparent)
+                    val fill by androidx.compose.animation.animateColorAsState(if(selected)pal.bg else pal.surfaceHi,
+                        animationSpec=androidx.compose.animation.core.tween(if(LocalMotion.current)160 else 0),label="Chat settings")
+                    Box(Modifier.then(if(large)Modifier.padding(horizontal=9.dp) else Modifier.weight(1f))
+                        .clip(RoundedCornerShape(12.dp)).background(fill)
                         .clickable{section=i}.heightIn(min=40.dp),contentAlignment=Alignment.Center){
                         Text(label,fontSize=12.sp,maxLines=1,fontWeight=if(selected)FontWeight.Bold else FontWeight.Medium,
                             color=if(selected)pal.text else pal.textDim)
                     }
                 }
             }
-            val scroll=rememberScrollState()
-            LaunchedEffect(section){scroll.scrollTo(0)}
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(top=14.dp,bottom=30.dp)){
+            val scroll=key(id,section){rememberScrollState()}
+            Column(Modifier.weight(1f).fillMaxWidth().then(sectionEntrance(section)).verticalScroll(scroll).padding(top=14.dp,bottom=30.dp)){
                 if(section==0){
                     Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
                         if(person!=null)ExpandableAvatar(person,92.dp) else app.orubus.exwa.ui.components.Avatar(title,92.dp)
@@ -166,6 +170,9 @@ private fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,section:
         if(o.get("photo",chat)!="") TextButton(onClick={scope.launch{prefs.option("photo","",chat)}}){Text("Reset")}
     }
     Section("Wallpaper")
+    CollectionGallery(if(o.get("wallPhoto",chat).isBlank())o.get("wall",chat) else "",true){name->
+        scope.launch { prefs.saveChatBackdrop(chat,name) }
+    }
     val backdrop=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
         if(uri?.scheme=="content") runCatching {
             ctx.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -176,7 +183,7 @@ private fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,section:
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         listOf("Default","Lagoon","Dusk","Graphite").forEach { name ->
             FilterChip(selected=o.get("wallPhoto",chat).isBlank() && o.get("wall",chat).ifBlank{"Default"}==name,onClick={
-                scope.launch { prefs.option("wallPhoto","",chat);prefs.option("wall",if(name=="Default") "" else name,chat) }
+                scope.launch { prefs.saveChatBackdrop(chat,if(name=="Default") "" else name) }
             },label={Text(name)})
             Spacer(Modifier.width(6.dp))
         }
