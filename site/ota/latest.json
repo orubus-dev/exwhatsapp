@@ -1,9 +1,21 @@
 {
-  "version": "0.3.1.2",
-  "code": 34,
-  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.1.2/exwa-0.3.1.2.apk",
-  "sha256": "ee3774bbcf42e27cecb9a319a4536247412d2c8c66f952289cae5bdeb3f26103",
-  "sizeBytes": 121902408,
-  "notes": "Eclipse adds three account slots, direct voice and video calls between compatible exwa clients, customizable navigation and privacy controls, media downloads and offline English voice transcription. This update improves message delivery, contact matching and voice playback. If linking is interrupted, reopen the same account on the same installation within five minutes to resume an eligible transfer. Install over your existing exwa app to keep its local data.",
-  "minCode": 1
+  "version": "0.3.24.1",
+  "code": 59,
+  "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24.1/exwa-0.3.24.1.apk",
+  "sha256": "3aa7177d86a03a77c8397944a107176680118b7387fd4526d3d086cdc2a96f1c",
+  "sizeBytes": 124051460,
+  "notes": "Faster Status dispatch, adjustable wallpaper fading and improved quote gestures. Opaline introduces Nocturne, Golden Hour and Iris in Appearance. Choose a wallpaper per chat, tap profile photos to enlarge them and replay recent Status media from cache. Keep your existing installation to preserve linked accounts.",
+  "minCode": 1,
+  "packages": {
+    "app.orubus.exwa": {
+      "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24.1/exwa-0.3.24.1.apk",
+      "sha256": "3aa7177d86a03a77c8397944a107176680118b7387fd4526d3d086cdc2a96f1c",
+      "sizeBytes": 124051460
+    },
+    "app.orubus.whatsapp": {
+      "url": "https://github.com/orubus-dev/exwhatsapp/releases/download/v0.3.24.1/exwa2-0.3.24.1.apk",
+      "sha256": "e1ff503f7a3e65bad8233ae9292dc1ff67f947dd6a2a94fc4d875051a6dd1ebb",
+      "sizeBytes": 124051472
+    }
+  }
 }
