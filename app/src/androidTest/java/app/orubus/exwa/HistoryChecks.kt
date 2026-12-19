@@ -698,6 +698,22 @@ class HistoryChecks : Instrumentation() {
             check(mapped[studio]=="Studio team")
             check(reader.groupSenders(chat,emptyMap(),emptyMap(),emptyMap())[sampleId]=="Casey")
             out.putString("groupSubjectAndAddress","passed")
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
+                db.execSQL("INSERT INTO messages VALUES('group-preview',?,0,1,'Workshop','text',0,0,'read','','2345678999:4@lid',0,'')",arrayOf(studio))
+                val author=requireNotNull(reader.chats().single{it.id==studio}.previewAuthor)
+                val normal=ExwaPrefs.Options()
+                check(author.label(studio,normal,emptySet(),emptyMap())=="Casey")
+                check(author.label(studio,normal,emptySet(),mapOf(friend to "Avery"))=="Avery")
+                check(author.label(studio,normal,setOf(friend),emptyMap())==null)
+                check(author.label(studio,ExwaPrefs.Options(JSONObject().put("$studio|locked","true").toString()),emptySet(),emptyMap())==null)
+                for(flag in listOf("deleted","view_once","from_me")){
+                    db.execSQL("UPDATE messages SET $flag=1 WHERE id='group-preview'")
+                    check(reader.chats().single{it.id==studio}.previewAuthor==null)
+                    db.execSQL("UPDATE messages SET $flag=0 WHERE id='group-preview'")
+                }
+                db.execSQL("DELETE FROM messages WHERE id='group-preview'")
+            }
+            out.putString("inboxGroupAuthor","passed")
             check(mapped[sampleId]=="Casey" && mapped[friend]=="Casey" && mapped["123456@lid"]==null)
             check(!HistoryReader.usefulName("Contact · 1093") && HistoryReader.usefulName("Avery 🌱"))
             out.putString("crossScreenNames","passed")

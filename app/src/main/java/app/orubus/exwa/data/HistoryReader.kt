@@ -186,12 +186,27 @@ class HistoryReader(private val context: Context, private val file: File = Accou
     private fun dbHasMappings(db: SQLiteDatabase) =
         db.rawQuery("SELECT 1 FROM prefs WHERE k LIKE 'number:%' LIMIT 1",null).use { it.moveToFirst() }
 
+    private fun SQLiteDatabase.fetch(prefix:String,keys:Set<String>,store:MutableMap<String,String>){
+        for(batch in keys.chunked(150)){
+            val slots=batch.joinToString(","){"?"}
+            rawQuery("SELECT k,v FROM prefs WHERE k IN ($slots)",batch.map{prefix+it}.toTypedArray()).use{c->
+                while(c.moveToNext()){
+                    val id=c.getString(0).removePrefix(prefix)
+                    val v=c.getString(1).orEmpty().trim()
+                    if(prefix=="number:"){
+                        if(id.endsWith("@lid") && number(v)!=null)store[id]=base(v)
+                    }else if(usefulName(v))store[id]=v.take(120)
+                }
+            }
+        }
+    }
+
     suspend fun chats(aliases: Map<String,String> = emptyMap(),
                       matches: Map<String,String> = emptyMap()): List<Chat> = read { db ->
         val sql = """
             SELECT c.jid, coalesce(nullif(trim(c.name),''), n.v, ''), c.ts,
                    c.unread,c.muted,c.pinned,c.archived,c.favorite,
-                   m.ts,substr(m.body,1,180),m.kind,m.deleted,m.view_once, a.v, ab.v, n.v, m.from_me, m.status
+                   m.ts,substr(m.body,1,180),m.kind,m.deleted,m.view_once, a.v, ab.v, n.v, m.from_me, m.status, m.sender
             FROM chats c LEFT JOIN prefs n ON n.k='contact:'||c.jid
             LEFT JOIN prefs ab ON ab.k='address:'||c.jid
             LEFT JOIN prefs a ON a.k='number:'||c.jid
@@ -200,6 +215,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
                 ORDER BY ts DESC,rowid DESC LIMIT 1)
             WHERE c.jid<>'status@broadcast'
         """.trimIndent()
+        val authors=mutableMapOf<String,String>()
         val rows = mutableListOf<Chat>()
         val imported = mutableMapOf<String,String>()
         val address = mutableMapOf<String,String>()
@@ -222,13 +238,33 @@ class HistoryReader(private val context: Context, private val file: File = Accou
                 val known = number(jid) ?: if (jid.endsWith("@lid"))
                     c.getString(13)?.let(::number) ?: aliases[jid]?.let(::number) else null
                 val local = if (known == null && jid.endsWith("@lid")) matches[jid]?.let(::number) else null
+                if(jid.endsWith("@g.us") && hasContent && c.getInt(16)==0 && c.getInt(11)==0 && c.getInt(12)==0){
+                    val author=base(c.getString(18).orEmpty())
+                    if(author.endsWith("@lid") || number(author)!=null)authors[jid]=author
+                }
                 rows += Chat(jid, c.getString(1), text, if (hasContent) c.getLong(8) else c.getLong(2),
                     c.getInt(3), c.getInt(4)!=0,c.getInt(5)!=0,c.getInt(6)!=0,c.getInt(7)!=0,
                     jid.endsWith("@g.us"),hasContent, known ?: local, localMatch = local != null,
                     previewReceipt=if(hasContent && c.getInt(16)!=0 && c.getInt(11)==0)c.getString(17).orEmpty() else "")
             }
         }
-        val names = savedNames(rows.mapNotNull { it.phone }.toSet())
+        // Collect participants with the inbox, including authors without a
+        // direct thread. Share the existing Android Contacts lookup.
+        val senders=authors.values.toSet()
+        val links=mutableMapOf<String,String>()
+        db.fetch("number:",senders.filter{it.endsWith("@lid")}.toSet(),links)
+        val paired=senders.associateWith{id->links[id] ?: aliases[id] ?: matches[id] ?: id}
+        val ids=senders+paired.values
+        db.fetch("contact:",ids-imported.keys,imported)
+        db.fetch("address:",ids-address.keys,address)
+        val names=savedNames(rows.mapNotNull{it.phone}.toSet()+paired.values.mapNotNull(::number))
+        val bySender=paired.mapValues{(id,pair)->
+            val phone=number(pair)
+            val book=sequenceOf(address[id],address[pair]).filterNotNull().firstOrNull(::usefulName)
+            val profile=sequenceOf(imported[id],imported[pair]).filterNotNull().firstOrNull(::usefulName)
+            PreviewAuthor(id,pair,names[phone]?.name,book ?: profile?.let{"~"+it.removePrefix("~")}
+                ?: phone?.let(::formatted).orEmpty())
+        }
         rows.map { row ->
             val contact = row.phone?.let { names[it] }
             val fromAlias = row.phone?.let { imported[it.drop(1) + "@s.whatsapp.net"] }.orEmpty()
@@ -240,7 +276,8 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             // User labels are applied by MainActivity. Never write a push name to Android Contacts.
             val name=if(row.isGroup)row.name else contact?.name ?: book?.takeIf{it.isNotBlank()}
                 ?: if(row.localMatch)fromAlias.ifBlank{profile} else profile
-            row.copy(name = title(row.id, name, row.phone), profile = profile, photoUri = contact?.photo)
+            row.copy(name = title(row.id, name, row.phone), profile = profile, photoUri = contact?.photo,
+                previewAuthor=bySender[authors[row.id]])
         }
             .sortedWith(compareByDescending<Chat> { it.pinned }.thenByDescending { it.ts }.thenBy { it.id })
     }
@@ -256,25 +293,11 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         return read{db->
             val profile=mutableMapOf<String,String>()
             val address=mutableMapOf<String,String>()
-            fun fetch(prefix:String,keys:Set<String>,store:MutableMap<String,String>){
-                for(batch in keys.chunked(150)){
-                    val slots=batch.joinToString(","){"?"}
-                    db.rawQuery("SELECT k,v FROM prefs WHERE k IN ($slots)",batch.map{prefix+it}.toTypedArray()).use{c->
-                        while(c.moveToNext()){
-                            val id=c.getString(0).removePrefix(prefix)
-                            val v=c.getString(1).orEmpty().trim()
-                            if(prefix=="number:"){
-                                if(id.endsWith("@lid") && number(v)!=null)store[id]=base(v)
-                            }else if(usefulName(v))store[id]=v.take(120)
-                        }
-                    }
-                }
-            }
-            fetch("number:",wanted.filter{it.endsWith("@lid")}.toSet(),links)
+            db.fetch("number:",wanted.filter{it.endsWith("@lid")}.toSet(),links)
             val paired=wanted.associateWith{id->if(id.endsWith("@lid"))links[id]?:matches[id] else id}
             val all=wanted+paired.values.filterNotNull()
-            fetch("contact:",all,profile)
-            fetch("address:",all,address)
+            db.fetch("contact:",all,profile)
+            db.fetch("address:",all,address)
             // Fetch the conversation subject alongside the author in one history snapshot.
             val subjects=mutableMapOf<String,String>()
             for(batch in wanted.filter{it.endsWith("@g.us")}.chunked(150)){

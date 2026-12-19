@@ -531,7 +531,9 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
         val hidden = (0 until array.length()).mapTo(hashSetOf()) { array.optString(it) }
         chats.orEmpty().filterNot { it.id in hidden }.map { chat ->
             val photo=opts.get("photo",chat.id).ifBlank {null}
-            chat.copy(name=labels[chat.id] ?: chat.name,photoUri=photo ?: chat.photoUri,customPhoto=photo!=null)
+            val author=chat.previewAuthor?.label(chat.id,opts,hidden,labels)
+            chat.copy(name=labels[chat.id] ?: chat.name,photoUri=photo ?: chat.photoUri,customPhoto=photo!=null,
+                lastMessage=if(author==null)chat.lastMessage else "$author: "+chat.lastMessage,previewAuthor=null)
         }
     }
     val rows=remember(allRows,opts) { allRows.filterNot { opts.on("hidden",it.id) }.map {

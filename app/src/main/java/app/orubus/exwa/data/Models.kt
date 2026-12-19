@@ -20,8 +20,18 @@ data class Chat(
     val localMatch: Boolean = false,
     val photoUri: String? = null,
     val customPhoto:Boolean=false,
-    val previewReceipt:String=""
+    val previewReceipt:String="",
+    val previewAuthor:PreviewAuthor?=null
 )
+
+data class PreviewAuthor(val id:String,val paired:String,val saved:String?,val fallback:String){
+    fun label(group:String,opts:ExwaPrefs.Options,hidden:Set<String>,labels:Map<String,String>):String?{
+        if(opts.on("previews",group) || listOf(group,id,paired).any{it in hidden || opts.concealed(it)})return null
+        val text=(saved ?: labels[id] ?: labels[paired] ?: fallback).substringBefore('\n').trim()
+        if(text.isBlank())return null
+        return if(text.codePointCount(0,text.length)>26)text.substring(0,text.offsetByCodePoints(0,26))+"…" else text
+    }
+}
 
 data class Message(
     val id: String,
