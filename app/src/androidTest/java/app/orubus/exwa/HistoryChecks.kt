@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.components.avatarInitials
 import app.orubus.exwa.data.retryableStatus
 import app.orubus.exwa.ui.screens.canPresentStory
 import app.orubus.exwa.ui.screens.singleSearchHeader
@@ -183,6 +184,12 @@ class HistoryChecks : Instrumentation() {
         check(!showDockLabels(1.8f, 240, 140))
         check(!showDockLabels(1f, 200, 0))
         out.putString("adaptiveDockLabels","passed")
+        check(avatarInitials("Studio • team")=="ST")
+        check(avatarInitials("👩🏽‍🎨 Artist")=="👩🏽‍🎨A")
+        check(avatarInitials("👩🏽‍🎨 Artist",1)=="👩🏽‍🎨")
+        check(avatarInitials("e\u0301 Studio")=="E\u0301S")
+        check(avatarInitials("  ")=="#")
+        out.putString("avatarGraphemes","passed")
         check(inlineInbox(568,320))
         check(inlineInbox(800,393))
         check(!inlineInbox(393,800))

@@ -173,7 +173,7 @@ private val reactionRow = listOf("👍", "❤️", "😂", "😮", "😢", "🙏
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
-               memberNames: Map<String,String>, aliases: Map<String,String>, prefs: ExwaPrefs, onBack: () -> Unit, askAi: (String) -> Unit, messageTarget:String?, targetConsumed:()->Unit) {
+               memberNames: Map<String,String>, aliases: Map<String,String>, prefs: ExwaPrefs, o:ExwaPrefs.Options, globalWallpaper:String, onBack: () -> Unit, askAi: (String) -> Unit, messageTarget:String?, targetConsumed:()->Unit) {
     val scope = rememberCoroutineScope()
     val style=LocalCollection.current
     val iosThread=LocalIos.current || style!=null
@@ -181,9 +181,6 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val clipboard = LocalClipboardManager.current
     val accent = MaterialTheme.colorScheme.primary
     val cp = bubblePalette()
-    val globalWallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue = "Default")
-    val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
-    val o=options ?: return
     val ctx=LocalContext.current
     val wallpaper=style?.let{o.get("wall-"+it.key).ifBlank{"Default"}} ?: globalWallpaper
     val art=CollectionStyle.backdrop(style,wallpaper,o.get("wall",chatId),o.get("wallPhoto",chatId))
@@ -698,7 +695,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 state = listState, reverseLayout = true,
                 contentPadding=PaddingValues(top=topReach,bottom=bottomReach),
                 modifier = Modifier.fillMaxSize().behindControls(topReach,bottomReach)
-                    .chatFade(listState,topReach,bottomReach)
+                    .chatFade(listState,topReach,bottomReach,skipWhenFitted=true)
                     .padding(horizontal = if(iosThread)14.dp else 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -1207,7 +1204,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
 private fun ConversationFrame(backdropName:String,art:CollectionStyle?,wallTone:Int,photo:String,iosThread:Boolean,
     body:@Composable androidx.compose.foundation.layout.ColumnScope.()->Unit,
     menu:@Composable androidx.compose.foundation.layout.BoxScope.()->Unit){
-    Box(Modifier.fillMaxSize().then(pageEntrance())) {
+    // Keep the wallpaper edge-to-edge throughout navigation. Slide only
+    // the foreground, without blending another screen-sized alpha layer.
+    Box(Modifier.fillMaxSize()) {
         ChatBackdrop(backdropName,art,wallTone,photo)
         // Keep the controls legible over a photo even in short landscape windows.
         // Use actual dp distances, independent of the keyboard and screen ratio.
@@ -1219,7 +1218,7 @@ private fun ConversationFrame(backdropName:String,art:CollectionStyle?,wallTone:
             Box(Modifier.fillMaxWidth().height(146.dp).align(Alignment.BottomCenter).background(
                 Brush.verticalGradient(0f to Color.Transparent,.5f to surface.copy(.4f),1f to surface.copy(.91f))))
         }
-        Column(Modifier.fillMaxSize().displayCutoutPadding(),content=body)
+        Column(Modifier.fillMaxSize().then(pageEntrance(fade=false)).displayCutoutPadding(),content=body)
         menu()
     }
 }

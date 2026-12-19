@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -26,8 +28,17 @@ internal fun Modifier.behindControls(top:Dp,bottom:Dp)=layout{child,limits->
 }
 
 @Composable
-internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackground:Color?=null):Modifier{
+internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackground:Color?=null,skipWhenFitted:Boolean=false):Modifier{
     if(top==0.dp && bottom==0.dp)return this
+    // A fitted conversation already has padding for both controls, so
+    // nothing travels behind them. Keep the wallpaper gradients, but avoid
+    // allocating a full offscreen mask until the timeline can actually move.
+    if(skipWhenFitted){
+        val scrollable by remember(state){derivedStateOf{
+            state.canScrollBackward || state.canScrollForward || state.isScrollInProgress
+        }}
+        if(!scrollable)return this
+    }
     val motion=LocalMotion.current
     val moving by animateFloatAsState(if(motion && state.isScrollInProgress)1f else 0f,
         animationSpec=tween(if(state.isScrollInProgress)110 else 210),label="Scroll softness")

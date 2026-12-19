@@ -44,7 +44,7 @@ import app.orubus.exwa.features.LocalMotion
 // Keep only the destination mounted. A transition must never recreate a player,
 // the outbox, a camera session or a screen that marks messages as read.
 @Composable
-internal fun pageEntrance(distance:Float=.11f,duration:Int=235,vertical:Boolean=false):Modifier {
+internal fun pageEntrance(distance:Float=.11f,duration:Int=235,vertical:Boolean=false,fade:Boolean=true):Modifier {
     if(!LocalMotion.current)return Modifier
     val progress=remember {androidx.compose.animation.core.Animatable(0f)}
     LaunchedEffect(Unit) {
@@ -56,7 +56,7 @@ internal fun pageEntrance(distance:Float=.11f,duration:Int=235,vertical:Boolean=
         val rest=1f-progress.value
         val shift=rest*minOf(size.width,520.dp.toPx())*distance
         if(vertical)translationY=shift else translationX=shift*sign
-        alpha=1f-.17f*rest
+        alpha=if(fade)1f-.17f*rest else 1f
     }
 }
 

@@ -496,6 +496,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     }
     val labels by prefs.labels.collectAsStateWithLifecycle(initialValue = emptyMap())
     val vault by prefs.vaultChats.collectAsStateWithLifecycle(initialValue = null)
+    val globalWallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue="Default")
     val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
     val opts=options ?: return
     val host=ctx.exwaActivity()?:return
@@ -631,7 +632,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             }
             inChat -> androidx.compose.runtime.key(openChatId) { androidx.compose.runtime.CompositionLocalProvider(
                 app.orubus.exwa.ui.screens.LocalPosters provides remember{app.orubus.exwa.ui.screens.ConversationPosters()},
-                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null}) } }
+                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, aliases, prefs, opts, globalWallpaper, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null}) } }
             else -> {
                 val sectionMotion=sectionEntrance(current)
                 stash.SaveableStateProvider(current) {

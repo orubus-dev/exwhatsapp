@@ -42,17 +42,33 @@ import androidx.compose.ui.unit.sp
 import app.orubus.exwa.glass.glassPanel
 import app.orubus.exwa.ui.theme.LocalPal
 
-@Composable
-fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0, imageUrl: String? = null) {
-    val palettes = listOf(
+private val avatarPalettes = listOf(
         listOf(0xFF8FA3BC, 0xFFC9D6E3),
         listOf(0xFF6474C9, 0xFF8B9CFF),
         listOf(0xFF58B39A, 0xFF7FE0C3),
         listOf(0xFFC96A45, 0xFFFF8A5B),
         listOf(0xFFC96B7D, 0xFFFF8FA3)
     )
-    val p = palettes[Math.floorMod(accentIndex, palettes.size)]
-    val initials = name.trim().split(Regex("\\s+")).take(2).joinToString("") { it.take(1) }.ifEmpty { "#" }
+
+private val avatarSeparators=setOf("·","•","-","|")
+private val avatarSpaces=Regex("\\s+")
+
+// A fixed-size avatar is an icon. Keep its monogram inside the circle even
+// when accessible text scales the adjacent display name to several lines.
+internal fun avatarInitials(name:String,limit:Int=2):String {
+    val parts=name.trim().splitToSequence(avatarSpaces)
+        .filter{it.isNotEmpty() && it !in avatarSeparators}.take(limit)
+    val breaks=android.icu.text.BreakIterator.getCharacterInstance()
+    return parts.joinToString(""){word->
+        val text=word.uppercase()
+        breaks.setText(text)
+        text.substring(0,breaks.next())
+    }.ifEmpty{"#"}
+}
+
+@Composable
+fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0, imageUrl: String? = null) {
+    val p = avatarPalettes[Math.floorMod(accentIndex, avatarPalettes.size)]
     Box(
         modifier = Modifier
             .size(size)
@@ -71,8 +87,12 @@ fun Avatar(name: String, size: Dp = 52.dp, accentIndex: Int = 0, imageUrl: Strin
             androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Person, null,
                 tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(size * .58f))
         } else {
-            Text(initials.uppercase(), color = androidx.compose.ui.graphics.Color(0xFF0A0D12),
-                fontWeight = FontWeight.Bold, fontSize = (size.value / 3).sp)
+            val initials=remember(name){avatarInitials(name)}
+            val density=androidx.compose.ui.platform.LocalDensity.current
+            Text(initials, color = androidx.compose.ui.graphics.Color(0xFF0A0D12),
+                fontWeight=FontWeight.Bold, maxLines=1, softWrap=false,
+                lineHeight=with(density){(size * .46f).toSp()},
+                fontSize=with(density){(size / 3f).toSp()})
         }
         if (!imageUrl.isNullOrBlank()) {
             coil.compose.AsyncImage(

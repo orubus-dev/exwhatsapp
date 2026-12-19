@@ -83,7 +83,7 @@ internal object MessageAlerts {
         paint.color=android.graphics.Color.WHITE
         paint.textSize=56f
         paint.textAlign=Paint.Align.CENTER
-        canvas.drawText(title.trim().take(1).uppercase(),64f,64f-(paint.descent()+paint.ascent())/2,paint)
+        canvas.drawText(app.orubus.exwa.ui.components.avatarInitials(title,1),64f,64f-(paint.descent()+paint.ascent())/2,paint)
         return bmp
     }
     @Synchronized fun show(ctx:Context,id:String,chat:String,title:String,body:String,channel:String,hidden:Boolean,subject:String?=null){
