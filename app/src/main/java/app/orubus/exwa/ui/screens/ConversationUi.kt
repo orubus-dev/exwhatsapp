@@ -280,18 +280,20 @@ internal fun internationalNumber(query:String):String? {
 // A non-floating window uses the actual display bounds, including during rotation.
 // The viewer and the attachment editor each own a secure, independent focus scope.
 @Composable
-internal fun MediaWindow(close:()->Unit,content:@Composable ()->Unit){
+internal fun MediaWindow(close:()->Unit,lightSurface:Boolean=false,content:@Composable ()->Unit){
     val ctx=LocalContext.current
     val parent=rememberCompositionContext()
     val page by rememberUpdatedState(content)
     val exit by rememberUpdatedState(close)
     val immersive=LocalImmersive.current
-    DisposableEffect(ctx,parent,immersive){
+    val motion=LocalMotion.current
+    DisposableEffect(ctx,parent,immersive,motion,lightSurface){
         val modal=androidx.activity.ComponentDialog(ctx,android.R.style.Theme_Material_NoActionBar)
         val win=requireNotNull(modal.window)
+        if(!motion)win.setWindowAnimations(0)
         win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         win.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xff17232d.toInt()))
+        win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if(lightSurface)android.graphics.Color.WHITE else 0xff17232d.toInt()))
         edgeWindow(win,immersive)
         modal.setCanceledOnTouchOutside(false)
         modal.onBackPressedDispatcher.addCallback(object:androidx.activity.OnBackPressedCallback(true){
@@ -308,6 +310,9 @@ internal fun MediaWindow(close:()->Unit,content:@Composable ()->Unit){
         modal.show()
         win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT)
         edgeWindow(win,immersive)
+        val bars=androidx.core.view.WindowCompat.getInsetsController(win,win.decorView)
+        bars.isAppearanceLightStatusBars=lightSurface
+        bars.isAppearanceLightNavigationBars=lightSurface
         onDispose{root.disposeComposition();modal.dismiss()}
     }
 }
