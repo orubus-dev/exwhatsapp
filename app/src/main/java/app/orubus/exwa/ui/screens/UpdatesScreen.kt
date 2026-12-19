@@ -278,7 +278,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                 Text(when{mutedOnly->"Muted updates";expanded->"Status";else->"Updates"},
                     Modifier.padding(start=16.dp,top=1.dp,bottom=8.dp),fontSize=33.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.7).sp)
                 if(!LocalIos.current || query.isNotEmpty() || expanded)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).background(p.pill,RoundedCornerShape(11.dp))
-                    .padding(horizontal=10.dp).height(37.dp),verticalAlignment=Alignment.CenterVertically){
+                    .padding(horizontal=10.dp).heightIn(min=37.dp),verticalAlignment=Alignment.CenterVertically){
                     Icon(Icons.Filled.Search,null,Modifier.size(19.dp),tint=p.textDim)
                     Spacer(Modifier.width(6.dp))
                     androidx.compose.foundation.text.BasicTextField(query,{query=it},singleLine=true,
@@ -421,16 +421,25 @@ private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen
     val ios=LocalIos.current
     val green=if(ios)Color(0xff1eb55a) else Color(0xff11c976)
     val addTile=self && m==null
-    Box(Modifier.size(100.dp,if(ios)182.dp else 160.dp).clip(RoundedCornerShape(if(ios)13.dp else 17.dp)).background(if(m==null)p.pill else storyColor(m)).clickable{open()}){
+    val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f,2f)
+    val width=(100+28*(scale-1f)).dp
+    val height=((if(ios)182 else 160)+40*(scale-1f)).dp
+    val nameSpace=(16+30*scale).dp
+    Box(Modifier.size(width,height).clip(RoundedCornerShape(if(ios)13.dp else 17.dp)).background(if(m==null)p.pill else storyColor(m)).clickable{open()}){
         if(m!=null){
             if(preview!=null)coil.compose.AsyncImage(preview,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
             else if(kind in listOf("image","video","audio")){
                 Icon(when(kind){"image"->Icons.Default.Photo;"video"->Icons.Default.PlayArrow;else->Icons.Default.Mic},
                     kind,Modifier.size(32.dp).align(Alignment.Center),tint=Color.White)
-            }else Text(m.body,Modifier.align(Alignment.Center).padding(horizontal=6.dp,vertical=32.dp),color=Color.White,
-                fontSize=if(m.body.length<28)12.sp else 10.sp,lineHeight=14.sp,fontWeight=FontWeight.Medium,
-                maxLines=5,overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-            Box(Modifier.fillMaxWidth().height(52.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(.64f)))))
+            }else Box(Modifier.fillMaxSize().padding(start=6.dp,end=6.dp,top=if(ios)56.dp else 50.dp,bottom=nameSpace),
+                contentAlignment=Alignment.Center){
+                val lines=((height.value-nameSpace.value-(if(ios)56 else 50))/(14f*scale)).toInt().coerceIn(1,5)
+                Text(m.body,color=Color.White,fontSize=if(m.body.length<28)12.sp else 10.sp,
+                    lineHeight=14.sp,fontWeight=FontWeight.Medium,maxLines=lines,
+                    overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            Box(Modifier.fillMaxWidth().height(nameSpace+14.dp).align(Alignment.BottomCenter)
+                .background(Brush.verticalGradient(0f to Color.Transparent,.26f to Color.Black.copy(.59f),1f to Color.Black.copy(.74f))))
         }
         Box(Modifier.align(if(ios && addTile)Alignment.TopCenter else Alignment.TopStart)
             .padding(top=if(ios && addTile)24.dp else 6.dp,start=if(ios)0.dp else 7.dp).size(if(ios)50.dp else 44.dp)){

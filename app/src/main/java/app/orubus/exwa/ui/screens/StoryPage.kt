@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.drawBehind
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.zIndex
@@ -89,7 +91,12 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     var replying by remember {mutableStateOf(false)}
     var draft by remember {mutableStateOf("")}
     var saving by remember {mutableStateOf(false)}
-    val playing=playStory(ready,foreground,holding,paused,menu||exporting||error||replying)
+    val captionScroll=rememberScrollState()
+    LaunchedEffect(captionScroll){
+        snapshotFlow{captionScroll.isScrollInProgress}.collect{if(it)paused=true}
+    }
+    var portraitOpen by remember{mutableStateOf(false)}
+    val playing=playStory(ready,foreground,holding,paused,menu||exporting||error||replying||portraitOpen)
     LaunchedEffect(attempt) {
         if(!media)return@LaunchedEffect
         error=false
@@ -175,7 +182,14 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     androidx.activity.compose.BackHandler{
         when{sticker -> sticker=false;replying -> collapse();else -> close()}
     }
-    val ime=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+    val ime=inboxKeyboardOpen()
+    val screen=androidx.compose.ui.platform.LocalConfiguration.current
+    val compactReply=replying && ime && screen.screenHeightDp<480
+    val quickCount=when{
+        screen.screenWidthDp<350 && screen.fontScale>=1.8f -> 1
+        screen.screenWidthDp<375 && screen.fontScale>=1.5f -> 2
+        else -> 3
+    }
     var hadKeyboard by remember{mutableStateOf(false)}
     LaunchedEffect(ime,replying,sticker,attach,recording){
         if(!replying || sticker || attach!=0 || recording)hadKeyboard=false
@@ -215,14 +229,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             if(media && !ready && !error)StoryArtwork.get(m)?.let{
                 coil.compose.AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
             }
-            if(!media && m.body.length<=350){
-                Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=24.dp,vertical=104.dp),
-                    contentAlignment=Alignment.Center){
-                    Text(m.body,Modifier.verticalScroll(rememberScrollState()),color=Color.White,
-                        fontSize=if(m.body.length<90)30.sp else 21.sp,lineHeight=if(m.body.length<90)38.sp else 28.sp,
-                        fontWeight=FontWeight.Medium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                }
-            }else if(media && data!=null && !error){
+            if(media && data!=null && !error){
                 if(clip){
                     key(data){StoryPlayer(data,kind=="audio",playing,speed,
                         {ready=true},{progress=it},{error=true},{finished=true})}
@@ -233,9 +240,17 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(.78f),
                 .2f to Color.Transparent,.73f to Color.Transparent,1f to Color.Black.copy(.85f)))
                 .pointerInput(Unit){awaitPointerEventScope{while(true)awaitPointerEvent()}})
+            if(!media && m.body.length<=350){
+                Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=24.dp,vertical=104.dp),
+                    contentAlignment=Alignment.Center){
+                    Text(m.body,Modifier.verticalScroll(captionScroll),color=Color.White,
+                        fontSize=if(m.body.length<90)30.sp else 21.sp,lineHeight=if(m.body.length<90)38.sp else 28.sp,
+                        fontWeight=FontWeight.Medium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                }
+                        }
             if(!media && m.body.length>350) {
                 Text(m.body,Modifier.align(Alignment.Center).fillMaxSize().background(storyColor(m))
-                    .systemBarsPadding().padding(horizontal=24.dp,vertical=116.dp).verticalScroll(rememberScrollState()),
+                    .systemBarsPadding().padding(horizontal=24.dp,vertical=116.dp).verticalScroll(captionScroll),
                     fontSize=21.sp,lineHeight=28.sp,color=Color.White)
             }
             if(error)Button(onClick={attempt++},modifier=Modifier.align(Alignment.Center)){Text("Unavailable · Retry")}
@@ -254,14 +269,16 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                             })
                     }
                 }
-                Row(Modifier.padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
+                Row(Modifier.storyShade(media,true).padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
                     IconButton(onClick=close,modifier=Modifier.width(34.dp)){Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(21.dp),tint=Color.White)}
-                    if(contact==null) Avatar(m.displayName(),36.dp,m.ownerKey().hashCode())
-                    else ExpandableAvatar(contact,36.dp){paused=it}
+                    if(!compactReply){
+                        if(contact==null)Avatar(m.displayName(),36.dp,m.ownerKey().hashCode())
+                        else ExpandableAvatar(contact,36.dp){portraitOpen=it}
+                    }
                     Column(Modifier.weight(1f).padding(start=10.dp)){
                         Text(m.displayName(),color=Color.White,fontSize=14.sp,lineHeight=17.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                         val minutes=((System.currentTimeMillis()-m.ts)/60000).coerceAtLeast(0)
-                        Text(when{m.deleted->"Retained locally";minutes==0L->"Now";minutes<60->minutes.toString()+"m";else->(minutes/60).toString()+"h"},
+                        if(!compactReply)Text(when{m.deleted->"Retained locally";minutes==0L->"Now";minutes<60->minutes.toString()+"m";else->(minutes/60).toString()+"h"},
                             color=Color.White,fontSize=12.sp,lineHeight=15.sp)
                     }
                     if(paused)IconButton(onClick={paused=!paused}){Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"Resume" else "Pause",tint=Color.White)}
@@ -292,23 +309,24 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                         }
                     }
                 }
-                Spacer(Modifier.weight(1f))
+                // Reserve the action row first. Captions can scroll in the space left
+                // between the author and the reply controls, even in landscape.
+                Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.BottomCenter){
+                    if(!replying && media && m.body.isNotBlank())StoryCaption(m.body,captionScroll){paused=true}
+                }
                 if(!replying){
-                    if(media && m.body.isNotBlank())Text(m.body,Modifier.fillMaxWidth().heightIn(max=132.dp)
-                        .verticalScroll(rememberScrollState()).padding(horizontal=7.dp,vertical=12.dp),
-                        color=Color.White,fontSize=18.sp,lineHeight=23.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                     if(canReply || eligible){
                         HorizontalDivider(color=Color.White.copy(.38f),thickness=.6.dp)
-                        Row(Modifier.fillMaxWidth().padding(start=7.dp,end=4.dp,top=9.dp,bottom=6.dp),
+                        Row(Modifier.fillMaxWidth().storyShade(media,false).padding(start=7.dp,end=4.dp,top=9.dp,bottom=6.dp),
                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             if(canReply){
                                 Row(Modifier.weight(1f).clip(CircleShape).background(Color.White.copy(.20f))
                                     .clickable{replying=true}.heightIn(min=42.dp).padding(start=12.dp,end=4.dp),
                                     verticalAlignment=Alignment.CenterVertically){
                                     Text(draft.ifBlank{"Reply"},Modifier.weight(1f),fontSize=15.sp,color=Color.White,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                    if(draft.isBlank())for(icon in reactions.take(3)){
+                                    if(draft.isBlank())for(icon in reactions.take(quickCount)){
                                         Box(Modifier.size(35.dp,42.dp).clickable(enabled=!saving){send(icon)},contentAlignment=Alignment.Center){
-                                            Text(icon,fontSize=18.sp)
+                                            Text(icon,fontSize=with(androidx.compose.ui.platform.LocalDensity.current){20.dp.toSp()})
                                         }
                                     }
                                 }
@@ -341,58 +359,125 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(.52f)).pointerInput(recording,saving){
                     detectTapGestures{collapse()}
                 })
-                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()){
-                    Spacer(Modifier.height(76.dp))
-                    Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter){
-                        if(draft.isEmpty() && !recording && !sticker)Column(Modifier.widthIn(max=290.dp).fillMaxWidth()
-                            .verticalScroll(rememberScrollState()).padding(top=7.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                            Text("Tap to send",color=Color.White,fontSize=14.sp)
-                            Row(Modifier.padding(vertical=12.dp).background(Color.White.copy(.26f),CircleShape).padding(3.dp)){
-                                Box(Modifier.size(50.dp,30.dp).background(Color.White.copy(.18f),CircleShape),contentAlignment=Alignment.Center){
-                                    Icon(Icons.Default.SentimentSatisfiedAlt,"Emoji",Modifier.size(20.dp),tint=Color.White)
+                BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding()){
+                    val short=maxHeight<184.dp
+                    val compact=maxHeight<338.dp
+                    val lines=storyReplyLines(maxHeight.value,androidx.compose.ui.platform.LocalDensity.current.fontScale)
+                    Column(Modifier.fillMaxSize()){
+                        Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter){
+                            if(!short && draft.isEmpty() && !recording && !sticker)
+                                StoryReactions(compact,saving,{sticker=true},::send)
+                        }
+                        Row(Modifier.fillMaxWidth().background(Color(0xff1c1d1f))
+                            .padding(horizontal=if(compact)6.dp else 10.dp,vertical=if(short)3.dp else 8.dp),
+                            horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+                            if(!recording){
+                                RoundAction("Attach",Icons.Default.Add){attach=1}
+                                Row(Modifier.weight(1f).background(Color.White.copy(.16f),RoundedCornerShape(21.dp))
+                                    .border(.65.dp,Color.White.copy(.3f),RoundedCornerShape(21.dp)).padding(start=11.dp),
+                                    verticalAlignment=Alignment.CenterVertically){
+                                    androidx.compose.foundation.text.BasicTextField(draft,{draft=it.take(4096)},
+                                        Modifier.weight(1f).focusRequester(focus).padding(vertical=4.dp)
+                                            .semantics{contentDescription="Reply to "+m.displayName()},
+                                        maxLines=lines,enabled=!saving,
+                                        cursorBrush=androidx.compose.ui.graphics.SolidColor(Color(0xff25d366)),
+                                        textStyle=LocalTextStyle.current.copy(color=Color.White,fontSize=16.sp,lineHeight=20.sp))
+                                    IconButton(onClick={sticker=!sticker},modifier=Modifier.size(40.dp)){
+                                        if(sticker)Icon(Icons.Default.Keyboard,"Keyboard",tint=Color.White)
+                                        else LineSymbol("sticker",Color.White,"Stickers",modifier=Modifier.size(21.dp))
+                                    }
                                 }
-                                Box(Modifier.size(50.dp,30.dp).clip(CircleShape).clickable{sticker=true},contentAlignment=Alignment.Center){
-                                    LineSymbol("sticker",Color.White,"Stickers",modifier=Modifier.size(20.dp))
+                                if(draft.isBlank())RoundAction("Camera",Icons.Default.PhotoCamera){attach=2}
+                                LaunchedEffect(sticker,attach){
+                                    if(sticker || attach!=0)keyboard?.hide() else {focus.requestFocus();keyboard?.show()}
                                 }
                             }
-                            for(row in reactions.chunked(4))Row(Modifier.fillMaxWidth()){
-                                for(emoji in row)Box(Modifier.weight(1f).height(60.dp).clip(CircleShape)
-                                    .clickable(enabled=!saving){send(emoji)},contentAlignment=Alignment.Center){
-                                    Text(emoji,fontSize=30.sp,lineHeight=39.sp)
-                                }
+                            if(draft.isNotBlank())RoundAction("Send reply",Icons.Default.Send,Color(0xff25d366),Color.Black){send(draft)}
+                            else Box(if(recording)Modifier.fillMaxWidth() else Modifier.size(42.dp).background(Color(0xff25d366),CircleShape)){
+                                VoiceRecorder(peer,Color(0xff25d366),{recording=it},false,
+                                    onSent={recording=false;collapse()},onError={ctx.notice(it)})
                             }
                         }
+                        if(sticker && !recording)StickerShelf(peer,{draft=(draft+it).take(4096)},{sticker=false})
                     }
-                    Row(Modifier.fillMaxWidth().background(Color(0xad151515)).padding(horizontal=10.dp,vertical=9.dp),
-                        horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
-                        if(!recording){
-                            RoundAction("Attach",Icons.Default.Add){attach=1}
-                            Row(Modifier.weight(1f).background(Color.White.copy(.16f),RoundedCornerShape(21.dp))
-                                .border(.65.dp,Color.White.copy(.3f),RoundedCornerShape(21.dp)).padding(start=11.dp),
-                                verticalAlignment=Alignment.CenterVertically){
-                                androidx.compose.foundation.text.BasicTextField(draft,{draft=it.take(4096)},
-                                    Modifier.weight(1f).focusRequester(focus),maxLines=4,enabled=!saving,
-                                    cursorBrush=androidx.compose.ui.graphics.SolidColor(Color(0xff25d366)),
-                                    textStyle=LocalTextStyle.current.copy(color=Color.White,fontSize=16.sp))
-                                IconButton(onClick={sticker=!sticker},modifier=Modifier.size(40.dp)){
-                                    if(sticker)Icon(Icons.Default.Keyboard,"Keyboard",tint=Color.White)
-                                    else LineSymbol("sticker",Color.White,"Stickers",modifier=Modifier.size(21.dp))
-                                }
-                            }
-                            if(draft.isBlank())RoundAction("Camera",Icons.Default.PhotoCamera){attach=2}
-                            LaunchedEffect(sticker,attach){
-                                if(sticker || attach!=0)keyboard?.hide() else {focus.requestFocus();keyboard?.show()}
-                            }
-                        }
-                        if(draft.isNotBlank())RoundAction("Send reply",Icons.Default.Send,Color(0xff25d366),Color.Black){send(draft)}
-                        else Box(if(recording)Modifier.fillMaxWidth() else Modifier.size(42.dp).background(Color(0xff25d366),CircleShape)){
-                            VoiceRecorder(peer,Color(0xff25d366),{recording=it},false,
-                                onSent={recording=false;collapse()},onError={ctx.notice(it)})
-                        }
-                    }
-                    if(sticker && !recording)StickerShelf(peer,{draft=(draft+it).take(4096)},{sticker=false})
                 }
                 if(attach!=0)Attachments(peer,null,attach==2,"",{attach=0},null)
+            }
+        }
+    }
+}
+
+// Shield the actual bounds of controls over bright videos, including larger
+// labels and landscape windows where a screen-percentage fade ends too early.
+private fun Modifier.storyShade(media:Boolean,top:Boolean):Modifier{
+    if(!media)return this
+    return drawBehind{
+        val edge=26.dp.toPx()
+        val dark=Color.Black.copy(.68f)
+        val brush=if(top)Brush.verticalGradient(listOf(dark,Color.Transparent),startY=size.height,endY=size.height+edge)
+            else Brush.verticalGradient(listOf(Color.Transparent,dark),startY=-edge,endY=0f)
+        drawRect(brush,topLeft=androidx.compose.ui.geometry.Offset(-8.dp.toPx(),-100.dp.toPx()),
+            size=androidx.compose.ui.geometry.Size(size.width+16.dp.toPx(),size.height+200.dp.toPx()))
+    }
+}
+
+@Composable
+private fun StoryCaption(text:String,scroll:ScrollState,pause:()->Unit){
+    var expanded by remember(text){mutableStateOf(false)}
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.BottomCenter){
+        val short=maxHeight<236.dp
+        val lines=if(short)1 else (112f/(23f*density.fontScale)).toInt().coerceIn(1,4)
+        var canExpand by remember(text,maxWidth,lines){mutableStateOf(false)}
+        Row(Modifier.fillMaxWidth().background(Color.Black.copy(if(expanded).84f else .69f),RoundedCornerShape(10.dp)),
+            verticalAlignment=Alignment.CenterVertically){
+            val padding=if(short)6.dp else 10.dp
+            if(expanded){
+                Text(text,Modifier.weight(1f).verticalScroll(scroll).padding(horizontal=7.dp,vertical=padding),
+                    color=Color.White,fontSize=18.sp,lineHeight=23.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+            }else{
+                Text(text,Modifier.weight(1f).padding(horizontal=7.dp,vertical=padding),
+                    color=Color.White,fontSize=18.sp,lineHeight=23.sp,
+                    textAlign=if(canExpand)androidx.compose.ui.text.style.TextAlign.Start else androidx.compose.ui.text.style.TextAlign.Center,
+                    maxLines=lines,overflow=TextOverflow.Ellipsis,onTextLayout={canExpand=it.hasVisualOverflow})
+            }
+            if(canExpand || expanded)IconButton(onClick={
+                pause()
+                expanded=!expanded
+            }){
+                Icon(if(expanded)Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                    if(expanded)"Collapse caption" else "Expand caption",tint=Color.White)
+            }
+        }
+    }
+}
+
+internal fun storyReplyLines(available:Float,fontScale:Float):Int =
+    ((available-92f)/(20f*fontScale.coerceAtLeast(1f))).toInt().coerceIn(1,4)
+
+@Composable
+private fun StoryReactions(compact:Boolean,saving:Boolean,stickers:()->Unit,send:(String)->Unit){
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    Column(Modifier.widthIn(max=290.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+        .padding(top=if(compact)58.dp else 82.dp),horizontalAlignment=Alignment.CenterHorizontally){
+        if(!compact)Text("Tap to send",color=Color.White,fontSize=14.sp)
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            if(compact)Text("Tap to send",Modifier.weight(1f,fill=false),maxLines=1,
+                overflow=TextOverflow.Ellipsis,color=Color.White,fontSize=13.sp)
+            Row(Modifier.padding(vertical=if(compact)3.dp else 12.dp)
+                .background(Color.White.copy(.26f),CircleShape).padding(3.dp)){
+                Box(Modifier.size(50.dp,30.dp).background(Color.White.copy(.18f),CircleShape),contentAlignment=Alignment.Center){
+                    Icon(Icons.Default.SentimentSatisfiedAlt,"Emoji",Modifier.size(20.dp),tint=Color.White)
+                }
+                Box(Modifier.size(50.dp,30.dp).clip(CircleShape).clickable(onClick=stickers),contentAlignment=Alignment.Center){
+                    LineSymbol("sticker",Color.White,"Stickers",modifier=Modifier.size(20.dp))
+                }
+            }
+        }
+        for(row in reactions.chunked(4))Row(Modifier.fillMaxWidth()){
+            for(emoji in row)Box(Modifier.weight(1f).height(if(compact)46.dp else 60.dp).clip(CircleShape)
+                .clickable(enabled=!saving,onClickLabel="Send reaction"){send(emoji)},contentAlignment=Alignment.Center){
+                Text(emoji,fontSize=with(density){30.dp.toSp()},lineHeight=with(density){39.dp.toSp()})
             }
         }
     }
@@ -403,8 +488,10 @@ private val reactions=listOf("😍","😂","😮","😢","🙏","👏","🎉","�
 @Composable
 private fun RoundAction(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,
                         fill:Color=Color.White.copy(.18f),ink:Color=Color.White,action:()->Unit){
-    IconButton(onClick=action,modifier=Modifier.size(42.dp).background(fill,CircleShape)){
-        Icon(icon,label,Modifier.size(22.dp),tint=ink)
+    IconButton(onClick=action,modifier=Modifier.size(48.dp)){
+        Box(Modifier.size(40.dp).background(fill,CircleShape),contentAlignment=Alignment.Center){
+            Icon(icon,label,Modifier.size(22.dp),tint=ink)
+        }
     }
 }
 

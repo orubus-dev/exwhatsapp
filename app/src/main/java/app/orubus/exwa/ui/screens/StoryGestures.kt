@@ -73,7 +73,8 @@ internal fun StoryViewport(enabled:Boolean, step:(Int)->Unit, content:@Composabl
             val first=awaitFirstDown(requireUnconsumed=true)
             val start=first.position
             val fraction=start.x/size.width.coerceAtLeast(1)
-            first.consume()
+            // Observe without cancelling a caption's vertical scroll. Nested
+            // controls take priority, while an active speed hold owns its drag.
             state.down(fraction,enabled)
             var anchor:Float?=null
             var moved=false
@@ -95,7 +96,7 @@ internal fun StoryViewport(enabled:Boolean, step:(Int)->Unit, content:@Composabl
                         change.consume()
                         break
                     }
-                    change.consume()
+                    if(state.boost>0f)change.consume()
                 }
             }finally{state.release()}
         }

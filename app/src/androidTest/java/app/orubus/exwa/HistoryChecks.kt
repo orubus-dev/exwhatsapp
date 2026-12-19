@@ -1,5 +1,6 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.ui.screens.storyReplyLines
 import app.orubus.exwa.ui.screens.composerLines
 import app.orubus.exwa.ui.screens.controlBand
 import app.orubus.exwa.ui.screens.mediaOrder
@@ -291,6 +292,12 @@ class HistoryChecks : Instrumentation() {
             check(composerLines(320,2f,false)==2 && composerLines(568,2f,true)==2)
             check(composerLines(568,1f,true)==4 && composerLines(840,1.5f,true)==4)
             out.putString("keyboardFadeBounds","passed")
+            for(scale in listOf(1f,1.3f,1.5f,2f)){
+                check(storyReplyLines(103f,scale)==1)
+                check(storyReplyLines(420f,scale)==4)
+                check((90..400).map{storyReplyLines(it.toFloat(),scale)}.zipWithNext().all{it.first<=it.second})
+            }
+            out.putString("statusReplyLayout","passed")
             runBlocking {
                 var attempts=0
                 val response=withPingRecovery("ping"){if(++attempts==1) throw SocketStopped() else "ready"}
