@@ -896,9 +896,15 @@ class HistoryChecks : Instrumentation() {
                 val cards=nm.activeNotifications.filter{it.notification.group==card.group && it.id==2}
                 check(cards.size==2 && cards.first{it.tag=="msg-two"}.notification.number==2)
                 check(cards.first{it.tag=="msg-three"}.notification.actions.isNullOrEmpty())
+                check(nm.activeNotifications.any{it.id==3 && it.notification.group==card.group})
+                MessageAlerts.cancel(targetContext,otherKey)
+                kotlinx.coroutines.delay(350)
+                check(nm.activeNotifications.any{it.tag=="msg-two"})
+                check(nm.activeNotifications.none{it.tag=="msg-three"})
+                out.putString("lastNotificationSurvives","passed")
                 MessageAlerts.cancel(targetContext,"")
                 out.putString("groupedAlerts","passed")
-                verifyAlertAuthors(nm)
+                verifyAlertAuthors(nm,out)
                 out.putString("alertAuthors","passed")
                 testId=java.util.UUID.randomUUID().toString()
                 settings.option("locked",true,chat)
@@ -1150,9 +1156,10 @@ private fun checkStoryOrder(a:Message,b:Message,c:Message){
         .resolve(all+more)==listOf(a,b,more))
 }
 
-private suspend fun android.app.Instrumentation.verifyAlertAuthors(nm:android.app.NotificationManager){
+private suspend fun android.app.Instrumentation.verifyAlertAuthors(nm:android.app.NotificationManager,out:Bundle){
     val group="fixture1@g.us"
     suspend fun post(id:String,author:String,body:String,hidden:Boolean=false):android.app.Notification{
+        out.putString("authorStep",id)
         MessageAlerts.show(targetContext,id,group,if(hidden)"exwa" else author,body,"messages",hidden,"Studio team")
         return kotlinx.coroutines.withTimeout(2500){
             var result:android.app.Notification?=null

@@ -1,5 +1,6 @@
 package app.orubus.exwa.notify
 
+import android.service.notification.StatusBarNotification
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -33,13 +34,20 @@ internal object MessageAlerts {
     private fun key(chat:String)=java.security.MessageDigest.getInstance("SHA-256").digest(chat.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun owner(ctx:Context)=Accounts.profiles(ctx).firstOrNull{it.number==Accounts.slot && it.linked}?.fingerprint
     private fun Context.manager()=getSystemService(NotificationManager::class.java)
-    private fun children(ctx:Context)=ctx.manager()?.activeNotifications.orEmpty().filter{it.notification.group==group && it.id==2}
-    private fun summarize(ctx:Context){
-        val nm=ctx.manager() ?: return
-        val cards=children(ctx)
-        if(cards.size<2){nm.cancel(summary,3);return}
-        val n=cards.sumOf{it.notification.number.coerceAtLeast(1)}
-        val label=n.toString()+" messages from "+cards.size+" chats"
+    private fun cards(nm:NotificationManager)=nm.activeNotifications.filter{it.notification.group==group}
+    private fun counts(cards:List<StatusBarNotification>)=cards.filter{it.id==2}
+        .groupBy{it.notification.extras.getString("thread")?:it.tag}
+        .map{(_,same)->same.maxOf{it.notification.number.coerceAtLeast(1)}}
+
+    // On Android, cancelling a summary also dismisses every child. Compute the
+    // intended count from a single snapshot before posting/cancelling anything.
+    // Keep an existing summary while one chat remains.
+    private fun summarize(ctx:Context,nm:NotificationManager,sizes:List<Int>,hadSummary:Boolean){
+        if(sizes.isEmpty()){nm.cancel(summary,3);return}
+        if(sizes.size==1 && !hadSummary)return
+        val n=sizes.sum()
+        val label="$n "+(if(n==1)"message" else "messages")+" from "+sizes.size+
+            (if(sizes.size==1)" chat" else " chats")
         val tap=PendingIntent.getActivity(ctx,802,Intent(ctx,Accounts.activity()),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         nm.notify(summary,3,NotificationCompat.Builder(ctx,"messages")
             .setSmallIcon(R.drawable.ic_exwa_chat).setContentTitle(label).setContentText("Account "+Accounts.slot)
@@ -47,17 +55,24 @@ internal object MessageAlerts {
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN).setAutoCancel(true).build())
     }
 
-    @Synchronized fun cancel(ctx:Context,chat:String){
+    private fun dismiss(ctx:Context,match:(StatusBarNotification)->Boolean){
         val nm=ctx.manager() ?: return
-        children(ctx).filter{chat.isBlank() || it.notification.extras.getString("thread")==key(chat)}.forEach{nm.cancel(it.tag,it.id)}
-        summarize(ctx)
+        val snapshot=cards(nm)
+        val (remove,keep)=snapshot.partition{it.id==2 && match(it)}
+        remove.forEach{nm.cancel(it.tag,it.id)}
+        summarize(ctx,nm,counts(keep),keep.any{it.id==3})
+    }
+    @Synchronized fun cancel(ctx:Context,chat:String){
+        val thread=key(chat)
+        dismiss(ctx){chat.isBlank() || it.notification.extras.getString("thread")==thread}
+    }
+    @Synchronized fun replied(ctx:Context,tag:String?){
+        if(tag!=null)dismiss(ctx){it.tag==tag}
     }
     @Synchronized fun revoke(ctx:Context,id:String){
-        val nm=ctx.manager() ?: return
-        if(id.isEmpty()){summarize(ctx);return}
-        nm.cancel(Accounts.scoped("msg-"+id),2)
-        children(ctx).filter{it.notification.extras.getStringArray("messagesSeen")?.contains(id)==true}.forEach{nm.cancel(it.tag,it.id)}
-        summarize(ctx)
+        if(id.isBlank())return
+        val tag=Accounts.scoped("msg-"+id)
+        dismiss(ctx){it.tag==tag || it.notification.extras.getStringArray("messagesSeen")?.contains(id)==true}
     }
     private fun avatar(title:String):Bitmap {
         val bmp=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
@@ -75,7 +90,9 @@ internal object MessageAlerts {
         if(chat.isBlank())return
         val nm=ctx.manager() ?: return
         val thread=key(chat)
-        val previous=children(ctx).firstOrNull{it.notification.extras.getString("thread")==thread}
+        val snapshot=cards(nm)
+        val (same,others)=snapshot.partition{it.id==2 && it.notification.extras.getString("thread")==thread}
+        val previous=same.maxByOrNull{it.notification.number}
         val old=previous?.notification
         val ids=old?.extras?.getStringArray("messagesSeen").orEmpty().toList().plus(id).takeLast(8)
         val groupChat=chat.endsWith("@g.us")
@@ -124,8 +141,8 @@ internal object MessageAlerts {
             builder.addAction(NotificationCompat.Action.Builder(0,"Mute",route("mute")).setAuthenticationRequired(true).build())
         }
         nm.notify(tag,2,builder.build())
-        if(previous!=null && previous.tag!=tag)nm.cancel(previous.tag,2)
-        summarize(ctx)
+        same.filter{it.tag!=tag}.forEach{nm.cancel(it.tag,2)}
+        summarize(ctx,nm,counts(others)+((old?.number ?: 0)+1),others.any{it.id==3})
     }
     suspend fun checked(ctx:Context,intent:Intent,reply:Boolean):String? {
         val chat=intent.getStringExtra("thread") ?: return null
@@ -151,8 +168,7 @@ open class ReplyAction:BroadcastReceiver(){
                 val chat=MessageAlerts.checked(ctx,intent,true) ?: error("Unlock to reply")
                 require(text.length<=4096)
                 Outbox.enqueue(ctx,"messages.send",JSONObject().put("to",chat).put("text",text))
-                ctx.getSystemService(NotificationManager::class.java)?.cancel(intent.getStringExtra("tag"),2)
-                MessageAlerts.revoke(ctx,"")
+                MessageAlerts.replied(ctx,intent.getStringExtra("tag"))
             }catch(_:Exception){
                 withContext(Dispatchers.Main){android.widget.Toast.makeText(ctx,"Reply not queued. Open EXWA to reply.",android.widget.Toast.LENGTH_LONG).show()}
             }finally{token.finish()}
