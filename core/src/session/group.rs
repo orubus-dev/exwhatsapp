@@ -469,6 +469,9 @@ pub(super) async fn deliver_pending(
         let mut wmi = crate::pipeline::build_text_wmi(group, text, ts);
         if let Some((id, author, body)) = quote {
             let original=db_of(shared).message_by_id(id).map_err(|_|"Store")?;
+            if media.is_some() && !original.as_ref().is_some_and(|r| can_quote_voice(r, group, author, ts)) {
+                return Err("Original message unavailable".into());
+            }
             if let Some(story)=original.as_ref().filter(|m|m.kind=="status" && m.chat_id=="status@broadcast"){
                 if story.deleted || story.view_once || story.from_me || !valid_member(group) ||
                     strip_device(&story.sender)!=group || author!=group || !(0..86400000).contains(&ts.saturating_sub(story.ts)){
@@ -491,7 +494,10 @@ pub(super) async fn deliver_pending(
         }
         let mut message = match (mutation, media) {
             (Some(m), _) => m,
-            (_, Some(m)) => m,
+            (_, Some(mut m)) => {
+                if quote.is_some() { attach_voice_quote(&mut m, &mut wmi)?; }
+                m
+            },
             _ => wmi.message.ok_or("Missing message")?,
         };
         let id = wmi.key.and_then(|k| k.id).ok_or("Missing message ID")?;
@@ -1069,12 +1075,55 @@ fn expiry_preserves_text_and_media(){
 }
 
 // Only a visual reference travels in a reply. No original file paths or keys.
+pub(super) fn can_quote_voice(row:&crate::store::MessageRow, chat:&str, author:&str, now:i64)->bool {
+    if row.deleted || row.view_once || !valid_member(author) {return false;}
+    if row.chat_id=="status@broadcast" {
+        return row.kind=="status" && !row.from_me && author==chat && strip_device(&row.sender)==chat
+            && (0..86400000).contains(&now.saturating_sub(row.ts));
+    }
+    row.chat_id==chat && (row.from_me || strip_device(&row.sender)==strip_device(author)
+        || (row.sender.is_empty() && author==chat))
+}
+
+fn attach_voice_quote(m: &mut proto::Message, wmi: &mut proto::WebMessageInfo) -> Result<(), String> {
+    let audio = m.audio_message.as_mut().filter(|a| a.ptt == Some(true)).ok_or("Expected voice reply")?;
+    let context = wmi.message.as_mut().and_then(|v| v.extended_text_message.as_mut())
+        .and_then(|ext| ext.context_info.take()).ok_or("Missing reply reference")?;
+    audio.context_info = Some(context);
+    Ok(())
+}
+
+#[test]
+fn quoted_voice_round_trip_keeps_reference_and_expiry() {
+    let mut wmi = crate::pipeline::build_text_wmi("42@lid", "", 5000);
+    apply_quote(&mut wmi, "parent", "42@lid", "Earlier");
+    let mut voice = proto::Message::default();
+    assert!(attach_voice_quote(&mut voice, &mut wmi).is_err());
+    voice.audio_message = Some(proto::AudioMessage {
+        ptt: Some(true), seconds: Some(9), ..Default::default()
+    });
+    attach_voice_quote(&mut voice, &mut wmi).unwrap();
+    apply_timer(&mut voice, 86400);
+    let row = crate::pipeline::extract_message(&voice);
+    assert_eq!(row.kind, "ptt");
+    assert_eq!(row.meta["seconds"], 9);
+    assert_eq!(row.meta["quoted"]["stanzaId"], "parent");
+    assert_eq!(row.meta["quoted"]["participant"], "42@lid");
+    assert_eq!(voice.audio_message.unwrap().context_info.unwrap().expiration, Some(86400));
+}
+
 fn quoted_attachment(m:&crate::store::MessageRow)->Option<proto::Message>{
     if m.deleted || m.view_once {return None}
     let meta:serde_json::Value=serde_json::from_str(&m.meta).ok()?;
     let kind=if m.kind=="status" {meta["mimetype"].as_str()?.split('/').next()?}else{m.kind.as_str()};
-    if !matches!(kind,"image"|"video"){return None}
     if meta["expiration"].as_u64().unwrap_or(0)!=0{return None}
+    if matches!(kind,"ptt"|"audio") {
+        return Some(proto::Message{audio_message:Some(proto::AudioMessage{
+            ptt:Some(kind=="ptt"),seconds:meta["seconds"].as_u64().and_then(|n|n.try_into().ok()),
+            ..Default::default()
+        }),..Default::default()});
+    }
+    if !matches!(kind,"image"|"video"){return None}
     let jpeg=meta["thumbnail"].as_str().filter(|s|s.len()<=45000)
         .and_then(|s|decode_base64(s).ok()).filter(|b|b.len()<=32768 && b.starts_with(&[255,216,255]));
     let mut out=proto::Message::default();

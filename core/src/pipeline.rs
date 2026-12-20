@@ -356,6 +356,12 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     }
     if let Some(t) = &m.extended_text_message {
         e.body = t.text.clone().unwrap_or_default();
+        if e.body.contains("https://") || e.body.contains("http://") {
+            if let Some(title)=t.title.as_deref().map(str::trim).filter(|s|!s.is_empty()){
+                e.meta["linkTitle"]=json!(title.chars().take(160).collect::<String>());
+            }
+            preview_meta(&mut e,t.jpeg_thumbnail.as_ref(),None,None);
+        }
         return e;
     }
     if let Some(im) = &m.image_message {
@@ -430,11 +436,30 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     if let Some(l) = &m.location_message {
         e.kind = "location".into();
         e.body = l.name.clone().unwrap_or_default();
-        e.meta["lat"] = json!(l.lat.unwrap_or(0.0));
-        e.meta["lon"] = json!(l.lon.unwrap_or(0.0));
+        if let (Some(lat),Some(lon))=(l.lat,l.lon) {
+            if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+                e.meta["lat"]=json!(lat);
+                e.meta["lon"]=json!(lon);
+            }
+        }
         return e;
     }
     e
+}
+
+#[test]
+fn rich_previews_are_bounded_and_do_not_invent_a_location() {
+    let message=proto::Message{
+        extended_text_message:Some(proto::ExtendedTextMessage{
+            text:Some("https://example.org".into()),title:Some("T".repeat(220)),
+            jpeg_thumbnail:Some(vec![0xff,0xd8,0xff,0xd9]),..Default::default()
+        }),..Default::default()
+    };
+    let parsed=extract_message(&message);
+    assert_eq!(parsed.meta["linkTitle"].as_str().unwrap().len(),160);
+    assert!(parsed.meta["thumbnail"].is_string());
+    let missing=extract_message(&proto::Message{location_message:Some(Default::default()),..Default::default()});
+    assert!(missing.meta["lat"].is_null() && missing.meta["lon"].is_null());
 }
 
 pub fn b64(data: &[u8]) -> String {

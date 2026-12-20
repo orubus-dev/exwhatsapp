@@ -2046,7 +2046,7 @@ pub async fn send_voice(shared: &Arc<Shared>, to: &str, seconds: u32, bytes: Vec
     if !bytes.starts_with(b"OggS") || !bytes.windows(8).take(128).any(|w| w == b"OpusHead") {
         return Err("Expected Opus audio".into());
     }
-    send_upload(shared,to,std::io::Cursor::new(bytes),"voice","audio/ogg; codecs=opus".into(),seconds,"".into(),"".into(),false,None,0,String::new(),VideoInfo::default()).await
+    send_upload(shared,to,std::io::Cursor::new(bytes),"voice","audio/ogg; codecs=opus".into(),seconds,"".into(),"".into(),false,None,0,String::new(),VideoInfo::default(),None).await
 }
 
 pub async fn status_check(shared:&Arc<Shared>,params:&serde_json::Value)->Result<serde_json::Value,String>{
@@ -2094,13 +2094,22 @@ pub async fn compose(shared:&Arc<Shared>, params:&serde_json::Value, story:bool)
         "document"=>true,_=>false,
     };
     if !valid || mime.len()>100 || mime.contains(['\r','\n']) {return Err("Unsupported file".into());}
+    let quote = if kind == "voice" && !story && !val("quoteId").is_empty() {
+        let id = val("quoteId");
+        let author = val("quoteAuthor");
+        if !group::valid_member(author) { return Err("Missing reply author".into()); }
+        let original = db_of(shared).message_by_id(id).map_err(|_| "Store")?
+            .filter(|m| group::can_quote_voice(m, to, author, crate::pipeline::now_millis()))
+            .ok_or("Original message unavailable")?;
+        Some((id, author, original.body))
+    } else { None };
     let ack=send_upload(shared,to,source,kind,mime.into(),params["seconds"].as_u64().unwrap_or(0).min(86400) as u32,
-        text.into(),val("name").chars().take(128).collect(),once,audience,params["expiration"].as_u64().unwrap_or(0) as u32,val("stagedHash").to_string(),VideoInfo::parse(params,once)).await?;
+        text.into(),val("name").chars().take(128).collect(),once,audience,params["expiration"].as_u64().unwrap_or(0) as u32,val("stagedHash").to_string(),VideoInfo::parse(params,once),quote).await?;
     // The outbox will delete its staging file on success. Keep the exact sent
     // file for normal chat playback without downloading a second copy.
-    if !once && !story && matches!(kind,"image"|"video"|"document") {
+    if !once && !story && matches!(kind,"image"|"video"|"document"|"voice") {
         if let Some(message_id)=ack["id"].as_str() {
-            let saved=keep_sent_attachment(&db_of(shared),message_id,to,kind,&path);
+            let saved=keep_sent_attachment(&db_of(shared),message_id,to,if kind=="voice" {"ptt"} else {kind},&path);
             if let Some(meta)=saved {
                 shared.emit("media.ready",json!({"id":message_id,"meta":meta,"path":meta["localPath"]}));
             }
@@ -2115,7 +2124,7 @@ fn keep_sent_attachment(db:&crate::store::Store,id:&str,chat:&str,kind:&str,path
     if row.chat_id!=chat || row.kind!=kind || !row.from_me || row.deleted || row.view_once ||
         chat=="status@broadcast" || path.parent()?.file_name()? != "outbox" {return None}
     let (folder,ext)=match kind{"image"=>("images","jpg"),"video"=>("videos","mp4"),
-        "document"=>("documents","bin"),_=>return None};
+        "document"=>("documents","bin"),"ptt"=>("audio","ogg"),_=>return None};
     let mut meta:serde_json::Value=serde_json::from_str(&row.meta).ok()?;
     if !meta.is_object() || meta["expiration"].as_u64().unwrap_or(0)>0 {return None}
     let dir=path.parent()?.parent()?.join(folder);
@@ -2168,7 +2177,7 @@ impl VideoInfo {
 }
 
 async fn send_upload(shared:&Arc<Shared>,to:&str,source:impl std::io::Read+Send+'static,kind:&str,mime:String,seconds:u32,
-    caption:String,name:String,once:bool,audience:Option<Vec<String>>,expiration:u32,expected_hash:String,video:VideoInfo) -> Result<serde_json::Value,String>{
+    caption:String,name:String,once:bool,audience:Option<Vec<String>>,expiration:u32,expected_hash:String,video:VideoInfo,quote:Option<(&str,&str,String)>) -> Result<serde_json::Value,String>{
     if !identity_ready(&load_creds(shared)) {return Err("Repair link".into());}
     if audience.is_none() && !group::valid_member(to) && (!to.ends_with("@g.us") || db_of(shared).list_chat_row(to).is_none()){
         return Err("Unknown chat".into());
@@ -2237,7 +2246,9 @@ async fn send_upload(shared:&Arc<Shared>,to:&str,source:impl std::io::Read+Send+
     if story {
         return group::deliver_pending(shared,to,"",None,upload,None,audience,expiration,&[]).await
     }
-    group::deliver(shared,to,"",None,upload.await?,None,None,expiration).await
+    let media=upload.await?;
+    let reply=quote.as_ref().map(|(id,author,body)| (*id,*author,body.as_str()));
+    group::deliver(shared,to,"",reply,media,None,None,expiration).await
 }
 
 pub async fn send_text(shared: &Arc<Shared>, to: &str, text: &str,expiry:u32,mentions:&[String]) -> Result<serde_json::Value, String> {
