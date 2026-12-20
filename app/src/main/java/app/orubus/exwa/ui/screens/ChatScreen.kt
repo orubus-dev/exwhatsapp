@@ -1,5 +1,10 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.liquidLens
+import app.orubus.exwa.glass.liquidTint
+
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import androidx.compose.foundation.combinedClickable
 import app.orubus.exwa.data.ConversationAuthors
 import androidx.compose.ui.semantics.semantics
@@ -623,7 +628,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             if(!tightTyping && ttl!="0")TextButton(onClick={timer=true},modifier=Modifier.align(Alignment.CenterHorizontally)){
                 Text("Disappearing · "+choices[ttl],fontSize=12.sp)
             }
-            if(timer)androidx.compose.material3.AlertDialog(onDismissRequest={timer=false},title={Text("Disappearing messages")},text={
+            if(timer)AlertDialog(onDismissRequest={timer=false},title={Text("Disappearing messages")},text={
                 Column{
                     Text("For new messages you send here. Other clients may keep copies. This won’t change older messages.")
                     choices.forEach{(k,label)->TextButton(onClick={scope.launch{prefs.option("expiration",k,chatId)};timer=false;tools=false}){Text(if(ttl==k)"✓ "+label else label)}}
@@ -959,6 +964,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     }
                 }
             }
+            if(recording && !tightTyping)replyTo?.let { q ->
+                QuoteCard(q,if(q.fromMe)"You" else names.label(q),cp.text,
+                    Modifier.fillMaxWidth().background(cp.header).padding(horizontal=12.dp,vertical=4.dp))
+            }
             // Keep the draft in state while searching, without two competing text fields.
             if(finding) Spacer(Modifier.navigationBarsPadding().imePadding())
             else Row(
@@ -988,7 +997,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         pack=false;keyboard?.hide();focusManager.clearFocus();attachments=true
                     },contentAlignment=Alignment.Center){
                         Icon(Icons.Filled.Add,"Attach",
-                            Modifier.size(36.dp).background(glass,CircleShape).padding(6.dp),tint=cp.text)
+                            Modifier.size(36.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).padding(6.dp),tint=cp.text)
                     }
                     Spacer(Modifier.width(3.dp))
                 }else if(!recording && editing==null && !right) IconButton(onClick=togglePack,
@@ -997,6 +1006,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(22.dp))
+                        .then(if(iosBar)Modifier.liquidLens(RoundedCornerShape(22.dp),cp.header) else Modifier)
                         .background(if(iosBar)glass else if(LocalPal.current.dark) Color(0xFF303031) else Color.White)
                         .border(.65.dp,cp.hairline,RoundedCornerShape(22.dp))
                         .padding(start=if(iosBar)11.dp else 14.dp,end=if(iosDefault)0.dp else 12.dp,top=1.dp,bottom=1.dp)
@@ -1066,7 +1076,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     Box(Modifier.size(42.dp).clip(CircleShape).clickable(enabled=!sending){
                         pack=false;keyboard?.hide();focusManager.clearFocus();camera=true
                     },contentAlignment=Alignment.Center){
-                        LineSymbol("camera",cp.text,"Camera",modifier=Modifier.size(36.dp).background(glass,CircleShape).padding(7.dp))
+                        LineSymbol("camera",cp.text,"Camera",modifier=Modifier.size(36.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).padding(7.dp))
                     }
                 }
                 if(!iosDefault && !recording && editing==null){
@@ -1074,10 +1084,11 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     else IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
                 }
                 if(right && !recording && editing==null)IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
-                if (recording || (input.isBlank() && editing == null && replyTo == null &&
+                if (recording || (input.isBlank() && editing == null &&
                     (chatId.endsWith("@lid") || chatId.endsWith("@s.whatsapp.net") || chatId.endsWith("@g.us")))) {
 
-                    VoiceRecorder(chatId, accent, onRecording={recording=it;if(it){tools=false;pack=false}}, shareRecording= !o.quiet(chatId) && !o.on("recording",default=true),onSent = {
+                    VoiceRecorder(chatId, accent, reply=replyTo, ownNumber=ownNumber, onRecording={recording=it;if(it){tools=false;pack=false}}, shareRecording= !o.quiet(chatId) && !o.on("recording",default=true),onSent = {
+                        replyTo=null
                         sendError = null
                         scope.launch { loadPage(false) }
                     }, onError = { sendError = it })
@@ -1553,7 +1564,16 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                         color = cp.textDim, fontStyle = FontStyle.Italic)
                     val inline=msg.kind=="text" && msg.body.isNotBlank() && !msg.viewOnce && !msg.deleted &&
                         !msg.edited && local.isBlank() && msg.reactions.isBlank()
-                    if(inline) {
+                    val preview=remember(msg.kind,msg.body,msg.meta,msg.deleted,msg.viewOnce,local){
+                        if(local.isEmpty())messageDetails(msg) else null
+                    }
+                    if(preview!=null && msg.kind=="text"){
+                        MessageCard(msg.kind,preview,if(mine)onOut else cp.text)
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    if(preview!=null && msg.kind!="text"){
+                        MessageCard(msg.kind,preview,if(mine)onOut else cp.text)
+                    }else if(inline) {
                         // Measure the two independent elements. Wrap metadata only if it will not fit.
                         androidx.compose.ui.layout.Layout(modifier=if(statusQuote)Modifier.padding(horizontal=7.dp) else Modifier,content={
                             Text(remember(msg.body,msg.meta,participants){mentionText(msg,participants,openMember)},
@@ -1850,7 +1870,7 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
         Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)3.dp else 10.dp,vertical=if(short)2.dp else 7.dp),
             verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick=back),contentAlignment=Alignment.Center){
-                Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).background(glass,CircleShape).border(1.dp,edge,CircleShape).padding(10.dp),tint=cp.text)
+                Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).border(1.dp,edge,CircleShape).padding(10.dp),tint=cp.text)
             }
             Row(Modifier.weight(1f).clickable(enabled=!recording,onClick=details).padding(horizontal=5.dp),
                 verticalAlignment=Alignment.CenterVertically){
@@ -1867,7 +1887,7 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
                         fontSize=10.sp,lineHeight=13.sp,color=cp.text.copy(alpha=.88f))
                 }
             }
-            Row(Modifier.clip(CircleShape).background(glass).border(1.dp,edge,CircleShape).padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.clip(CircleShape).liquidLens(CircleShape,cp.header).background(glass).border(1.dp,edge,CircleShape).padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
                 if(!recording && calls)CallActions(chat)
                 IconButton(modifier=Modifier.size(40.dp),enabled=!recording && !finding,onClick=menu){
                     Icon(Icons.Filled.MoreHoriz,"Chat details",Modifier.size(22.dp),tint=cp.text)

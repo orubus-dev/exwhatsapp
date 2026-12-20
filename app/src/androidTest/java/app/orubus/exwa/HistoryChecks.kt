@@ -64,8 +64,12 @@ import kotlinx.coroutines.runBlocking
 class HistoryChecks : Instrumentation() {
     private var sampleMedia = false
     private var counts = false
+    private var surfaceChecks=false
+    private var silentPeers=false
     private var aiChecks=false
     override fun onCreate(arguments: Bundle?) {
+        silentPeers=arguments?.getString("loopback")=="silent"
+        surfaceChecks=arguments?.getString("surfaces")=="yes"
         aiChecks=arguments?.getString("orubus")=="synthetic"
         super.onCreate(arguments)
         sampleMedia = arguments?.getString("sampleMedia") == "yes"
@@ -128,6 +132,47 @@ class HistoryChecks : Instrumentation() {
         check(quoteSummary(sample.copy(body="Hidden",deleted=true),0)=="Message deleted")
         out.putString("quoteCards","passed")
         out.putString("inlineMedia","passed")
+        val pattern=android.graphics.Bitmap.createBitmap(240,240,android.graphics.Bitmap.Config.ARGB_8888)
+        pattern.eraseColor(android.graphics.Color.WHITE)
+        for(i in 0..239 step 2)for(j in 0..239)pattern.setPixel(i,j,android.graphics.Color.BLACK)
+        for(brush in listOf(PhotoBrush.Blur,PhotoBrush.Pixelate)){
+            val line=LineInk(listOf(.25f to .5f,.75f to .5f),0,.2f,brush)
+            val altered=applyPhoto(pattern,UploadEdit(ink=listOf(line)))
+            check(altered.getPixel(2,2)==pattern.getPixel(2,2))
+            check(altered.getPixel(120,120)!=pattern.getPixel(120,120))
+            altered.recycle()
+        }
+        pattern.recycle()
+        out.putString("photoBrushes","passed")
+        val link66=Message("link","direct",false,1L,"See https://example.org/info")
+        check(messageDetails(link66)?.title=="example.org")
+        check(messageDetails(link66.copy(body="https://fake.org@real.org"))==null)
+        check(messageDetails(link66.copy(viewOnce=true))==null)
+        check(messageDetails(link66.copy(kind="location",body=""))?.label=="Location shared")
+        check(messageDetails(link66.copy(kind="contact",meta=JSONObject().put("vcard","TEL;type=CELL:+1234").toString()))?.label=="+1234")
+        out.putString("messageCards","passed")
+        val original66=Message("original","88@g.us",false,1L,"private",sender="123@lid")
+        val reply66=voicePayload(original66.chatId,7,original66,"999")
+        check(reply66.getString("quoteAuthor")=="123@lid" && reply66.getString("quoteId")=="original")
+        check(!reply66.toString().contains("private") && reply66.getInt("seconds")==7)
+        check(voicePayload("88@g.us",2,original66.copy(fromMe=true),"999:4@s.whatsapp.net").getString("quoteAuthor")=="999@s.whatsapp.net")
+        check(!voicePayload("88@g.us",2,null,"").has("quoteId"))
+        for(invalid in listOf(original66.copy(chatId="other"),original66.copy(deleted=true),original66.copy(viewOnce=true))){
+            check(runCatching{voicePayload("88@g.us",2,invalid,"999")}.isFailure)
+        }
+        val story66=original66.copy(kind="status",chatId="status@broadcast",ts=System.currentTimeMillis())
+        check(voicePayload("123@lid",2,story66,"").getString("quoteId")==story66.id)
+        check(runCatching{voicePayload("123@lid",2,story66.copy(ts=1L),"")}.isFailure)
+        out.putString("voiceReplies","passed")
+        val sample66=android.graphics.Bitmap.createBitmap(4096,128,android.graphics.Bitmap.Config.ARGB_8888)
+        val png66=java.io.ByteArrayOutputStream()
+        check(sample66.compress(android.graphics.Bitmap.CompressFormat.PNG,100,png66))
+        sample66.recycle()
+        val decoded66=decodeProtectedPhoto(png66.toByteArray())
+        check(decoded66.width<=3072 && decoded66.width==32*decoded66.height)
+        decoded66.recycle()
+        check(runCatching{decodeProtectedPhoto(ByteArray(24))}.isFailure)
+        out.putString("protectedDecode","passed")
         check(duckTrusted(android.net.Uri.parse("https://duck.ai/")))
         check(duckTrusted(android.net.Uri.parse("https://duckduckgo.com/?ia=chat")))
         for(url in listOf("http://duck.ai","https://duck.ai.example.com","https://duck.ai@other.test","file:///data/"))
@@ -1436,6 +1481,25 @@ class HistoryChecks : Instrumentation() {
     override fun onStart() {
         val out = Bundle()
         try {
+            if(silentPeers){
+                check(targetContext.packageName.endsWith(".checks64"))
+                check(targetContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                check(targetContext.checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                runBlocking{
+                    peerCheck(targetContext,false,true)
+                    out.putString("audioNegotiation","passed")
+                    peerCheck(targetContext,true,true)
+                    out.putString("syntheticVideoRtp","passed")
+                }
+                finish(Activity.RESULT_OK,out)
+                return
+            }
+            if(surfaceChecks){
+                check(targetContext.packageName.endsWith(".checks64"))
+                exerciseSurfaces(out)
+                finish(Activity.RESULT_OK,out)
+                return
+            }
             if(aiChecks){
                 check(targetContext.packageName.endsWith(".checks64"))
                 fun openFixture()=startActivitySync(android.content.Intent(targetContext, MainActivity::class.java)
@@ -1478,6 +1542,8 @@ class HistoryChecks : Instrumentation() {
             if (!counts) runBlocking {
                 if(targetContext.packageName.endsWith(".checks64")){
                     if(android.os.Build.VERSION.SDK_INT>=29){
+                        repeat(2){check(app.orubus.exwa.data.MediaDirs.ensure(targetContext))}
+                        out.putString("deviceFolder","passed")
                         checkDeviceExports()
                         out.putString("deviceExports","passed")
                     }

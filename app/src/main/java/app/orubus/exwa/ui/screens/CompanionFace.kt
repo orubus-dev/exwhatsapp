@@ -1,5 +1,10 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.liquidLens
+import app.orubus.exwa.glass.liquidTint
+
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.window.PopupPositionProvider
@@ -190,7 +195,9 @@ internal fun BoxScope.MascotOverlay(drag:MascotDrag,chats:List<Chat>,options:Exw
         }
     }
     Popup(anchor,{drag.drop=null},PopupProperties(focusable=true)){
-        Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),shadowElevation=12.dp){
+        val panel=androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+        val base=MaterialTheme.colorScheme.surface
+        Surface(Modifier.liquidLens(panel,base),shape=panel,color=liquidTint(base),shadowElevation=12.dp){
             Column(Modifier.width(248.dp).heightIn(max=(LocalConfiguration.current.screenHeightDp-48).coerceAtLeast(96).dp)
                 .verticalScroll(rememberScrollState()).padding(8.dp)){
                 Text(selected.name, Modifier.padding(horizontal=12.dp,vertical=10.dp),

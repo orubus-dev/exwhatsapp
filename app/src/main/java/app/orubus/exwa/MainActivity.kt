@@ -190,6 +190,9 @@ open class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        lifecycleScope.launch(Dispatchers.IO) {
+            app.orubus.exwa.data.MediaDirs.ensure(applicationContext)
+        }
         Accounts.activate(this)
         if (checking || unlocked || CrashNet.safeMode) return
         lifecycleScope.launch {

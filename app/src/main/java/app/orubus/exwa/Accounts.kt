@@ -1,5 +1,7 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import android.app.Activity
 import android.app.Application
 import android.content.Context

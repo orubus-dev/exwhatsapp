@@ -7,6 +7,8 @@ import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -70,6 +72,7 @@ internal class ExwaGlassState(val layer: GraphicsLayer) {
     var captureScale: Float = 0.35f
 }
 
+internal val LocalLiquidMode = staticCompositionLocalOf { false }
 internal val LocalExwaGlass = staticCompositionLocalOf<ExwaGlassState?> { null }
 
 @Volatile
@@ -89,7 +92,7 @@ fun ExwaGlassRoot(
     state.captureScale = sc
 
     // Glass responds to the moving backdrop. No frame clock runs at rest.
-    CompositionLocalProvider(LocalExwaGlass provides if (engineOn) state else null) {
+    CompositionLocalProvider(LocalLiquidMode provides true, LocalExwaGlass provides if (engineOn) state else null) {
         Box(
             modifier
                 .onGloballyPositioned { state.rootCoordinates = it }
@@ -186,8 +189,10 @@ fun Modifier.exwaLiquidGlass(
                 val rc = state.rootCoordinates
                 var drawn = false
                 if (shader != null && agslOk && pc != null && rc != null && rc.isAttached && pc.isAttached) {
-                    val pos = rc.localPositionOf(pc, Offset.Zero)
-                    if (effect != null) {
+                    // Android popup and dialog roots have no shared LayoutNode parent.
+                    // Resolve both in display pixels, including window and inset offsets.
+                    val pos = pc.positionOnScreen() - rc.positionOnScreen()
+                    if (effect != null && pos.isSpecified && pos.x.isFinite() && pos.y.isFinite() && !state.layer.isReleased) {
                         val sc = state.captureScale
                         panelLayer.record(
                             this, layoutDirection, IntSize(w + 2 * pad, h + 2 * pad)

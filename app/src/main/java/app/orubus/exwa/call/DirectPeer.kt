@@ -90,7 +90,12 @@ internal class DirectPeer(
         val voice=f.createAudioTrack("mic",audio)
         mic=voice
         pc.addTrack(voice,listOf("stream"))
-        if(labTest) pc.setAudioPlayout(false)
+        if(labTest){
+            pc.setAudioPlayout(false)
+            if(!android.os.Build.FINGERPRINT.contains("generic") && !android.os.Build.HARDWARE.startsWith("ranchu")){
+                pc.setAudioRecording(false)
+            }
+        }
         if(video){
             val source=f.createVideoSource(false)
             videoSource=source

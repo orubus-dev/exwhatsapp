@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.LiquidModalBottomSheet as ModalBottomSheet
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*

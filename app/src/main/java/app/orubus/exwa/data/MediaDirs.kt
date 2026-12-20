@@ -17,6 +17,31 @@ import java.io.OutputStream
 
 // Only explicit exports belong in shared storage. Automatic downloads, sticker
 // imports and view-once media stay within the account's existing privacy rules.
+internal object MediaDirs {
+    const val folder = "EXWA"
+    // Runs off the main thread. A pending row asks the scoped-storage provider
+    // to materialize the directory on devices where direct mkdir is denied.
+    @Synchronized
+    @Suppress("DEPRECATION")
+    fun ensure(context: Context): Boolean = runCatching {
+        if (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) return false
+        val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val target = java.io.File(root, folder)
+        if (target.isDirectory) return true
+        if (Build.VERSION.SDK_INT < 29) return false
+        if (runCatching { target.mkdirs() }.getOrDefault(false)) return true
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "setup-${java.util.UUID.randomUUID()}.tmp")
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$folder/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val row = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+        resolver.delete(row, null, null) == 1 && target.isDirectory
+    }.getOrDefault(false)
+}
+
 internal class DeviceFile(private val name: String, requestedType: String, internal val picked: Uri? = null) {
     private val extension = name.substringAfterLast('.', "").lowercase()
     private val type = requestedType.substringBefore(';').trim().lowercase().takeUnless {
@@ -33,7 +58,7 @@ internal class DeviceFile(private val name: String, requestedType: String, inter
         extension in setOf("zip", "json") -> "Exports"
         else -> "Documents"
     }
-    val path = Environment.DIRECTORY_DOWNLOADS + "/EXWA/" + folder + "/"
+    val path = Environment.DIRECTORY_DOWNLOADS + "/${MediaDirs.folder}/" + folder + "/"
     val result = if (picked == null) "Saved to Downloads/EXWA/$folder" else "Saved to the selected folder"
 
     // The provider owns the unique URI. Failed writes never publish a partial

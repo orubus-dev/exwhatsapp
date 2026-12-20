@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -40,9 +42,10 @@ internal object DuckProfile{
 }
 
 @Composable
-internal fun DuckPage(draft:String,change:(String)->Unit){
+internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},change:(String)->Unit){
     val context=LocalContext.current
-    var opened by remember{mutableStateOf(false)}
+    var opened by remember(voiceCall){mutableStateOf(voiceCall)}
+    fun close(){ if(voiceCall)endCall() else opened=false }
     val external=LocalUriHandler.current
     fun browser(){runCatching{external.openUri(home)}.onFailure{context.notice("Browser unavailable")}}
     if(!opened){
@@ -69,26 +72,38 @@ internal fun DuckPage(draft:String,change:(String)->Unit){
     var reload by remember{mutableIntStateOf(0)}
     var loading by remember(reload){mutableStateOf(true)}
     var failed by remember(reload){mutableStateOf(false)}
+    var slow by remember(reload){mutableStateOf(false)}
+    LaunchedEffect(reload,loading){
+        slow=false
+        if(loading){
+            kotlinx.coroutines.delay(15000)
+            slow=true
+        }
+    }
     var pending by remember{mutableStateOf<PermissionRequest?>(null)}
     var mic by remember{mutableStateOf(false)}
     var resumed by remember{mutableStateOf(true)}
+    var permissionGranted by remember{mutableStateOf(false)}
     var linkedView by remember{mutableStateOf<WebView?>(null)}
     fun decide(allow:Boolean){
         val request=pending?:return
         pending=null
+        permissionGranted=false
         val current=linkedView?.url?.let(Uri::parse)
-        if(allow && resumed && current!=null && duckTrusted(current) && request.origin.encodedAuthority==current.encodedAuthority){
+        if(allow && resumed && current!=null && duckTrusted(current) && duckTrusted(request.origin) && request.origin.encodedAuthority==current.encodedAuthority){
             mic=true
             request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
         }else request.deny()
     }
-    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){decide(it)}
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME){resumed=true;linkedView?.onResume()}
+    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        if(granted && !resumed && pending!=null)permissionGranted=true else decide(granted)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME){resumed=true;linkedView?.onResume();if(permissionGranted)decide(true)}
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE){resumed=false;linkedView?.onPause()}
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP){decide(false);if(mic){opened=false;mic=false}}
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP){decide(false);if(mic || voiceCall){mic=false;close()}}
     BackHandler{
         val v=linkedView
-        if(v!=null && v.canGoBack())v.goBack() else opened=false
+        if(!voiceCall && !mic && v!=null && v.canGoBack())v.goBack() else close()
     }
     if(pending!=null)AlertDialog(onDismissRequest={decide(false)},title={Text("Voice chat")},
         text={Text("Allow Duck.ai to use your microphone during this session?")},
@@ -120,7 +135,13 @@ internal fun DuckPage(draft:String,change:(String)->Unit){
     }
     Column(Modifier.fillMaxSize()){
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
-        AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={
+        if(loading && slow && !mic){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("Duck.ai is still connecting",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                TextButton(onClick={decide(false);reload++}){Text("Retry")}
+            }
+        }
+        key(view){AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={
             view.apply{
                 settings.apply{
                     javaScriptEnabled=true
@@ -150,10 +171,10 @@ internal fun DuckPage(draft:String,change:(String)->Unit){
                             request.resources.toList()==listOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))pending=request
                         else request.deny()
                     }
-                    override fun onPermissionRequestCanceled(request:PermissionRequest){if(pending===request)pending=null}
+                    override fun onPermissionRequestCanceled(request:PermissionRequest){if(pending===request){pending=null;permissionGranted=false}}
                 }
                 loadUrl(home)
             }
-        })
+        })}
     }
 }

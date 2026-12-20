@@ -51,6 +51,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
     val ctx=LocalContext.current
     val history=remember{mutableStateListOf<UploadEdit>()}
     var marker by remember{mutableStateOf(false)}
+    var brush by remember(uri){mutableStateOf(PhotoBrush.Ink)}
     val redo=remember{mutableStateListOf<UploadEdit>()}
     val latest by rememberUpdatedState(edit)
     var mode by remember{mutableStateOf("")}
@@ -209,18 +210,22 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                     else Image(data.shots.first().asImageBitmap(),null,frame,contentScale=ContentScale.FillBounds)
                     if(trim)CropGuides(edit.cut){update(latest.copy(cut=it))}
                     else {
+                        val obscured=edit.ink.any{it.brush!=PhotoBrush.Ink}
+                        val sample=remember(data,obscured,edit.cut,edit.turns,edit.mirror){
+                            if(!video && obscured)brushSample(data.shots.first(),edit) else null
+                        }
                         Canvas(Modifier.fillMaxSize()){
                             val rendered=if(typing && selected>=0)edit.copy(layers=edit.layers.filterIndexed{i,_->i!=selected}) else edit
-                            paintEdits(drawContext.canvas.nativeCanvas,rendered,size.width.roundToInt(),size.height.roundToInt())
+                            paintEdits(drawContext.canvas.nativeCanvas,rendered,size.width.roundToInt(),size.height.roundToInt(),sample)
                         }
-                        if(draw)Box(Modifier.fillMaxSize().pointerInput(width,color,marker){
+                        if(draw)Box(Modifier.fillMaxSize().pointerInput(width,color,marker,brush){
                             awaitEachGesture{
                                 val start=awaitFirstDown()
                                 val pts=mutableListOf<Pair<Float,Float>>()
                                 val old=latest
                                 fun line(at:Offset){
                                     pts+=at.x/size.width to at.y/size.height
-                                    update(old.copy(ink=old.ink+LineInk(pts.toList(),if(marker)(color and 0xffffff) or 0x66000000 else color,if(marker)width*2.2f else width)))
+                                    update(old.copy(ink=old.ink+LineInk(pts.toList(),if(marker)(color and 0xffffff) or 0x66000000 else color,when{brush!=PhotoBrush.Ink->width*5f;marker->width*2.2f;else->width},brush)))
                                 }
                                 start.consume();line(start.position)
                                 drag(start.id){it.consume();line(it.position)}
@@ -315,7 +320,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                     maxLines=1,overflow=TextOverflow.Ellipsis,color=white,fontSize=12.sp)
             }
         }
-        if(draw || typing)Spectrum(Modifier.align(Alignment.CenterEnd).padding(end=8.dp).fillMaxHeight(.52f)){color=it}
+        if((draw && brush==PhotoBrush.Ink) || typing)Spectrum(Modifier.align(Alignment.CenterEnd).padding(end=8.dp).fillMaxHeight(.52f)){color=it}
         if(typing){
             val focus=remember{androidx.compose.ui.focus.FocusRequester()}
             LaunchedEffect(Unit){focus.requestFocus()}
@@ -331,7 +336,19 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                 Text("Aa",Modifier.padding(3.dp).clip(CircleShape).background(if(i==style.font)white else glass)
                     .clickable{style=style.copy(font=i)}.padding(9.dp),color=if(i==style.font)Color.Black else white,fontFamily=FontFamily(face(i)),fontSize=16.sp)
             }
-            if(draw)Tool(Icons.Default.BorderColor,"Highlighter",marker){marker=!marker}
+            if(draw){
+                Tool(Icons.Default.BorderColor,"Highlighter",marker){brush=PhotoBrush.Ink;marker=!marker}
+                if(!video){
+                    Tool(Icons.Default.GridOn,"Pixelate",brush==PhotoBrush.Pixelate){
+                        brush=if(brush==PhotoBrush.Pixelate)PhotoBrush.Ink else PhotoBrush.Pixelate
+                        marker=false
+                    }
+                    Tool(Icons.Default.BlurOn,"Blur",brush==PhotoBrush.Blur){
+                        brush=if(brush==PhotoBrush.Blur)PhotoBrush.Ink else PhotoBrush.Blur
+                        marker=false
+                    }
+                }
+            }
             if(draw)for(v in listOf(.006f,.014f,.034f)){
                 Box(Modifier.padding(horizontal=18.dp).size(42.dp).clip(CircleShape).background(if(width==v)white else glass)
                     .clickable{width=v},contentAlignment=Alignment.Center){

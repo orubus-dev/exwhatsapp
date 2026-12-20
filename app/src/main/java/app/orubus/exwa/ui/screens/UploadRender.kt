@@ -21,7 +21,9 @@ internal data class Cut(val left:Float=0f,val top:Float=0f,val right:Float=1f,va
     val width get()=right-left
     val height get()=bottom-top
 }
-internal data class LineInk(val points:List<Pair<Float,Float>>,val color:Int,val width:Float)
+internal enum class PhotoBrush { Ink, Pixelate, Blur }
+internal data class LineInk(val points:List<Pair<Float,Float>>,val color:Int,val width:Float,
+    val brush:PhotoBrush=PhotoBrush.Ink)
 internal data class Decal(val text:String="",val sticker:Bitmap?=null,val x:Float=.5f,val y:Float=.5f,
     val scale:Float=1f,val angle:Float=0f,val color:Int=Color.WHITE,val font:Int=0,val align:Int=1,val backing:Int=0)
 internal data class TrackPick(val uri:Uri,val title:String,val artist:String,val genre:String,val length:Long,val offset:Long=0)
@@ -36,13 +38,42 @@ internal data class UploadEdit(val cut:Cut=Cut(),val turns:Int=0,val ink:List<Li
 internal val faceNames=listOf("sans-serif","serif","cursive","sans-serif-medium","serif","sans-serif-black","monospace","sans-serif-condensed")
 internal fun face(i:Int)=Typeface.create(faceNames[i],if(i>=4)Typeface.BOLD else Typeface.NORMAL)
 
-internal fun paintEdits(c:Canvas,edit:UploadEdit,w:Int,h:Int){
+// Sample the same upright crop for both the preview and the published photo.
+// Bound working memory independently of the original camera resolution.
+internal fun brushSample(input:Bitmap,edit:UploadEdit):Bitmap {
+    val ratio=edit.ratio(input.width.toFloat()/input.height)
+    val w=(48*ratio).roundToInt().coerceIn(1,48)
+    val h=(48/ratio).roundToInt().coerceIn(1,48)
+    val bitmap=Bitmap.createBitmap(w*4,h*4,Bitmap.Config.ARGB_8888)
+    val c=Canvas(bitmap)
+    c.translate(w*2f,h*2f)
+    c.rotate(90f*edit.turns)
+    val rw=if(edit.turns%2==0)w else h
+    val rh=if(edit.turns%2==0)h else w
+    c.scale((if(edit.mirror)-1f else 1f)*4*rw/(edit.cut.width*input.width),4f*rh/(edit.cut.height*input.height))
+    c.drawBitmap(input,-input.width*(edit.cut.left+edit.cut.right)/2,
+        -input.height*(edit.cut.top+edit.cut.bottom)/2,Paint(Paint.FILTER_BITMAP_FLAG))
+    val mid=Bitmap.createScaledBitmap(bitmap,w*2,h*2,true)
+    bitmap.recycle()
+    return Bitmap.createScaledBitmap(mid,w,h,true).also{mid.recycle()}
+}
+
+internal fun paintEdits(c:Canvas,edit:UploadEdit,w:Int,h:Int,sample:Bitmap?=null){
     val unit=min(w,h).toFloat()
     val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     for(line in edit.ink){
         val points=line.points
         if(points.isEmpty())continue
-        p.color=line.color;p.style=Paint.Style.STROKE;p.strokeWidth=unit*line.width
+        val filtered=line.brush!=PhotoBrush.Ink
+        p.shader=if(filtered){
+            val texture=requireNotNull(sample)
+            BitmapShader(texture,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP).apply{
+                setLocalMatrix(Matrix().apply{setScale(w.toFloat()/texture.width,h.toFloat()/texture.height)})
+            }
+        }else null
+        p.isFilterBitmap=line.brush!=PhotoBrush.Pixelate
+        p.color=if(filtered)Color.WHITE else line.color
+        p.style=Paint.Style.STROKE;p.strokeWidth=unit*line.width
         p.strokeCap=Paint.Cap.ROUND;p.strokeJoin=Paint.Join.ROUND
         if(points.size==1)c.drawPoint(points[0].first*w,points[0].second*h,p)
         else {
@@ -51,6 +82,8 @@ internal fun paintEdits(c:Canvas,edit:UploadEdit,w:Int,h:Int){
             c.drawPath(path,p)
         }
     }
+    p.shader=null
+    p.isFilterBitmap=true
     p.style=Paint.Style.FILL
     for(d in edit.layers){
         c.save()
@@ -103,7 +136,8 @@ internal fun applyPhoto(input:Bitmap,edit:UploadEdit):Bitmap {
     if(edit.mirror)c.scale(-1f,1f)
     c.drawBitmap(input,-sw*crop.left-w*.5f,-sh*crop.top-h*.5f,Paint(Paint.FILTER_BITMAP_FLAG))
     c.restore()
-    paintEdits(c,edit,out.width,out.height)
+    val sample=if(edit.ink.any{it.brush!=PhotoBrush.Ink})brushSample(input,edit) else null
+    try{paintEdits(c,edit,out.width,out.height,sample)}finally{sample?.recycle()}
     return out
 }
 

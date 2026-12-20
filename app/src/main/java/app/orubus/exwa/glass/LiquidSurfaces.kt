@@ -1,0 +1,78 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package app.orubus.exwa.glass
+
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.dp
+
+// Put the lens under the Material surface so only the backdrop is filtered.
+// Preserve Material focus handling, dismiss gestures, semantics and insets.
+@Composable
+internal fun Modifier.liquidLens(shape: Shape, base: Color): Modifier =
+    if (LocalLiquidMode.current) glassPanel(shape, dark = base.luminance() < .45f,
+        intensity = .86f, blur = 16.dp, edgeWidth = 10.dp, distort = 5.dp)
+    else this
+
+@Composable
+internal fun liquidTint(base: Color): Color = when {
+    !LocalLiquidMode.current -> base
+    LocalExwaGlass.current == null -> base.copy(alpha = .96f)
+    base.luminance() < .45f -> base.copy(alpha = .76f)
+    else -> base.copy(alpha = .81f)
+}
+
+@Composable
+internal fun LiquidAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    containerColor: Color = AlertDialogDefaults.containerColor,
+    titleContentColor: Color = AlertDialogDefaults.titleContentColor,
+    textContentColor: Color = AlertDialogDefaults.textContentColor
+) {
+    val shape = AlertDialogDefaults.shape
+    AlertDialog(onDismissRequest = onDismissRequest, confirmButton = confirmButton,
+        modifier = Modifier.liquidLens(shape, containerColor), shape = shape,
+        dismissButton = dismissButton, icon = icon, title = title, text = text,
+        containerColor = liquidTint(containerColor), titleContentColor = titleContentColor,
+        textContentColor = textContentColor)
+}
+
+@Composable
+internal fun LiquidDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    offset: DpOffset = DpOffset.Zero,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val base = MaterialTheme.colorScheme.surfaceContainer
+    val shape = if (LocalLiquidMode.current) RoundedCornerShape(20.dp) else MenuDefaults.shape
+    DropdownMenu(expanded, onDismissRequest, modifier = Modifier.liquidLens(shape, base),
+        offset = offset, shape = shape, containerColor = liquidTint(base), content = content)
+}
+
+@Composable
+internal fun LiquidModalBottomSheet(
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState = rememberModalBottomSheetState(),
+    shape: Shape = BottomSheetDefaults.ExpandedShape,
+    containerColor: Color = BottomSheetDefaults.ContainerColor,
+    contentColor: Color = contentColorFor(containerColor),
+    dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
+    content: @Composable ColumnScope.() -> Unit
+) {
+    ModalBottomSheet(onDismissRequest, modifier = Modifier.liquidLens(shape, containerColor),
+        sheetState = sheetState, shape = shape, containerColor = liquidTint(containerColor),
+        contentColor = contentColor, dragHandle = dragHandle, content = content)
+}

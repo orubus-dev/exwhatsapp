@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
+
 import app.orubus.exwa.data.rememberDeviceSave
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -425,7 +427,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                             }
                             if(draft.isNotBlank())RoundAction("Send reply",Icons.Default.Send,Color(0xff25d366),Color.Black){send(draft)}
                             else Box(if(recording)Modifier.fillMaxWidth() else Modifier.size(42.dp).background(Color(0xff25d366),CircleShape)){
-                                VoiceRecorder(peer,Color(0xff25d366),{recording=it},false,
+                                VoiceRecorder(peer,Color(0xff25d366),{recording=it},false,reply=m,
                                     onSent={recording=false;collapse()},onError={ctx.notice(it)})
                             }
                         }

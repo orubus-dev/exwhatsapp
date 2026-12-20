@@ -27,6 +27,29 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import android.graphics.BitmapFactory
 
+// Decode upright from RAM without writing the user's one-use media to a cache.
+internal fun decodeProtectedPhoto(bytes:ByteArray):android.graphics.Bitmap {
+    val bound=3072
+    if(android.os.Build.VERSION.SDK_INT>=28){
+        val source=android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+        return android.graphics.ImageDecoder.decodeBitmap(source){decoder,info,_->
+            decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            val size=info.size
+            val longest=maxOf(size.width,size.height)
+            if(longest>bound)decoder.setTargetSize(
+                (size.width.toLong()*bound/longest).toInt().coerceAtLeast(1),
+                (size.height.toLong()*bound/longest).toInt().coerceAtLeast(1))
+        }
+    }
+    val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+    BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
+    require(opts.outWidth>0 && opts.outHeight>0)
+    opts.inSampleSize=1
+    while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>bound)opts.inSampleSize*=2
+    opts.inJustDecodeBounds=false
+    return requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts))
+}
+
 @Composable
 internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
     if(photo.fromMe || photo.deleted || !photo.viewOnce)return
@@ -34,11 +57,13 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
     var clip by remember(photo.id){mutableStateOf<ByteArray?>(null)}
     DisposableEffect(photo.id){onDispose{clip?.fill(0)}}
     var failure by remember(photo.id){mutableStateOf("")}
+    var retryable by remember(photo.id){mutableStateOf(false)}
+    var attempt by remember(photo.id){mutableIntStateOf(0)}
     val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE,owner){close()}
     MediaWindow(close){
         Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding(),contentAlignment=Alignment.Center){
-            LaunchedEffect(photo.id){
+            LaunchedEffect(photo.id,attempt){
                 try{
                     if(runCatching{JSONObject(photo.meta).optString("protectedKind")}.getOrNull()=="unsupported"){
                         failure="This type of view-once attachment isn’t supported on this device."
@@ -46,8 +71,12 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
                     }
                     val answer=CoreBus.request("photo.open",JSONObject().put("chatId",photo.chatId).put("id",photo.id))
                     if(!answer.optBoolean("ok")){
-                        failure=if(answer.optString("error")=="Photo unavailable")"This attachment has expired, was opened, or wasn’t delivered to this device."
-                            else "Couldn’t load the attachment. Check your connection and try again."
+                        retryable=answer.optString("error")=="Download failed"
+                        failure=when(answer.optString("error")){
+                            "Photo unavailable"->"This attachment has expired, was opened, or wasn’t delivered to this device."
+                            "Unsupported media","Invalid photo"->"This attachment is damaged or unsupported."
+                            else->"Couldn’t load the attachment. Check your connection and try again."
+                        }
                         return@LaunchedEffect
                     }
                     opened()
@@ -60,13 +89,7 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
                     image=withContext(Dispatchers.Default){
                         val bytes=android.util.Base64.decode(answer.getJSONObject("result").getString("photo"),android.util.Base64.DEFAULT)
                         try{
-                            val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                            BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
-                            require(opts.outWidth>0 && opts.outHeight>0)
-                            opts.inSampleSize=1
-                            while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>3072)opts.inSampleSize*=2
-                            opts.inJustDecodeBounds=false
-                            requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts))
+                            decodeProtectedPhoto(bytes)
                         }finally{bytes.fill(0)}
                     }
                 }catch(e:CancellationException){throw e}
@@ -76,7 +99,10 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
             when{
                 clip!=null->ProtectedVideo(requireNotNull(clip),close){failure="This video could not be played.";clip?.fill(0);clip=null}
                 bitmap!=null->Image(bitmap.asImageBitmap(),"View once photo",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                failure.isNotEmpty()->Text(failure,Modifier.padding(30.dp),color=Color.White,textAlign=TextAlign.Center)
+                failure.isNotEmpty()->Column(horizontalAlignment=Alignment.CenterHorizontally){
+                    Text(failure,Modifier.padding(30.dp),color=Color.White,textAlign=TextAlign.Center)
+                    if(retryable)Button(onClick={failure="";retryable=false;attempt++}){Text("Retry download")}
+                }
                 else->CircularProgressIndicator(color=Color.White)
             }
             IconButton(onClick=close,modifier=Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(.55f),CircleShape)){

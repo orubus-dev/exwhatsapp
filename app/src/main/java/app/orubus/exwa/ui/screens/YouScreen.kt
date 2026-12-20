@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import app.orubus.exwa.ui.theme.CollectionStyle
 import app.orubus.exwa.ui.theme.LocalCollection
 import androidx.compose.material.icons.filled.Check
@@ -110,7 +112,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     var otaBusy by remember { mutableStateOf(false) }
     var offer by remember { mutableStateOf<OtaManager.Manifest?>(null) }
     offer?.let { update ->
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { offer = null },
             title = { Text("Update to ${update.version}?") },
             text = { androidx.compose.foundation.lazy.LazyColumn {
@@ -237,7 +239,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     }
 
         if (logoutAsk) {
-                androidx.compose.material3.AlertDialog(
+                AlertDialog(
                     onDismissRequest = { logoutAsk = false },
                     title = { Text("Log out of this account?") },
                     text = {
@@ -852,7 +854,7 @@ private fun TypePicker(label:String,value:String,default:String,select:(String)-
     InfoCard{
         CardRow(Icons.Filled.FormatSize,label,subtitle=value.ifBlank{default}){choosing=true}
     }
-    if(choosing)androidx.compose.material3.AlertDialog(onDismissRequest={choosing=false},title={Text(label)},
+    if(choosing)AlertDialog(onDismissRequest={choosing=false},title={Text(label)},
         confirmButton={androidx.compose.material3.TextButton(onClick={choosing=false}){Text("Done")}},
         text={LazyColumn(Modifier.heightIn(max=410.dp)){
             val keys=app.orubus.exwa.ui.theme.families.keys.toList()

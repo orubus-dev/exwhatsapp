@@ -1,5 +1,10 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.liquidLens
+import app.orubus.exwa.glass.liquidTint
+
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import androidx.compose.foundation.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
@@ -131,16 +136,22 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
     var phase by remember {mutableStateOf("Getting ready…")}
     var connected by remember {mutableStateOf(false)}
     var elapsed by remember {mutableIntStateOf(0)}
+    var connectedAt by remember {mutableLongStateOf(0L)}
+    var interrupted by remember {mutableStateOf(false)}
     var remote by remember {mutableStateOf<VideoTrack?>(null)}
     var local by remember {mutableStateOf<VideoTrack?>(null)}
     val close by rememberUpdatedState(finish)
     val peer=remember {
         DirectPeer(ctx,item.video,state={s->
             when(s) {
-                PeerConnectionState.CONNECTED->{connected=true;phase="Connected"}
+                PeerConnectionState.CONNECTED->{
+                    if(connectedAt==0L)connectedAt=android.os.SystemClock.elapsedRealtime()
+                    connected=true
+                    phase="Connected"
+                }
                 PeerConnectionState.CONNECTING->phase="Connecting…"
                 PeerConnectionState.DISCONNECTED->{connected=false;phase="Reconnecting…"}
-                PeerConnectionState.FAILED->close(null,"Direct connection failed. Try another network.")
+                PeerConnectionState.FAILED->close(if(sent)"end" else null,"Direct connection failed. Try another network.")
                 else->Unit
             }
         },onRemote={remote=it})
@@ -151,7 +162,26 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
             accepted=true
         else ctx.notice("Allow microphone access"+if(item.video)" and camera access to call." else " to call.")
     }
-    fun hangup()=close(if(sent)"end" else null,null)
+    fun hangup()=close(if(sent)"end" else if(item.incoming!=null)"decline" else null,null)
+    var focusHeld by remember {mutableStateOf(false)}
+    val focus=remember {
+        android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener({change->
+                if(focusHeld)when(change){
+                    AudioManager.AUDIOFOCUS_LOSS->hangup()
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK->{
+                        interrupted=true
+                        muted=true
+                        peer.muted(true)
+                        if(item.video && camera){camera=false;peer.camera(false)}
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN->interrupted=false
+                }
+            },android.os.Handler(android.os.Looper.getMainLooper())).build()
+    }
     DisposableEffect(lifecycle){
         val watcher=LifecycleEventObserver {_,event->
             if(event==Lifecycle.Event.ON_STOP && accepted)hangup()
@@ -159,6 +189,10 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
         lifecycle.addObserver(watcher)
         onDispose {
             lifecycle.removeObserver(watcher)
+            if(focusHeld){
+                focusHeld=false
+                runCatching{ audio.abandonAudioFocusRequest(focus) }
+            }
             if(accepted) {
                 runCatching {
                     if(android.os.Build.VERSION.SDK_INT>=31) {
@@ -172,7 +206,7 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
     }
     LaunchedEffect(Unit) {
         CoreBus.events.collect {ev->
-            if(ev.optString("event")!="message.new")return@collect
+            if(ev.optString("event")!="message.new"){return@collect}
             val d=ev.optJSONObject("data") ?: return@collect
             if(d.optString("chatId")!=item.chat)return@collect
             val event=CallWire.message(d) ?:return@collect
@@ -188,14 +222,17 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
         }
     }
     LaunchedEffect(connected) {
-        if(connected)while(isActive){delay(1000);elapsed++}
+        if(connected)while(isActive){
+            elapsed=((android.os.SystemClock.elapsedRealtime()-connectedAt)/1000L).coerceAtLeast(0).toInt()
+            delay(500)
+        }
         else {
-            delay(if(elapsed>0)15000 else (item.expires-System.currentTimeMillis()).coerceIn(0L,75000L))
+            delay(if(connectedAt>0)15000 else (item.expires-System.currentTimeMillis()).coerceIn(0L,75000L))
             if(!connected)close(if(sent)"end" else null,"Call timed out")
         }
     }
     if(!accepted) {
-        AlertDialog(onDismissRequest={close(null,null)},
+        AlertDialog(onDismissRequest={hangup()},
             title={Text((if(item.incoming==null)"Call " else "Incoming call from ")+item.name)},
             text={Text((if(item.video)"Video" else "Voice")+" · Both people need updated exwa. Keep the app open. Setup messages can appear in WhatsApp. The other caller and Google’s connection service can see your IP address.")},
             confirmButton={TextButton(enabled=!asking,onClick={
@@ -209,6 +246,11 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
     }
     LaunchedEffect(Unit) {
         try {
+            focusHeld=audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            if(!focusHeld){
+                close(if(item.incoming!=null)"decline" else null,"Audio is in use. Try again after the other call ends.")
+                return@LaunchedEffect
+            }
             audio.mode=AudioManager.MODE_IN_COMMUNICATION
             if(oldRoute?.type in listOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,android.media.AudioDeviceInfo.TYPE_BLE_HEADSET)){
                 bluetooth=true
@@ -237,7 +279,7 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Text(item.name,style=MaterialTheme.typography.headlineSmall,maxLines=2)
-                Text(if(connected)"%02d:%02d".format(elapsed/60,elapsed%60) else phase)
+                Text(if(interrupted)"Audio interrupted · Microphone muted" else if(connected)"%02d:%02d".format(elapsed/60,elapsed%60) else phase)
                 Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                     if(remote==null)Icon(if(item.video)Icons.Filled.Videocam else Icons.Filled.Phone,null,Modifier.size(74.dp))
                     remote?.let{Feed(peer,it,false,Modifier.fillMaxSize())}
@@ -245,7 +287,7 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
                     if(local!=null || (!item.video && sent)){
-                    CallControl(if(muted)"Unmute" else "Mute",if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,muted){muted=!muted;peer.muted(muted)}
+                    CallControl(if(muted)"Unmute" else "Mute",if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,muted){if(!interrupted){muted=!muted;peer.muted(muted)}}
                     CallControl(if(speaker)"Earpiece" else "Speaker",if(speaker)Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,speaker){
                         if(route(false,!speaker)){speaker=!speaker;bluetooth=false}
                         else ctx.notice("Audio route unavailable.")
@@ -256,7 +298,7 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
                     }
                     }
                     if(item.video && local!=null){
-                        CallControl(if(camera)"Video off" else "Video on",if(camera)Icons.Filled.Videocam else Icons.Filled.VideocamOff,!camera){camera=!camera;peer.camera(camera)}
+                        CallControl(if(camera)"Video off" else "Video on",if(camera)Icons.Filled.Videocam else Icons.Filled.VideocamOff,!camera){if(!interrupted){camera=!camera;peer.camera(camera)}}
                         if(camera)CallControl("Flip",Icons.Filled.FlipCameraIos,false){peer.flip()}
                     }
                 }
@@ -289,7 +331,7 @@ private fun CallControl(label:String,icon:androidx.compose.ui.graphics.vector.Im
     val cs=MaterialTheme.colorScheme
     Column(Modifier.widthIn(min=72.dp).clickable(onClick=action).padding(horizontal=5.dp),
         horizontalAlignment=Alignment.CenterHorizontally){
-        Icon(icon,null,Modifier.size(52.dp).background(if(active)cs.onSurface else cs.surfaceVariant,CircleShape).padding(13.dp),
+        Icon(icon,null,Modifier.size(52.dp).liquidLens(CircleShape,cs.surfaceVariant).background(if(active)cs.onSurface else liquidTint(cs.surfaceVariant),CircleShape).padding(13.dp),
             tint=if(active)cs.surface else cs.onSurfaceVariant)
         Text(label,fontSize=13.sp)
     }

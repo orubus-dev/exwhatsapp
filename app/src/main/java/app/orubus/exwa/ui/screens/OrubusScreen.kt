@@ -1,5 +1,9 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
+
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -237,27 +241,21 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     val acknowledged=opts?.on("deviceNotice")==true
     if(enabled && plugin && !acknowledged){
         AlertDialog(onDismissRequest=back,title={Text("Orubus AI on this device")},
-            text={Text("AI can make mistakes. The Duck AI plugin sends your prompts and selected photos to its service. Voice sends recognized text. Generated images stay in this session unless you save them.")},
+            text={Text("AI can make mistakes. The Duck AI plugin sends your prompts and selected photos to its service. Voice chat shares microphone audio with Duck.ai after you allow it. Generated images stay in this session unless you save them.")},
             confirmButton={TextButton(onClick={scope.launch{prefs.option("deviceNotice",true);prefs.option("aiNoticeSeen",true)}}){Text("Continue")}},
             dismissButton={TextButton(onClick=back){Text("Cancel")}})
         return
     }
-    if(voice && enabled && guest && ready){
-        DisposableEffect(client){onDispose{client.close()}}
-        OrubusVoice({voice=false}){spoken->
-            val prompt=guestPrompt(spoken,history,opts?.on("guestContext")==true)
-            val answer=if(plugin)OrubusPlugin.ask(requireNotNull(activity),AiTask.Chat,prompt,model.id,null,owner).text else client.send(prompt)
-            canRegenerate=false
-            history.add(Turn(true,spoken))
-            history.add(Turn(false,answer))
-            if(keep){
-                val turns=history.takeLast(60).map{it.mine to it.text}
-                val account=owner
-                try{withContext(Dispatchers.IO){storage.saveGuestHistory(account,turns)}}
-                catch(e:CancellationException){throw e}
-                catch(_:Exception){error="Voice reply received. Couldn’t save local history."}
+    if(voice && enabled && ready){
+        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("Orubus voice",style=MaterialTheme.typography.titleMedium)
+                    Text("Start voice chat in Duck.ai below",style=MaterialTheme.typography.bodySmall)
+                }
+                TextButton(onClick={voice=false}){Text("End",color=MaterialTheme.colorScheme.error)}
             }
-            answer
+            DuckPage("",voiceCall=true,endCall={voice=false}){}
         }
         return
     }
@@ -281,8 +279,8 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             Text(if(busy)"Thinking…" else "Orubus AI",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
             if(history.isNotEmpty() && opts?.on("guestRoute",default=true)==true)
                 TextButton(enabled=!busy,onClick={erase=true}){Text("Clear")}
-            if(enabled && guest && ready)IconButton(enabled=!busy,onClick={voice=true}){
-                Icon(Icons.Filled.Mic,"Talk to Orubus")
+            if(enabled && ready)IconButton(enabled=!busy,onClick={voice=true}){
+                Icon(Icons.Filled.Mic,"Start Orubus voice with Duck.ai")
             }
             IconButton(enabled=!busy,onClick={settings=true}){Icon(Icons.Filled.Settings,"AI settings")}
             FlyingFace(busy,speaking)

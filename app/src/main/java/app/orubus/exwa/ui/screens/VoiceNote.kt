@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import app.orubus.exwa.data.Uploads
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -115,13 +117,33 @@ internal fun VoicePlayer(color:Color,seconds:Int,key:String="",onPlay:()->Unit={
     }
 }
 
+internal fun voicePayload(chat:String, seconds:Int, quote:app.orubus.exwa.data.Message?, own:String):JSONObject {
+    val payload=JSONObject().put("kind","voice").put("seconds",seconds).put("mime","audio/ogg; codecs=opus")
+    if(quote==null)return payload
+    val story=quote.chatId=="status@broadcast" && quote.kind=="status" && !quote.fromMe
+    require((quote.chatId==chat || story) && quote.id.isNotBlank() && !quote.deleted && !quote.viewOnce)
+    if(story){
+        require(System.currentTimeMillis()-quote.ts in 0L until 86400000L)
+        return payload.put("quoteId",quote.id).put("quoteAuthor",chat)
+    }
+    val author=if(quote.fromMe){
+        val number=own.substringBefore('@').substringBefore(':').filter{it.isDigit()}
+        require(number.isNotEmpty())
+        "$number@s.whatsapp.net"
+    }else quote.sender.ifBlank{chat}
+    require(author.endsWith("@s.whatsapp.net") || author.endsWith("@lid"))
+    return payload.put("quoteId",quote.id).put("quoteAuthor",author)
+}
+
 @Suppress("DEPRECATION")
 @Composable
-internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Unit, shareRecording:Boolean, onClip:((OpusNote.Clip)->Unit)?=null, onSent: () -> Unit, onError: (String) -> Unit) {
+internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Unit, shareRecording:Boolean, reply:app.orubus.exwa.data.Message?=null, ownNumber:String="", onClip:((OpusNote.Clip)->Unit)?=null, onSent: () -> Unit, onError: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var file by remember { mutableStateOf<File?>(null) }
+    var target by remember(chat) { mutableStateOf<app.orubus.exwa.data.Message?>(null) }
+    val currentTarget by rememberUpdatedState(reply)
     var started by remember { mutableLongStateOf(0) }
     var duration by remember { mutableIntStateOf(0) }
     var sending by remember { mutableStateOf(false) }
@@ -161,6 +183,7 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
         }
         try {
             val temp = File.createTempFile("voice-", ".ogg",ctx.cacheDir)
+            target = currentTarget
             file = temp
             val mic = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else MediaRecorder()
             recorder = mic
@@ -211,7 +234,7 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
     androidx.activity.compose.BackHandler(enabled=file!=null){
         if(!sending){if(recorder!=null)finish() else askDiscard=true}
     }
-    if(askDiscard) androidx.compose.material3.AlertDialog(
+    if(askDiscard) AlertDialog(
         onDismissRequest={askDiscard=false},
         title={Text("Discard voice note?")},
         text={Text("This recording hasn’t been sent.")},
@@ -304,7 +327,7 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
                                 val clip=try { OpusNote.normalize(note.readBytes()) } catch (_:Exception) {
                                     return@withContext JSONObject().put("error","Invalid recording")
                                 }
-                                val p=JSONObject().put("kind","voice").put("seconds",clip.seconds).put("mime","audio/ogg; codecs=opus")
+                                val p=voicePayload(chat,clip.seconds,target,ownNumber)
                                 val staged=Uploads.fresh(ctx,p)
                                 try {staged.writeBytes(clip.data);Uploads.queue(ctx,chat,p)}
                                 catch(e:Exception){staged.delete();throw e}

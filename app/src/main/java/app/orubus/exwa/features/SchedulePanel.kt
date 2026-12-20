@@ -1,5 +1,7 @@
 package app.orubus.exwa.features
 
+import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState

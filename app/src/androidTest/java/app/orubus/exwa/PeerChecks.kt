@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Two real local RTC peers using the offline emulator's silent audio source,
  * generated video frames and host ICE candidates. No contacts or network calls. */
-internal suspend fun peerCheck(ctx:Context,video:Boolean)=withContext(Dispatchers.Main) {
+internal suspend fun peerCheck(ctx:Context,video:Boolean,silentDevice:Boolean=false)=withContext(Dispatchers.Main) {
     val connected=mutableSetOf<Int>()
     val frames=AtomicInteger()
     val peers=(1..2).map {n->
@@ -50,13 +50,17 @@ internal suspend fun peerCheck(ctx:Context,video:Boolean)=withContext(Dispatcher
         } finally { CallInbox.dismiss(ctx,id) }
         b.remote(false,signal.sdp)
         val answer=CallWire("answer",id,video,b.describe(true))
+        check(answer.sdp.contains("m=audio ") && signal.sdp.contains("m=audio "))
         a.remote(true,requireNotNull(CallWire.decode(answer.encode())).sdp)
         withTimeout(16000L){
-            val expected=if(video)setOf("audio","video") else setOf("audio")
+            val expected=buildSet {
+                if(!silentDevice)add("audio")
+                if(video)add("video")
+            }
             while(true) {
                 if(video)peers.forEach {it.testFrame()}
                 delay(100)
-                if(connected.size==2 && peers.all {it.testInbound().containsAll(expected)} &&
+                if(connected.size==2 && (expected.isEmpty() || peers.all {it.testInbound().containsAll(expected)}) &&
                     (!video || frames.get()>1))break
             }
         }
