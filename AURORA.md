@@ -1,4 +1,31 @@
-# EXWA 0.3.25 • development ledger
+# EXWA 0.3.25.1 • development ledger
+
+## Keepsakes follow-up
+
+The installed iOS-style chat showed a padded unread label. The 11.43.41 reference has a full-width band, numeric count and subtle header outlines. The count now comes from the same unread query as the boundary ID. The initial snapshot stays stable while later reads are acknowledged.
+
+All explicit file exports use one destination helper. Modern Android publishes through MediaStore Downloads after a successful write. The Android document picker remains available on API 26–28. Save to device creates a shared copy. Automatic sticker imports, caches, private drafts, account state and protected media remain separate. Existing files are never migrated implicitly.
+
+| Destination inside Downloads/EXWA | Save action |
+|---|---|
+| Photos, Videos | Chat viewer downloads, edited photos, video conversions, sound clips |
+| Audio, Voice notes | Audio, voice recordings, WAV conversion |
+| Status | Eligible Status media saved while the post is available |
+| Stickers | Manual WebP export from a sticker or its editor |
+| Orubus | Generated image downloads |
+| Documents | Saved text and other documents |
+| Exports | ZIP downloads and explicit chat JSON copies |
+
+## Build 65 verification
+
+The Samsung SM-S947U received 0.3.25.1-debug in place over Lab 64. Checksum verified on the installed APK. Both linked identity markers and original database files were retained, the same active account opened, both engine processes started and no EXWA crash was recorded during launch. The production package was left alone.
+
+- APK SHA-256 `81afe094f54f1075d7ff26258cec89ec58e70044fbac972d4a7f9bebfbfcee8d`
+- Gradle assembly and lint passed, zero errors and 57 warnings. No app JVM unit sources were present.
+- The isolated device suite returned 126 passing results. The unread test covered zero, one and seven visible unread messages. Device storage tests verified duplicate-name handling, byte-for-byte text readback, image dimensions after PNG decoding, path validation, cleanup after a failed write and deletion of temporary fixtures. Downloads/EXWA was visible to the Android file manager.
+- Device storage on Android 8–9, all editor and MIME combinations, and individual app-specific save buttons still need interactive acceptance. App-only favorites and preferences are intentionally private. No user conversations or protected media were exported during testing.
+
+## Aurora base update
 
 Each section tracks the requested behavior as a group. The evidence column distinguishes tests of individual changes from verification of the entire group. Unlisted checks remain pending.
 

@@ -1,3 +1,11 @@
+# exwa 0.3.25.1 — Aurora • Keepsakes
+
+- **Save to device** puts a copy in **My Files → Downloads → EXWA** on Android 10 and later. The confirmation names the destination folder. Android 8 and 9 still ask where to save through Files.
+- **One folder for both accounts** keeps photos, videos, documents, audio, voice notes, stickers, Status media, Orubus images and exports in their own subfolders. Existing files stay where they were. These public copies remain on the phone after you delete a chat.
+- **Stickers** have a separate Save to device action in the sticker menu and editor. Adding to Favorites or an app pack keeps the sticker inside EXWA.
+- **Conversation export** still supports Android sharing. Choose Save export to device for a local JSON copy. Keep it private because it contains readable messages.
+- **iOS chat layout** has a full-width unread strip with a frozen count from when you opened the chat, plus outlined header controls. Read tracking continues while you scroll.
+
 # exwa 0.3.25 — Aurora Lab
 
 - **Recovery** — Refresh from Diagnostics to reconnect the active account and redraw the app. This keeps local conversations, preferences, media and account links intact. Review reports before sharing them.
