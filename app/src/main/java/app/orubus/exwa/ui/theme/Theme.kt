@@ -100,6 +100,7 @@ fun Accent.onPaper(): Color = if (isMono) Duo.Ink else primary
 @Composable
 fun ExwaTheme(
     accent: Accent = Accent.WHATSAPP,
+    typeName:String="",
     ios: Boolean = false,
     style: CollectionStyle? = null,
     darkMode: String = "dark", // system | dark | light
@@ -150,7 +151,7 @@ fun ExwaTheme(
     androidx.compose.runtime.CompositionLocalProvider(
         LocalCollection provides style, LocalPal provides palette
     ) {
-        MaterialTheme(colorScheme = tinted) {
+        MaterialTheme(colorScheme = tinted, typography=androidx.compose.runtime.remember(typeName){typography(typeName)}) {
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.material3.LocalContentColor provides tinted.onBackground,
                 content = content

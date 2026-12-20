@@ -56,22 +56,18 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
     LaunchedEffect(retry) {
         loading=true
         failed=false
-        runCatching {
-            val res = withContext(Dispatchers.IO) {
-                CoreBus.request("calls.list", JSONObject())
-            }
-            val arr = res.optJSONObject("result")?.optJSONArray("calls")
-            calls=Json.messages(requireNotNull(arr))
-        }.onFailure {if(it is kotlinx.coroutines.CancellationException)throw it else failed=true}
         suspend fun refresh() {
-            val direct=runCatching{history.directLog()}.onFailure {
-                if(it is kotlinx.coroutines.CancellationException)throw it else failed=true
-            }.getOrDefault(emptyList())
-            calls=(direct+calls).distinctBy{it.chatId to it.id}.sortedByDescending{it.ts}
+            try {
+                val cached=history.cachedCalls()
+                val direct=history.directLog()
+                calls=(direct+cached).distinctBy{it.chatId to it.id}.sortedByDescending{it.ts}
+                failed=false
+            }catch(_:android.database.sqlite.SQLiteException){failed=true}
         }
         refresh()
         loading=false
         CoreBus.events.collect { ev ->
+            if(ev.optString("event") in setOf("socket.opened","history.progress"))refresh()
             if (ev.optString("event") == "message.new") {
                 val data = ev.optJSONObject("data") ?: return@collect
                 if(data.optString("body").startsWith(app.orubus.exwa.call.CallWire.PREFIX))refresh()
@@ -113,7 +109,7 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
             Text("Couldn’t refresh all calls · Retry")
         }
         if (shown.isEmpty()) {
-            if(!failed)EmptyState(if(loading)"Loading calls…" else if(filter==0)"No recent calls" else "No calls in this filter")
+            if(loading)LoadingRows("Calls") else if(!failed)EmptyState(if(filter==0)"No recent calls" else "No calls in this filter")
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
                 items(shown, key = { it.chatId+"|"+it.id }) { call ->

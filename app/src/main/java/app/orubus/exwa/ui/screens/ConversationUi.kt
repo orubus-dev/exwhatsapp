@@ -148,6 +148,18 @@ internal fun NewConversation(chats:List<Chat>, options:ExwaPrefs.Options,close:(
                     (query.any(Char::isDigit) && it.third.contains(query.filter(Char::isDigit))))
             }.sortedBy {it.second.lowercase()}
     }
+    var creating by remember{mutableStateOf(false)}
+    if(creating){
+        NewContact(query,{creating=false}) { number ->
+            creating=false
+            val id=number+"@s.whatsapp.net"
+            val resolved=people.firstOrNull{it.number.filter(Char::isDigit)==number}?.jid
+            val known=chats.firstOrNull{it.id==id || it.phone?.filter(Char::isDigit)==number}?.id ?: resolved
+            if(known!=null && protected!=null && listOf(id,known).none {it in protected.orEmpty() || options.concealed(it)})open(known)
+            else query="+"+number
+        }
+        return
+    }
     FullPage(close){
         Column(Modifier.systemBarsPadding().imePadding().padding(horizontal=16.dp)) {
             ExwaTopBar("New chat",onBack=close)
@@ -159,13 +171,20 @@ internal fun NewConversation(chats:List<Chat>, options:ExwaPrefs.Options,close:(
             val allowDirect=jid!=null && protected!=null && jid !in protected.orEmpty() && !options.concealed(jid) &&
                 entries.none{it.first==jid || it.third.filter(Char::isDigit)==number}
             LazyColumn {
+                item {
+                    TextButton(onClick={creating=true}){
+                        Icon(Icons.Default.PersonAdd,null)
+                        Spacer(Modifier.width(12.dp))
+                        Text("New contact")
+                    }
+                }
                 if(allowDirect) item{
                     TextButton(onClick={open(requireNotNull(jid))}){
                         Text("Start chat with +$number")
                     }
                     Text("Registration is checked when sending.",fontSize=13.sp,color=LocalPal.current.textDim)
                 }
-                if(!allowDirect && entries.isEmpty())item {Text(if(loaded)"No matching contacts" else "Loading contacts…",Modifier.padding(16.dp))}
+                if(!allowDirect && entries.isEmpty())item {if(!loaded)LoadingRows("Contacts",3) else Text("No matching contacts",Modifier.padding(16.dp))}
                 items(entries,key={it.first}) {entry->
                     Row(Modifier.fillMaxWidth().clickable {open(entry.first)}.padding(vertical=10.dp),
                         verticalAlignment=Alignment.CenterVertically) {

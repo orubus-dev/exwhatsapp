@@ -257,18 +257,27 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(.78f),
                 .2f to Color.Transparent,.73f to Color.Transparent,1f to Color.Black.copy(.85f)))
                 .pointerInput(Unit){awaitPointerEventScope{while(true)awaitPointerEvent()}})
-            if(!media && m.body.length<=350){
-                Box(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=24.dp,vertical=104.dp),
-                    contentAlignment=Alignment.Center){
-                    Text(m.body,Modifier.verticalScroll(captionScroll),color=Color.White,
-                        fontSize=if(m.body.length<90)30.sp else 21.sp,lineHeight=if(m.body.length<90)38.sp else 28.sp,
-                        fontWeight=FontWeight.Medium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                }
+            if(!media && !replying) {
+                BoxWithConstraints(Modifier.fillMaxSize().background(storyColor(m)).safeDrawingPadding()
+                    .padding(horizontal=20.dp).padding(top=74.dp,bottom=90.dp),contentAlignment=Alignment.Center) {
+                    var full by remember(m.id){mutableStateOf(false)}
+                    var clipped by remember(m.id,maxHeight,maxWidth){mutableStateOf(false)}
+                    val size=if(m.body.length<90)30.sp else 21.sp
+                    val line=if(m.body.length<90)38.sp else 28.sp
+                    val capacity=with(androidx.compose.ui.platform.LocalDensity.current){
+                        ((maxHeight-50.dp).toPx()/line.toPx()).toInt().coerceAtLeast(1)
+                    }
+                    Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                        Text(m.body,Modifier.weight(1f,fill=false).then(if(full)Modifier.verticalScroll(captionScroll) else Modifier),
+                            maxLines=if(full)Int.MAX_VALUE else capacity,overflow=TextOverflow.Ellipsis,
+                            onTextLayout={if(!full)clipped=it.hasVisualOverflow},
+                            color=Color.White,fontSize=size,lineHeight=line,
+                            fontWeight=FontWeight.Medium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                        if(full || clipped)TextButton(onClick={full=!full;paused=true}){
+                            Text(if(full)"Show less" else "Read more",color=Color.White,fontWeight=FontWeight.Bold)
                         }
-            if(!media && m.body.length>350) {
-                Text(m.body,Modifier.align(Alignment.Center).fillMaxSize().background(storyColor(m))
-                    .systemBarsPadding().padding(horizontal=24.dp,vertical=116.dp).verticalScroll(captionScroll),
-                    fontSize=21.sp,lineHeight=28.sp,color=Color.White)
+                    }
+                }
             }
             if(error)Button(onClick={attempt++},modifier=Modifier.align(Alignment.Center)){Text("Unavailable · Retry")}
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Top))
@@ -447,30 +456,41 @@ private fun Modifier.storyShade(media:Boolean,top:Boolean):Modifier{
 private fun StoryCaption(text:String,scroll:ScrollState,pause:()->Unit){
     var expanded by remember(text){mutableStateOf(false)}
     val density=androidx.compose.ui.platform.LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.BottomCenter){
-        val short=maxHeight<236.dp
-        val lines=if(short)1 else (112f/(23f*density.fontScale)).toInt().coerceIn(1,4)
-        var canExpand by remember(text,maxWidth,lines){mutableStateOf(false)}
-        Row(Modifier.fillMaxWidth().background(Color.Black.copy(if(expanded).84f else .69f),RoundedCornerShape(10.dp)),
-            verticalAlignment=Alignment.CenterVertically){
-            val padding=if(short)6.dp else 10.dp
-            if(expanded){
-                Text(text,Modifier.weight(1f).verticalScroll(scroll).padding(horizontal=7.dp,vertical=padding),
-                    color=Color.White,fontSize=18.sp,lineHeight=23.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-            }else{
-                Text(text,Modifier.weight(1f).padding(horizontal=7.dp,vertical=padding),
-                    color=Color.White,fontSize=18.sp,lineHeight=23.sp,
-                    textAlign=if(canExpand)androidx.compose.ui.text.style.TextAlign.Start else androidx.compose.ui.text.style.TextAlign.Center,
-                    maxLines=lines,overflow=TextOverflow.Ellipsis,onTextLayout={canExpand=it.hasVisualOverflow})
-            }
-            if(canExpand || expanded)IconButton(onClick={
-                pause()
-                expanded=!expanded
-            }){
-                Icon(if(expanded)Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
-                    if(expanded)"Collapse caption" else "Expand caption",tint=Color.White)
+    val measure=androidx.compose.ui.text.rememberTextMeasurer()
+    val style=LocalTextStyle.current.copy(color=Color.White,fontSize=17.sp,lineHeight=22.sp,
+        textAlign=androidx.compose.ui.text.style.TextAlign.Start)
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Color(0xff090d10).copy(if(expanded).95f else .84f))
+        .padding(horizontal=12.dp,vertical=6.dp),contentAlignment=Alignment.BottomStart){
+        val lines=if(maxHeight<120.dp)1 else (90f/(22f*density.fontScale)).toInt().coerceIn(1,3)
+        val width=constraints.maxWidth.coerceAtLeast(1)
+        val collapsed=remember(text,measure,style,width,lines){
+            val limit=androidx.compose.ui.unit.Constraints(maxWidth=width)
+            val layout=measure.measure(text,style=style,maxLines=lines,constraints=limit)
+            if(!layout.hasVisualOverflow)null else{
+                val boundaries=java.text.BreakIterator.getCharacterInstance().apply{setText(text)}
+                var end=layout.getLineEnd(layout.lineCount-1,true)
+                fun preview()=androidx.compose.ui.text.buildAnnotatedString{
+                    append(text.take(end).trimEnd())
+                    append("… ")
+                    pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight=FontWeight.Bold))
+                    append("Read more")
+                    pop()
+                }
+                var value=preview()
+                while(end>0 && measure.measure(value,style=style,maxLines=lines,constraints=limit).hasVisualOverflow){
+                    end=boundaries.preceding(end).coerceAtLeast(0)
+                    value=preview()
+                }
+                value
             }
         }
+        if(collapsed==null)Text(text,style=style,modifier=Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+        else if(expanded){
+            Column(Modifier.fillMaxWidth().verticalScroll(scroll).clickable(onClickLabel="Show less"){expanded=false}){
+                Text(text,style=style)
+                Text("Show less",style=style,fontWeight=FontWeight.Bold)
+            }
+        }else Text(collapsed,Modifier.fillMaxWidth().clickable(onClickLabel="Read more"){pause();expanded=true},style=style)
     }
 }
 

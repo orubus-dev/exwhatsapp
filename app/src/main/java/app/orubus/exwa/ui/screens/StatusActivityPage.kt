@@ -68,7 +68,9 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
     var menu by remember(post.id){mutableStateOf(false)}
     val replies=active.flatMap{person->person.replies.map{person to it}}.sortedByDescending{it.second.time}
     val viewers=active.filter{it.seen>0}.sortedByDescending{it.seen}
-    val likes=active.filter{it.seen==0L && it.reaction.isNotBlank()}
+    val reactions=active.filter{it.reaction.isNotBlank()}
+    val likes=reactions.count{it.reaction.startsWith("❤") || it.reaction.startsWith("💚")}
+    val unreported=reactions.filter{it.seen==0L}
     val ctx=LocalContext.current
     val progress=remember(ctx){StoryProgress(ctx)}
     val mode=remember(post.id,post.ts){progress.audience(post)}
@@ -224,10 +226,14 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
                     else if(active.isEmpty())item{Text("No views or replies reported yet",Modifier.padding(18.dp),color=pal.textDim,fontSize=15.sp)}
                     if(replies.isNotEmpty())heading(replies.size,"reply","replies")
                     items(replies,key={"reply:"+it.second.id}){(person,reply)->personRow(person,reply,false)}
-                    if(viewers.isNotEmpty() && (!ios || replies.isNotEmpty()))heading(viewers.size,"view","views")
+                    if(viewers.isNotEmpty() && (!ios || replies.isNotEmpty() || reactions.isNotEmpty()))item{
+                        val summary=listOf(viewers.size to "view",likes to "like",reactions.size-likes to "reaction")
+                            .filter{it.first>0}.joinToString("  ·  "){(n,label)->"$n $label"+if(n==1)"" else "s"}
+                        Text(summary,Modifier.padding(start=16.dp,top=16.dp,bottom=6.dp),color=pal.textDim,fontSize=15.sp,fontWeight=FontWeight.Medium)
+                    }
                     items(viewers,key={"view:"+it.peer}){personRow(it,null,false)}
-                    if(likes.isNotEmpty())heading(likes.size,"like","likes")
-                    items(likes,key={"like:"+it.peer}){personRow(it,null,true)}
+                    if(unreported.isNotEmpty())heading(unreported.size,"reaction without a view receipt","reactions without view receipts")
+                    items(unreported,key={"like:"+it.peer}){personRow(it,null,true)}
                     if(active.isNotEmpty() && viewers.isEmpty())item{
                         Text("No view receipts received for this status.",Modifier.padding(16.dp),color=pal.textDim,fontSize=13.sp)
                     }

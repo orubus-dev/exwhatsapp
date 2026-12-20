@@ -50,6 +50,8 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
     immersive:(Boolean)->Unit={},back:(()->Unit)?=null,more:(@Composable ()->Unit)?=null){
     val ctx=LocalContext.current
     val history=remember{mutableStateListOf<UploadEdit>()}
+    var marker by remember{mutableStateOf(false)}
+    val redo=remember{mutableStateListOf<UploadEdit>()}
     val latest by rememberUpdatedState(edit)
     var mode by remember{mutableStateOf("")}
     var before by remember{mutableStateOf(edit)}
@@ -138,7 +140,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
             }
         }
     }
-    fun save(e:UploadEdit){if(history.size>=18)history.removeAt(0);if(history.lastOrNull()!=e)history.add(e)}
+    fun save(e:UploadEdit){redo.clear();if(history.size>=18)history.removeAt(0);if(history.lastOrNull()!=e)history.add(e)}
     fun commit(e:UploadEdit){save(latest);update(e)}
     fun enter(tool:String){
         playing=false;before=latest;mode=tool
@@ -195,7 +197,8 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                 Box(Modifier.size(w,h).clipToBounds(),contentAlignment=Alignment.Center){
                     val frame=Modifier.requiredSize(rawW,rawH).graphicsLayer{
                         rotationZ=angle*90f
-                        val x=(.5f-(cut.left+cut.right)/2)*size.width
+                        scaleX=if(!trim && edit.mirror)-1f else 1f
+                        val x=(.5f-(cut.left+cut.right)/2)*size.width*scaleX
                         val y=(.5f-(cut.top+cut.bottom)/2)*size.height
                         translationX=when(angle){1->-y;2->-x;3->y;else->x}
                         translationY=when(angle){1->x;2->-y;3->-x;else->y}
@@ -210,14 +213,14 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                             val rendered=if(typing && selected>=0)edit.copy(layers=edit.layers.filterIndexed{i,_->i!=selected}) else edit
                             paintEdits(drawContext.canvas.nativeCanvas,rendered,size.width.roundToInt(),size.height.roundToInt())
                         }
-                        if(draw)Box(Modifier.fillMaxSize().pointerInput(width,color){
+                        if(draw)Box(Modifier.fillMaxSize().pointerInput(width,color,marker){
                             awaitEachGesture{
                                 val start=awaitFirstDown()
                                 val pts=mutableListOf<Pair<Float,Float>>()
                                 val old=latest
                                 fun line(at:Offset){
                                     pts+=at.x/size.width to at.y/size.height
-                                    update(old.copy(ink=old.ink+LineInk(pts.toList(),color,width)))
+                                    update(old.copy(ink=old.ink+LineInk(pts.toList(),if(marker)(color and 0xffffff) or 0x66000000 else color,if(marker)width*2.2f else width)))
                                 }
                                 start.consume();line(start.position)
                                 drag(start.id){it.consume();line(it.position)}
@@ -278,12 +281,13 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                             else if(next==1 && color==android.graphics.Color.BLACK)color=android.graphics.Color.WHITE
                         }
                     }
-                    if(trim)Tool(Icons.Default.Refresh,"Reset crop"){update(edit.copy(cut=Cut(),turns=0))}
+                    if(trim)Tool(Icons.Default.Refresh,"Reset crop"){update(edit.copy(cut=Cut(),turns=0,mirror=false))}
                     if(draw && edit.ink.size>before.ink.size)Tool(Icons.Default.Undo,"Undo stroke"){update(edit.copy(ink=edit.ink.dropLast(1)))}
                     Tool(Icons.Default.Close,"Cancel tool",click=::cancel)
                 }else{
                     if(back!=null)Tool(Icons.Default.Close,"Back",click=back)
-                    if(history.isNotEmpty())Tool(Icons.Default.Undo,"Undo"){update(history.removeAt(history.lastIndex));selected=-1}
+                    if(history.isNotEmpty())Tool(Icons.Default.Undo,"Undo"){redo.add(edit);update(history.removeAt(history.lastIndex));selected=-1}
+                    if(redo.isNotEmpty())Tool(Icons.Default.Redo,"Redo"){history.add(edit);update(redo.removeAt(redo.lastIndex));selected=-1}
                     Spacer(Modifier.weight(1f))
                     Row(Modifier.weight(12f,false).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
                         Tool(Icons.Default.MusicNote,"Music",edit.track!=null){enter("music")}
@@ -327,6 +331,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                 Text("Aa",Modifier.padding(3.dp).clip(CircleShape).background(if(i==style.font)white else glass)
                     .clickable{style=style.copy(font=i)}.padding(9.dp),color=if(i==style.font)Color.Black else white,fontFamily=FontFamily(face(i)),fontSize=16.sp)
             }
+            if(draw)Tool(Icons.Default.BorderColor,"Highlighter",marker){marker=!marker}
             if(draw)for(v in listOf(.006f,.014f,.034f)){
                 Box(Modifier.padding(horizontal=18.dp).size(42.dp).clip(CircleShape).background(if(width==v)white else glass)
                     .clickable{width=v},contentAlignment=Alignment.Center){
@@ -337,6 +342,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                 }
             }
             if(trim && data!=null){
+                Tool(Icons.Default.Flip,"Flip horizontally",edit.mirror){update(edit.copy(mirror=!edit.mirror))}
                 Tool(Icons.Default.RotateRight,"Rotate 90 degrees"){update(edit.copy(turns=(edit.turns+1)%4))}
                 for((label,r) in listOf("Free" to 0f,"1:1" to 1f,"4:5" to .8f,"9:16" to .5625f,"16:9" to 1.7778f)){
                     Text(label,Modifier.clip(CircleShape).background(glass).clickable{

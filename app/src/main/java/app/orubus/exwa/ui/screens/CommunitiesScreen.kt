@@ -41,7 +41,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings: () -> Unit) {
+fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings: () -> Unit,loading:Boolean=false) {
     val groups = remember(chats) { chats.filter { it.isGroup } }
 
     var query by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
@@ -53,7 +53,7 @@ fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings:
         androidx.compose.material3.OutlinedTextField(query,{query=it},singleLine=true,
             placeholder={Text("Search groups")},shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp))
         val matches=groups.filter { it.name.contains(query.trim(),true) }
-        if(groups.isNotEmpty() && matches.isEmpty()) {
+        if(loading) LoadingRows("Groups") else if(groups.isNotEmpty() && matches.isEmpty()) {
             EmptyState("No matching groups")
         } else if (groups.isEmpty()) {
             EmptyState("No groups yet — group chats arrive with history sync once your account is linked.")

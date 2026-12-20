@@ -198,7 +198,7 @@ object NotificationEngine {
                     val title=if(hidePreview)"exwa" else alertName
                     val bodyText = when {
                         hidePreview -> "New message"
-                        kind != "text" && body.isBlank() -> "[$kind]"
+                        kind != "text" -> HistoryReader.preview(kind,body,false,false)
                         else -> body
                     }
                     runCatching { MessageAlerts.show(ctx,id,chatId,title,bodyText.ifBlank{"New message"},

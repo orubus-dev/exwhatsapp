@@ -23,17 +23,21 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 internal fun quoteSummary(message:Message?,seconds:Int):String{
-    if(message==null)return "Original unavailable"
+    if(message==null)return "Original message unavailable"
     if(message.deleted)return "Message deleted"
     if(message.viewOnce)return "View once"
     val label=when(message.kind){
         "image"->"Photo"
         "video"->"Video"
+        "document"->"Document"
+        "sticker"->"Sticker"
+        "location","live_location"->"Location"
+        "contact","contacts"->"Contact"
         "ptt"->"Voice message"
         "audio"->"Audio"
         else->return HistoryReader.preview(message.kind,message.body,false,false)
     }
-    val time=if(seconds>0 && message.kind!="image")
+    val time=if(seconds>0 && message.kind in setOf("ptt","audio","video"))
         " ("+(seconds/60)+":"+(seconds%60).toString().padStart(2,'0')+")" else ""
     val caption=message.body.trim().takeIf{it.isNotBlank()}?.let{" · "+it}.orEmpty()
     return label+time+caption
@@ -97,7 +101,12 @@ internal fun QuoteCard(source:Message?,name:String,ink:Color,modifier:Modifier=M
     val icon=if(status)Icons.Filled.DataUsage else if(!allowed)null else when(q?.kind){
         "image"->Icons.Filled.Photo
         "video"->Icons.Filled.Videocam
-        "audio","ptt"->Icons.Filled.Mic
+        "audio"->Icons.Filled.MusicNote
+        "ptt"->Icons.Filled.Mic
+        "location","live_location"->Icons.Filled.LocationOn
+        "contact","contacts"->Icons.Filled.Person
+        "sticker"->Icons.Filled.StickyNote2
+        "text"->if(q.body.contains("https://") || q.body.contains("http://"))Icons.Filled.Link else null
         "document"->Icons.Filled.Description
         else->null
     }

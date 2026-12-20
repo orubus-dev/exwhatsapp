@@ -46,7 +46,7 @@ internal fun ContactPicker(onCancel: () -> Unit, onPick: (HistoryReader.Contact)
                     Spacer(Modifier.height(8.dp))
                     when {
                         failed -> Text("Couldn’t open the contact list.")
-                        contacts == null -> CircularProgressIndicator()
+                        contacts == null -> LoadingRows("Contacts",3)
                         results.isEmpty() -> Text("No matching contacts")
                         else -> LazyColumn(Modifier.heightIn(max = 320.dp)) {
                             items(results, key = { it.jid }) { person ->

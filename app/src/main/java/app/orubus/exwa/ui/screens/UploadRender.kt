@@ -27,9 +27,9 @@ internal data class Decal(val text:String="",val sticker:Bitmap?=null,val x:Floa
 internal data class TrackPick(val uri:Uri,val title:String,val artist:String,val genre:String,val length:Long,val offset:Long=0)
 internal data class UploadEdit(val cut:Cut=Cut(),val turns:Int=0,val ink:List<LineInk> = emptyList(),
     val layers:List<Decal> = emptyList(),val start:Long=0,val end:Long=0,val muted:Boolean=false,
-    val track:TrackPick?=null,val photoMs:Long=15000){
+    val track:TrackPick?=null,val photoMs:Long=15000,val mirror:Boolean=false){
     val painted get()=ink.isNotEmpty() || layers.isNotEmpty()
-    val changed get()=painted || cut!=Cut() || turns!=0 || start>0 || end>0 || muted || track!=null
+    val changed get()=mirror || painted || cut!=Cut() || turns!=0 || start>0 || end>0 || muted || track!=null
     fun ratio(src:Float)=(src*cut.width/cut.height).let{if(turns%2==0)it else 1f/it}
 }
 
@@ -100,6 +100,7 @@ internal fun applyPhoto(input:Bitmap,edit:UploadEdit):Bitmap {
     val out=Bitmap.createBitmap(if(rotated)h else w,if(rotated)w else h,Bitmap.Config.ARGB_8888)
     val c=Canvas(out)
     c.save();c.translate(out.width*.5f,out.height*.5f);c.rotate(90f*edit.turns)
+    if(edit.mirror)c.scale(-1f,1f)
     c.drawBitmap(input,-sw*crop.left-w*.5f,-sh*crop.top-h*.5f,Paint(Paint.FILTER_BITMAP_FLAG))
     c.restore()
     paintEdits(c,edit,out.width,out.height)
@@ -169,6 +170,7 @@ internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEd
         val w=even(side*min(1f,aspect));val h=even(side*min(1f,1/aspect))
         val effects=mutableListOf<androidx.media3.common.Effect>()
         if(video && edit.cut!=Cut())with(edit.cut){effects.add(Crop(2*left-1,2*right-1,1-2*bottom,1-2*top))}
+        if(video && edit.mirror)effects.add(ScaleAndRotateTransformation.Builder().setScale(-1f,1f).build())
         if(video && edit.turns!=0)effects.add(ScaleAndRotateTransformation.Builder().setRotationDegrees(-90f*edit.turns).build())
         effects.add(Presentation.createForWidthAndHeight(w,h,Presentation.LAYOUT_SCALE_TO_FIT))
         if(video && edit.painted){

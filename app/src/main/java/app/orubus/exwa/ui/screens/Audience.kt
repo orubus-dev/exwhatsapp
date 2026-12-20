@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.foundation.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -47,8 +48,11 @@ internal fun forwardTargets(all:List<ForwardTarget>, own:String, excluded:(Strin
 }
 
 @Composable
-internal fun Audience(close:()->Unit,submit:(List<String>)->Unit){
+internal fun Audience(close:()->Unit,preview:String="",submit:(List<String>)->Unit){
     val ctx=LocalContext.current
+    var confirm by remember{mutableStateOf(false)}
+    var filter by remember{mutableStateOf("All")}
+    var recent by remember{mutableStateOf(emptyList<String>())}
     var selected by remember{mutableStateOf(setOf<String>())}
     var term by remember{mutableStateOf("")}
     var failed by remember { mutableStateOf(false) }
@@ -63,14 +67,28 @@ internal fun Audience(close:()->Unit,submit:(List<String>)->Unit){
             val historyRows=history.chats(prefs.phoneAliases.first(),prefs.localMatches.first()).map {
                 ForwardTarget(it.id, labels[it.id] ?: it.name, it.phone, it.photoUri)
             }
+            recent=historyRows.take(24).map{it.id}
             val contacts=history.contacts().map { ForwardTarget(it.jid, labels[it.jid] ?: it.name,it.number) }
             forwardTargets(historyRows + contacts,own) { it in hidden || options.concealed(it) }
         }.onFailure { if(it is kotlinx.coroutines.CancellationException) throw it else failed=true }
             .getOrDefault(emptyList())
     }
-    val visible=remember(rows,term) { rows.orEmpty().filter { it.matches(term) } }
+    val visible=remember(rows,term,filter,recent) {
+        val matches=rows.orEmpty().filter { it.matches(term) }
+        when(filter){
+            "Recent"->matches.filter{it.id in recent}.sortedBy{recent.indexOf(it.id)}
+            "Groups"->matches.filter{it.id.endsWith("@g.us")}
+            else->matches
+        }
+    }
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Forward to "+selected.size+"?")},
+        text={Column {
+            if(preview.isNotBlank())Text(preview,maxLines=3,overflow=TextOverflow.Ellipsis)
+            rows.orEmpty().filter{it.id in selected}.forEach{Text(it.name,maxLines=1,overflow=TextOverflow.Ellipsis)}
+        }},confirmButton={TextButton({confirm=false;submit(selected.toList())}){Text("Forward")}},
+        dismissButton={TextButton({confirm=false}){Text("Cancel")}})
     val list=rememberLazyListState()
-    LaunchedEffect(term){ list.scrollToItem(0) }
+    LaunchedEffect(term,filter){ list.scrollToItem(0) }
     Dialog(onDismissRequest=close, properties=DialogProperties(
         usePlatformDefaultWidth=false, decorFitsSystemWindows=false
     )) {
@@ -82,8 +100,7 @@ internal fun Audience(close:()->Unit,submit:(List<String>)->Unit){
             onDispose {}
         }
         BoxWithConstraints(
-            Modifier.safeDrawingPadding().imePadding().padding(horizontal=10.dp,vertical=4.dp)
-                .widthIn(max=540.dp).fillMaxWidth()
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding().imePadding()
         ){
             val compact=compactForwardSearch(maxHeight.value,LocalDensity.current.fontScale)
             val message=when {
@@ -95,7 +112,7 @@ internal fun Audience(close:()->Unit,submit:(List<String>)->Unit){
             }
             Surface(shape=RoundedCornerShape(if(compact)18.dp else 26.dp),
                 color=MaterialTheme.colorScheme.surface,tonalElevation=3.dp) {
-                Column(Modifier.heightIn(max=560.dp).padding(if(compact)4.dp else 12.dp)){
+                Column(Modifier.fillMaxSize().padding(if(compact)4.dp else 12.dp)){
                     if(!compact) Text("Forward to…", Modifier.padding(horizontal=10.dp,vertical=8.dp),
                         style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -105,12 +122,18 @@ internal fun Audience(close:()->Unit,submit:(List<String>)->Unit){
                             singleLine=true,shape=RoundedCornerShape(20.dp),
                             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                             keyboardActions=KeyboardActions(onSearch={keyboard?.hide()}))
-                        FilledIconButton(enabled=selected.isNotEmpty(),onClick={submit(selected.toList())}) {
+                        FilledIconButton(enabled=selected.isNotEmpty(),onClick={keyboard?.hide();confirm=true}) {
                             Icon(Icons.AutoMirrored.Filled.Send,
                                 if(selected.isEmpty())"Forward" else "Forward to "+selected.size+" selected")
                         }
                     }
-                    if(rows==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(!compact){
+                        if(preview.isNotBlank())Text(preview,Modifier.padding(8.dp),maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            for(label in listOf("All","Recent","Groups"))FilterChip(filter==label,{filter=label},{Text(label)})
+                        }
+                    }
+                    if(rows==null)LoadingRows("Recipients",3)
                     LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth(),state=list){
                         if (message!=null) item { Text(message,Modifier.padding(10.dp),style=MaterialTheme.typography.bodySmall) }
                         else if(selected.isNotEmpty()) item {

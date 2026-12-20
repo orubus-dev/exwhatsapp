@@ -207,6 +207,21 @@ private fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,section:
         }
         Spacer(Modifier.height(8.dp))
     }
+    var editingRule by remember { mutableStateOf(false) }
+    val rules=linkedMapOf("" to "Use global setting","true" to "Show","false" to "Hide")
+    Box {
+        TextButton(onClick={editingRule=true}){
+            Text("Edited labels · "+rules[o.get("showEdits",chat)])
+        }
+        DropdownMenu(expanded=editingRule,onDismissRequest={editingRule=false}){
+            rules.forEach{(value,label)->
+                DropdownMenuItem(text={Text(label)},onClick={
+                    editingRule=false
+                    scope.launch{prefs.saveOption("showEdits",value,chat)}
+                })
+            }
+        }
+    }
     OptionRow(prefs,"private","Private reads","Hide reads, plays, typing and recording.",chat=chat)
     OptionRow(prefs,"previews","Hide previews",chat=chat)
     }

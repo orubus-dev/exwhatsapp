@@ -1,6 +1,12 @@
 package app.orubus.exwa.ui.screens
 
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.sync.withLock
@@ -290,6 +296,20 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         }
     }
     val matches=retained.filter{it.displayName().contains(query.trim(),true) && mutedOnly==options.on("mutedStatus",it.ownerKey())}
+    var chosen by remember{mutableStateOf(emptySet<String>())}
+    val selectedRows=matches.filter{it.storyKey() in chosen}
+    val batchActions=retainedActions(matches,{chosen=emptySet()}){removed->
+        statuses=statuses.filterNot{it.storyKey() in removed}
+        request++
+    }
+    fun pickRetained(m:Message) {
+        val key=m.storyKey()
+        if(key in chosen)chosen-=key
+        else if(chosen.size<50)chosen+=key else ctx.notice("Select up to 50 posts at a time.")
+    }
+    LaunchedEffect(matches,chosen){
+        if(chosen.size!=selectedRows.size)chosen=selectedRows.mapTo(mutableSetOf()){it.storyKey()}
+    }
     val channels=contacts.filter{it.id.endsWith("@newsletter") && it.id !in excluded.orEmpty() && it.name.contains(query.trim(),true)}
     fun open(batch:List<Message>){
         if(!listOpen && !mutedOnly){
@@ -324,8 +344,18 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     fun back(){mutedOnly=false;listOpen=false}
     val expanded=listOpen || mutedOnly
     androidx.activity.compose.BackHandler(enabled=expanded && current==null && !privacy){back()}
+    androidx.activity.compose.BackHandler(enabled=chosen.isNotEmpty()){chosen=emptySet()}
+    Column(Modifier.fillMaxSize()) {
+    if(chosen.isNotEmpty()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),
+            verticalAlignment=Alignment.CenterVertically){
+            IconButton({chosen=emptySet()}){Icon(Icons.Default.Close,"Cancel selection")}
+            Text(chosen.size.toString()+" selected")
+            for(a in listOf("Save","Forward","Delete"))TextButton({batchActions(a,selectedRows)}){Text(a)}
+        }
+    }
     key(expanded,mutedOnly){
-        LazyColumn(Modifier.fillMaxSize().then(if(current==null)Modifier else Modifier.clearAndSetSemantics{}),state=if(expanded)historyList else updatesList,contentPadding=PaddingValues(bottom=24.dp)){
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).then(if(current==null)Modifier else Modifier.clearAndSetSemantics{}),state=if(expanded)historyList else updatesList,contentPadding=PaddingValues(bottom=24.dp)){
             item{
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).height(46.dp),verticalAlignment=Alignment.CenterVertically){
                     if(expanded)IconButton(onClick={back()}){Icon(Icons.Default.ChevronLeft,"Back",Modifier.size(30.dp))}
@@ -359,7 +389,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                     if(query.isNotBlank())IconButton(onClick={query=""}){Icon(Icons.Filled.Close,"Clear search")}
                 }
                 if(failed)TextButton(onClick={request++},enabled=!loading){Text(if(loading)"Trying again…" else "Couldn’t refresh updates · Retry")}
-                if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=16.dp))
+                if(loading)LoadingRows("Status",2)
             }
             if(!expanded){
                 item{
@@ -423,7 +453,21 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                     if(rows.isNotEmpty())item{Text(title,Modifier.padding(start=16.dp,top=20.dp,bottom=8.dp),fontWeight=FontWeight.SemiBold,color=p.textDim)}
                     items(rows,key={it.last().storyKey()}){batch->
                         val m=batch.last()
-                        Row(Modifier.fillMaxWidth().clickable{open(batch)}.padding(horizontal=16.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+                        var point by remember {mutableStateOf<DpOffset?>(null)}
+                        val selected=m.storyKey() in chosen
+                        fun tap(){if(m.deleted && chosen.isNotEmpty())pickRetained(m) else open(batch)}
+                        val press=if(!m.deleted)Modifier.clickable{tap()} else Modifier
+                            .semantics {
+                                onClick {tap();true}
+                                onLongClick {point=DpOffset(12.dp,0.dp);true}
+                            }
+                            .pointerInput(m,chosen){detectTapGestures(onTap={tap()},onLongPress={
+                                point=DpOffset(it.x.toDp(),(it.y-size.height).toDp())
+                            })}
+                        Box {
+                        Row(Modifier.fillMaxWidth().background(if(selected)green.copy(.13f) else Color.Transparent)
+                            .then(press).padding(horizontal=16.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+                            if(selected)Icon(Icons.Default.CheckCircle,"Selected",tint=green)
                             Box(Modifier.border(2.dp,if(batch.all{seen[it.storyKey()]==true})p.textDim else green,CircleShape).padding(4.dp)){
                                 val contact=addressBook[m.ownerKey()]
                                 if(contact==null)Avatar(m.displayName(),43.dp,imageUrl=if(m.fromMe)ownPhoto else null)
@@ -435,6 +479,15 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                             }
                             if(batch.size>1)Text(batch.size.toString(),color=p.textDim)
                         }
+                        point?.let{offset->
+                            DropdownMenu(true,{point=null},offset=offset){
+                                for(action in listOf("Save","Forward","Select multiple","Delete")){
+                                    DropdownMenuItem(text={Text(action,color=if(action=="Delete")MaterialTheme.colorScheme.error else p.text)},
+                                        onClick={point=null;if(action=="Select multiple")pickRetained(m) else batchActions(action,listOf(m))})
+                                }
+                            }
+                        }
+                        }
                     }
                 }
                 if(batches.isEmpty() && matches.isEmpty() && !loading)item{Text("No recent updates",Modifier.padding(16.dp),color=p.textDim)}
@@ -444,6 +497,8 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
             }
         }
     }
+}
+
 }
 
 // Older posts often have a media pointer but no byte count or embedded JPEG.

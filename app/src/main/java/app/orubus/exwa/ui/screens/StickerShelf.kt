@@ -46,12 +46,24 @@ internal object StickerPack {
             }
         return files
     }
+    fun removed(dir:File,hash:String)=hash.matches(Regex("[a-f0-9]{64}")) && dir.resolve("$hash.removed").isFile
+
+    // Keep a hash only so a background history scan cannot undo a local removal.
+    @Synchronized fun removeLocal(dir:File,hash:String){
+        require(hash.matches(Regex("[a-f0-9]{64}")))
+        val file=index(dir)[hash]?:return
+        require(file.canonicalFile.parentFile==dir.canonicalFile && fileId(file)==hash)
+        val marker=dir.resolve("$hash.removed")
+        check(marker.createNewFile() || marker.isFile)
+        if(!file.delete()){marker.delete();error("Cannot remove sticker")}
+    }
+
     @Synchronized fun importFile(dir:File,file:File,expected:String=""):String{
         if(expected.length==64 && expected.all{it in 'a'..'f' || it in '0'..'9'} &&
             dir.resolve(expected+".webp").isFile)return expected
         val hash=fileId(file)
         require(expected.isBlank() || expected==hash)
-        if(dir.resolve(hash+".webp").isFile || hash in index(dir))return hash
+        if(removed(dir,hash) || dir.resolve(hash+".webp").isFile || hash in index(dir))return hash
         val tmp=File.createTempFile("received-",".part",dir)
         try{
             file.inputStream().buffered().use{input->
@@ -73,6 +85,7 @@ internal object StickerPack {
         try {
             temp.writeBytes(image)
             check(temp.renameTo(dir.resolve(key+".webp")))
+            dir.resolve("$key.removed").delete()
             return true
         } finally {temp.delete()}
     }
@@ -85,7 +98,7 @@ internal fun ForwardMessage(m:Message,close:()->Unit){
     var busy by remember{mutableStateOf(false)}
     if(m.viewOnce || m.deleted)return
     if(busy)AlertDialog(onDismissRequest={},confirmButton={},text={LinearProgressIndicator()})
-    else Audience(close){ids->
+    else Audience(close,app.orubus.exwa.data.HistoryReader.preview(m.kind,m.body,false,false)){ids->
         busy=true
         scope.launch{
             val ok=runCatching{withContext(Dispatchers.IO){

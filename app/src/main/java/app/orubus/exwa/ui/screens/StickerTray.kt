@@ -154,6 +154,50 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
     var custom by remember{mutableStateOf<ByteArray?>(null)}
     var selected by remember{mutableStateOf<Pair<Message,ByteArray>?>(null)}
     val create=creator{custom=it}
+    val batch=remember{mutableStateMapOf<String,File>()}
+    var remove by remember{mutableStateOf(false)}
+    var forwarding by remember{mutableStateOf(false)}
+    var version by remember{mutableIntStateOf(0)}
+    var suppressed by remember{mutableStateOf(emptySet<String>())}
+    fun batchAction(action:suspend (String,File)->Unit){
+        if(busy)return
+        val chosen=batch.toMap()
+        busy=true
+        scope.launch{
+            try{
+                for((hash,file) in chosen){
+                    withContext(Dispatchers.IO){action(hash,file)}
+                    batch.remove(hash)
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){ctx.notice("Some stickers couldn’t be updated. Check the selection.")}
+            finally{version++;busy=false}
+        }
+    }
+    if(remove)AlertDialog(onDismissRequest={remove=false},title={Text("Remove from this device?")},
+        text={Text("Remove "+batch.size+" saved sticker(s) and their favorites and pack entries. Messages stay in your chats.")},
+        confirmButton={TextButton(onClick={
+            remove=false
+            batchAction{hash,_->
+                StickerPack.removeLocal(folder(ctx),hash)
+                prefs.saveOption("star","","sticker:"+hash)
+                prefs.saveOption("pack","","sticker:"+hash)
+            }
+        }){Text("Remove")}},dismissButton={TextButton(onClick={remove=false}){Text("Cancel")}})
+    if(forwarding)Audience({forwarding=false},"Send "+batch.size+" sticker(s)"){ids->
+        forwarding=false
+        batchAction{hash,file->
+            for(id in ids){
+                val info=JSONObject().put("kind","sticker").put("mime","image/webp").put("text","").put("stagedHash",hash)
+                val staged=Uploads.fresh(ctx,info)
+                try{
+                    file.inputStream().use{input->staged.outputStream().use{input.copyTo(it,65536)}}
+                    Uploads.checkRoom(staged,staged.length())
+                    Uploads.queue(ctx,id,info)
+                }catch(e:Exception){staged.delete();throw e}
+            }
+        }
+    }
     val shown=remember{mutableMapOf<String,String>()}
     val redundant=remember{mutableStateMapOf<String,Boolean>()}
     val openGif=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
@@ -164,14 +208,18 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
     }
     custom?.let{NewSticker(it){custom=null}}
     selected?.let{(m,image)-> StickerActions(m,image,browse){selected=null}}
-    LaunchedEffect(options,hidden,custom,selected){
+    LaunchedEffect(options,hidden,custom,selected,version){
         val o=options?:return@LaunchedEffect
         val vault=hidden?:return@LaunchedEffect
         if(custom!=null || selected!=null)return@LaunchedEffect
         files=withContext(Dispatchers.IO){StickerPack.index(folder(ctx))}
+        suppressed=withContext(Dispatchers.IO){folder(ctx).listFiles().orEmpty().filter{it.extension=="removed"}.map{it.nameWithoutExtension}.toSet()}
+        shown.clear()
+        redundant.clear()
         files.keys.forEach{shown[it]="saved"}
+        val unavailable=files.keys+suppressed
         synced=runCatching{HistoryReader(ctx).recentStickers(o,vault)}.getOrDefault(emptyList())
-            .filterNot{runCatching{JSONObject(it.meta).optString("digest")}.getOrNull() in files.keys}
+            .filterNot{runCatching{JSONObject(it.meta).optString("digest")}.getOrNull() in unavailable}
         loading=false
     }
     fun pick(file:File,m:Message?,edit:Boolean){
@@ -215,7 +263,13 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=25.dp,topEnd=25.dp)).background(p.bg)
         .navigationBarsPadding().then(if(search)Modifier.imePadding() else Modifier).height(if(browse)410.dp else height)){
         Box(Modifier.align(Alignment.CenterHorizontally).padding(top=8.dp,bottom=3.dp).size(32.dp,4.dp).background(p.textDim,CircleShape))
-        Row(Modifier.fillMaxWidth().heightIn(min=46.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+        if(batch.isNotEmpty())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            IconButton(enabled=!busy,onClick={batch.clear()}){Icon(Icons.Default.Close,"Cancel selection")}
+            Text(batch.size.toString(),Modifier.weight(1f),color=p.text)
+            IconButton(enabled=!busy,onClick={batchAction{hash,_->prefs.saveOption("star","true","sticker:"+hash)}}){Icon(Icons.Default.Star,"Add to Favorites")}
+            IconButton(enabled=!busy,onClick={forwarding=true}){Icon(Icons.Default.Forward,"Forward selection")}
+            IconButton(enabled=!busy,onClick={remove=true}){Icon(Icons.Default.Delete,"Remove from this device")}
+        }else Row(Modifier.fillMaxWidth().heightIn(min=46.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick={search=!search;query="";tab=2}){Icon(if(search)Icons.Default.Close else Icons.Default.Search,"Search stickers",tint=p.text)}
             if(search){
                 Box(Modifier.weight(1f)){
@@ -250,9 +304,31 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
                         Text("Create\nsticker",fontSize=11.sp,lineHeight=12.sp,color=p.text,textAlign=TextAlign.Center)
                     }
                 }
-                items(local.entries.toList(),key={it.key}){(_,file)->
-                    coil.compose.AsyncImage(file,if(manage)"Manage sticker" else "Send sticker",
-                        Modifier.aspectRatio(1f).combinedClickable(onClick={pick(file,null,false)},onLongClick={pick(file,null,true)}).padding(4.dp))
+                items(local.entries.toList(),key={it.key}){(hash,file)->
+                    var menu by remember(hash){mutableStateOf(false)}
+                    fun toggle(){
+                        if(hash in batch)batch.remove(hash)
+                        else if(batch.size<30)batch[hash]=file else ctx.notice("Select up to 30 stickers")
+                    }
+                    Box(Modifier.aspectRatio(1f)){
+                        coil.compose.AsyncImage(file,if(manage)"Manage sticker" else "Saved sticker",
+                            Modifier.fillMaxSize().combinedClickable(enabled=!busy,
+                                onClick={if(batch.isNotEmpty())toggle() else pick(file,null,false)},
+                                onLongClick={if(batch.isEmpty())menu=true else toggle()}).padding(4.dp))
+                        if(hash in batch)Icon(Icons.Default.CheckCircle,"Selected",Modifier.align(Alignment.TopEnd)
+                            .background(p.bg,CircleShape),tint=MaterialTheme.colorScheme.primary)
+                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                            val star=options?.on("star","sticker:"+hash)==true
+                            fun choose(){menu=false;batch[hash]=file}
+                            DropdownMenuItem(text={Text(if(star)"Remove from Favorites" else "Add to Favorites")},onClick={
+                                choose();batchAction{k,_->prefs.saveOption("star",if(star)"" else "true","sticker:"+k)}
+                            })
+                            DropdownMenuItem(text={Text("Edit or change pack")},onClick={menu=false;pick(file,null,true)})
+                            DropdownMenuItem(text={Text("Forward")},onClick={choose();forwarding=true})
+                            DropdownMenuItem(text={Text("Select multiple")},onClick={choose()})
+                            DropdownMenuItem(text={Text("Remove from this device",color=MaterialTheme.colorScheme.error)},onClick={choose();remove=true})
+                        }
+                    }
                 }
                 items(refs,key={"synced:"+it.id}){m->
                     var attempt by remember(m.id){mutableIntStateOf(0)}
@@ -265,7 +341,7 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
                             ensureActive()
                             val expected=JSONObject(m.meta).optString("digest")
                             require(expected.isBlank() || expected==hash)
-                            if(shown.getOrPut(hash){m.id}!=m.id)redundant[m.id]=true else value=source
+                            if(hash in suppressed || shown.getOrPut(hash){m.id}!=m.id)redundant[m.id]=true else value=source
                         }catch(e:CancellationException){throw e}
                         catch(_:Exception){failed=true}
                     }
@@ -273,7 +349,7 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
                         if(failed)TextButton(onClick={attempt++}){Text("Retry")}
                         else if(file==null)CircularProgressIndicator(Modifier.size(20.dp))
                         else coil.compose.AsyncImage(file,"Synced sticker",Modifier.fillMaxSize().combinedClickable(
-                            onClick={pick(requireNotNull(file),m,false)},onLongClick={pick(requireNotNull(file),m,true)}).padding(4.dp))
+                            onClick={if(batch.isEmpty())pick(requireNotNull(file),m,false) else ctx.notice("Select saved stickers only")},onLongClick={pick(requireNotNull(file),m,true)}).padding(4.dp))
                     }
                 }
                 if(local.isEmpty() && refs.isEmpty() && !loading && (query.isNotBlank() || filter!="all"))

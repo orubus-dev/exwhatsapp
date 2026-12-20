@@ -74,6 +74,16 @@ internal object MessageAlerts {
         val tag=Accounts.scoped("msg-"+id)
         dismiss(ctx){it.tag==tag || it.notification.extras.getStringArray("messagesSeen")?.contains(id)==true}
     }
+    // Only reuse the portrait already cached by this account. Never wait for
+    // a network fetch or expose the avatar when previews are hidden.
+    internal fun portrait(ctx:Context,chat:String):Bitmap? = runCatching {
+        val key=java.util.UUID.nameUUIDFromBytes(chat.toByteArray())
+        val file=ctx.cacheDir.resolve(Accounts.scoped("portraits")).resolve(key.toString()+".jpg")
+        if(!file.isFile || file.length() !in 1..524288L ||
+            System.currentTimeMillis()-file.lastModified() !in 0..86400000L)return null
+        android.graphics.BitmapFactory.decodeFile(file.path)
+    }.getOrNull()
+
     private fun avatar(title:String):Bitmap {
         val bmp=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
         val paint=Paint(Paint.ANTI_ALIAS_FLAG)
@@ -94,7 +104,9 @@ internal object MessageAlerts {
         val (same,others)=snapshot.partition{it.id==2 && it.notification.extras.getString("thread")==thread}
         val previous=same.maxByOrNull{it.notification.number}
         val old=previous?.notification
-        val ids=old?.extras?.getStringArray("messagesSeen").orEmpty().toList().plus(id).takeLast(8)
+        val priorIds=old?.extras?.getStringArray("messagesSeen").orEmpty()
+        if(id in priorIds && old?.extras?.getBoolean("redacted")==hidden)return
+        val ids=priorIds.toList().plus(id).distinct().takeLast(8)
         val groupChat=chat.endsWith("@g.us")
         val conversation=subject?.trim()?.takeIf{it.isNotBlank() && !it.endsWith("@g.us")}?.take(120) ?: "Group"
         // Preserve the original sender and arrival time for each group message.
@@ -125,7 +137,10 @@ internal object MessageAlerts {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true).setContentIntent(route("open"))
             .setNumber((old?.number ?: 0)+1).addExtras(extras)
         if(!hidden){
-            val person=Person.Builder().setName(title).build()
+            val picture=portrait(ctx,chat)
+            val person=Person.Builder().setName(title).apply {
+                if(!groupChat && picture!=null)setIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(picture))
+            }.build()
             val style=NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
             if(groupChat)style.setConversationTitle(conversation).setGroupConversation(true)
             previousStyle?.messages?.takeLast(7)?.forEach{prior->
@@ -134,7 +149,7 @@ internal object MessageAlerts {
                 }else style.addMessage(prior.text,prior.timestamp,person)
             }
             style.addMessage(body.take(500),System.currentTimeMillis(),person)
-            builder.setLargeIcon(avatar(if(groupChat)conversation else title)).setStyle(style)
+            builder.setLargeIcon(picture ?: avatar(if(groupChat)conversation else title)).setStyle(style)
             val reply=RemoteInput.Builder("text").setLabel("Reply").build()
             builder.addAction(NotificationCompat.Action.Builder(0,"Reply",route("reply")).addRemoteInput(reply)
                 .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).setAuthenticationRequired(true).build())

@@ -174,6 +174,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     if (featureOpen != null) {
         androidx.activity.compose.BackHandler { featureOpen = null }
         when (featureOpen) {
+            "recovery" -> RecoveryScreen { featureOpen=null }
             "blocked" -> BlockedContacts(prefs,chats){featureOpen="privacy"}
             "receipts" -> ReceiptSettings(prefs,chats){featureOpen=null}
             "ai" -> AiSettings(prefs) { featureOpen = null }
@@ -330,7 +331,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
         var term by remember {mutableStateOf("")}
         val links=listOf("Profile" to "profile","Switch account" to "account","Search chat history" to "search",
             "Appearance and theme" to "appearance","Chat wallpaper" to "wallpaper","Storage and data" to "storage",
-            "Chat receipts" to "receipts","Privacy" to "privacy","Linked devices" to "sessions","Customize exwa" to "tools",
+            "Diagnostics and refresh" to "recovery","Chat receipts" to "receipts","Privacy" to "privacy","Linked devices" to "sessions","Customize exwa" to "tools",
             "Orubus AI" to "ai","Permissions" to "permissions","Media gallery" to "gallery",
             "Notes" to "notes","Reminders" to "reminders")
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal=16.dp)) {
@@ -361,6 +362,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
         if (expanded == "appearance") {
             item {
                 val interfaceId=options?.get("interface").orEmpty().ifBlank{"exwa"}
+                TypePicker("App font",options?.get("typeName").orEmpty(),"System"){scope.launch{prefs.saveOption("typeName",it)}}
+                TypePicker("Message font",options?.get("messageType").orEmpty(),"Use app font"){scope.launch{prefs.saveOption("messageType",it)}}
                 CollectionGallery(interfaceId){key->scope.launch{prefs.saveOption("interface",key)}}
                 Text("Interface",Modifier.padding(start=16.dp,top=12.dp,bottom=8.dp),color=LocalPal.current.textDim,fontSize=14.sp)
                 InfoCard{
@@ -564,6 +567,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
         // ---- card: settings -------------------------------------------------
         item {
             InfoCard {
+                CardRow(Icons.Filled.HealthAndSafety,"Diagnostics and refresh"){featureOpen="recovery"}
+                Divider()
                 CardRow(Icons.Filled.Key, "Linked devices") { featureOpen = "sessions" }
                 Divider()
                 CardRow(Icons.Filled.Lock, "Privacy") {
@@ -837,4 +842,27 @@ internal fun contactCode(link:String):android.graphics.Bitmap {
         if(matrix[idx%matrix.width,idx/matrix.width])android.graphics.Color.BLACK else android.graphics.Color.WHITE
     }
     return android.graphics.Bitmap.createBitmap(pixels,matrix.width,matrix.height,android.graphics.Bitmap.Config.ARGB_8888)
+}
+
+@Composable
+private fun TypePicker(label:String,value:String,default:String,select:(String)->Unit){
+    var choosing by remember{mutableStateOf(false)}
+    InfoCard{
+        CardRow(Icons.Filled.FormatSize,label,subtitle=value.ifBlank{default}){choosing=true}
+    }
+    if(choosing)androidx.compose.material3.AlertDialog(onDismissRequest={choosing=false},title={Text(label)},
+        confirmButton={androidx.compose.material3.TextButton(onClick={choosing=false}){Text("Done")}},
+        text={LazyColumn(Modifier.heightIn(max=410.dp)){
+            val keys=app.orubus.exwa.ui.theme.families.keys.toList()
+            for(name in listOf("")+if(default=="System")keys.drop(1) else keys){
+                item(key="font"+name) {
+                    Row(Modifier.fillMaxWidth().clickable{select(name)}.padding(vertical=13.dp),
+                        verticalAlignment=Alignment.CenterVertically){
+                        Text(name.ifEmpty{default},Modifier.weight(1f),fontSize=18.sp,
+                            fontFamily=if(name.isEmpty() && default!="System")null else app.orubus.exwa.ui.theme.family(name))
+                        if(name==value)Icon(Icons.Filled.Check,"Selected",tint=MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }})
 }

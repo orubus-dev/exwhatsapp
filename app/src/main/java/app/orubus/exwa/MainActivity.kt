@@ -256,7 +256,7 @@ open class MainActivity : ComponentActivity() {
                 // answered — skip every engine, every theme, every flow and
                 // open the plain recovery screen instead. From here the user
                 // can copy the diagnostics report, switch to the no-glass
-                // Material look, or reset exwa completely.
+                // Material look, or retry without touching stored data.
                 app.orubus.exwa.ui.screens.RecoveryScreen()
                 return@setContent
             }
@@ -276,7 +276,7 @@ open class MainActivity : ComponentActivity() {
             val themeOptions by prefs.options.collectAsStateWithLifecycle(initialValue=null)
             val style=CollectionStyle.find(themeOptions?.get("interface"))
             val chosen=style?.let{ themeOptions?.get("accent-"+it.key).orEmpty().ifBlank{it.accent.id} } ?: accentId
-            ExwaTheme(accent = Accent.byId(chosen), darkMode = darkMode, style=style, ios = themeOptions?.get("interface")=="ios") {
+            ExwaTheme(typeName=themeOptions?.get("typeName").orEmpty(),accent = Accent.byId(chosen), darkMode = darkMode, style=style, ios = themeOptions?.get("interface")=="ios") {
                 Root(
                     linked = linked,
                     wizardDone = wizardDone,
@@ -487,6 +487,10 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
         CoreBus.events.filter { it.optString("event") in refreshEvents }
             .onStart { emit(JSONObject()) }.conflate().collect {
                 try {
+                    if(chats==null && openChatId==null && current==0){
+                        val initial=history.chats(aliases,matches,firstScreen=true)
+                        if(initial.isNotEmpty())chats=initial
+                    }
                     chats = history.chats(aliases, matches)
                     unavailable = false
                 } catch (e: android.database.sqlite.SQLiteException) {
@@ -631,7 +635,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             }
             inChat -> androidx.compose.runtime.key(openChatId) { androidx.compose.runtime.CompositionLocalProvider(
                 app.orubus.exwa.ui.screens.LocalPosters provides remember{app.orubus.exwa.ui.screens.ConversationPosters()},
-                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, authorLinks, privateAuthors, prefs, opts, globalWallpaper, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null}) } }
+                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, authorLinks, privateAuthors, prefs, opts, globalWallpaper, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null},::navigateTo) } }
             else -> {
                 val sectionMotion=sectionEntrance(current)
                 stash.SaveableStateProvider(current) {
@@ -644,7 +648,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                         1 -> UpdatesScreen(prefs, openSettings, ::navigateTo,rows.filterNot {opts.concealed(it.id)},accountPhoto,privateAuthors,{focusPage=it},selectedPost){seed->
                             statusMode=seed
                         }
-                        2 -> CommunitiesScreen(rows, ::navigateTo, openSettings)
+                        2 -> CommunitiesScreen(rows, ::navigateTo, openSettings,chats==null && !unavailable)
                         3 -> CallsScreen(rows.filterNot {opts.concealed(it.id)},opts,openSettings,vault)
                         4 -> YouScreen(prefs,rows.filterNot {opts.concealed(it.id)},::navigateTo,
                             {host.authenticate {privateList=true}}, {focusPage=it},{accountPhoto=it},::openResult) { current=0 }

@@ -211,6 +211,7 @@ fun PrivacyHubScreen(prefs: ExwaPrefs, store: FeatureStore, onOpen: (String) -> 
             modifier = Modifier.padding(horizontal = 4.dp)
         )
         spModifier()
+        OptionRow(prefs,"showEdits","Show edited labels","On this device only. Override in each chat’s privacy settings.")
         FeatureToggle("Anti-delete", "Keep received text and ordinary media details after sender deletion. Save a permanent copy before files expire.", antiDelete) {
             scope.launch { prefs.setPrivacy(antiDelete = it) }
         }

@@ -414,7 +414,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
             }
 
             // ---- list --------------------------------------------------------------
-            if (shown.isEmpty()) {
+            if(shown.isEmpty() && loading) LoadingRows("Chats") else if (shown.isEmpty()) {
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = if(inline || keyboardOpen)8.dp else 56.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -427,7 +427,6 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                     if(!keyboardOpen) Spacer(Modifier.height(12.dp))
                     Text(
                         when {
-                            loading -> "Opening your chats…"
                             unavailable -> "Waiting for the message store…"
                             query.isNotBlank() -> "No matching chats"
                             filter==1 -> "You’re all caught up"

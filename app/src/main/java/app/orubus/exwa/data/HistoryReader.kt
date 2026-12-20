@@ -204,7 +204,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
     }
 
     suspend fun chats(aliases: Map<String,String> = emptyMap(),
-                      matches: Map<String,String> = emptyMap()): List<Chat> = read { db ->
+                      matches: Map<String,String> = emptyMap(), firstScreen:Boolean=false): List<Chat> = read { db ->
         val sql = """
             SELECT c.jid, coalesce(nullif(trim(c.name),''), n.v, ''), c.ts,
                    c.unread,c.muted,c.pinned,c.archived,c.favorite,
@@ -216,12 +216,12 @@ class HistoryReader(private val context: Context, private val file: File = Accou
                 SELECT rowid FROM messages WHERE chat_id=c.jid AND $VISIBLE
                 ORDER BY ts DESC,rowid DESC LIMIT 1)
             WHERE c.jid<>'status@broadcast'
-        """.trimIndent()
+        """.trimIndent()+if(firstScreen)" ORDER BY c.archived,c.pinned DESC,c.ts DESC,c.jid LIMIT 10" else ""
         val authors=mutableMapOf<String,String>()
         val rows = mutableListOf<Chat>()
         val imported = mutableMapOf<String,String>()
         val address = mutableMapOf<String,String>()
-        if (aliases.isNotEmpty() || matches.isNotEmpty() || dbHasMappings(db)) {
+        if (!firstScreen && (aliases.isNotEmpty() || matches.isNotEmpty() || dbHasMappings(db))) {
             db.rawQuery("SELECT substr(k,9),v FROM prefs WHERE k LIKE 'address:%' AND trim(v)<>''",null).use {
                 while (it.moveToNext()) address[it.getString(0)] = it.getString(1)
             }
@@ -373,6 +373,16 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         }
     }
 
+    internal suspend fun cachedCalls():List<Message> = read { db ->
+        val result=mutableListOf<Message>()
+        db.rawQuery("""SELECT id,chat_id,from_me,ts,body,meta FROM messages
+            WHERE kind='call' AND deleted=0 AND view_once=0 ORDER BY ts DESC,rowid DESC LIMIT 200""",null).use { c ->
+            while(c.moveToNext()) result+=Message(c.getString(0),c.getString(1),c.getInt(2)!=0,c.getLong(3),
+                c.getString(4).orEmpty(),"call",meta=c.getString(5).orEmpty())
+        }
+        result
+    }
+
     internal suspend fun directLog():List<Message> = read { db ->
         val result=mutableListOf<Message>()
         db.rawQuery("""SELECT id,chat_id,from_me,ts,body FROM messages WHERE deleted=0 AND view_once=0
@@ -483,6 +493,15 @@ class HistoryReader(private val context: Context, private val file: File = Accou
                 c.getString(5),c.getInt(6)!=0,c.getInt(7)!=0,c.getString(8),if(masked)"" else c.getString(9),
                 c.getString(10),c.getInt(11)!=0,c.getString(12),c.getString(13).orEmpty())
         }
+    }
+
+    // Match Store.read_visible. A historical "sent" row outside the unread
+    // suffix must never win over a new arrival, even at identical timestamps.
+    suspend fun firstUnread(chat:String):String? = read { db ->
+        db.rawQuery("""SELECT id FROM messages WHERE chat_id=?1 AND from_me=0 AND
+            status NOT IN ('read','played') AND $VISIBLE ORDER BY ts DESC,rowid DESC LIMIT
+            (SELECT max(0,coalesce((SELECT unread FROM chats WHERE jid=?1),0)))""",
+            arrayOf(chat)).use { if(it.moveToLast()) it.getString(0) else null }
     }
 
     suspend fun page(chat: String, before: Anchor? = null): Page = read { db ->

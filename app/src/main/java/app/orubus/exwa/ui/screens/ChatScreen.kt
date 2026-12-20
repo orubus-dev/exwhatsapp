@@ -175,7 +175,7 @@ private val reactionRow = listOf("👍", "❤️", "😂", "😮", "😢", "🙏
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
-               memberNames: Map<String,String>, aliases: Map<String,String>, hiddenAuthors:Set<String>?, prefs: ExwaPrefs, o:ExwaPrefs.Options, globalWallpaper:String, onBack: () -> Unit, askAi: (String) -> Unit, messageTarget:String?, targetConsumed:()->Unit) {
+               memberNames: Map<String,String>, aliases: Map<String,String>, hiddenAuthors:Set<String>?, prefs: ExwaPrefs, o:ExwaPrefs.Options, globalWallpaper:String, onBack: () -> Unit, askAi: (String) -> Unit, messageTarget:String?, targetConsumed:()->Unit,openMember:(String)->Unit) {
     val scope = rememberCoroutineScope()
     val style=LocalCollection.current
     val iosThread=LocalIos.current || style!=null
@@ -386,6 +386,14 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val names=remember(chatId,chatTitle,authors,memberNames,aliases,hiddenAuthors,o){
         ConversationAuthors(chatId,chatTitle,authors,memberNames,aliases,hiddenAuthors,o)
     }
+    val selectedMembers=remember(chatId){mutableStateMapOf<String,String>()}
+    val participants=remember(names,authors,memberNames,hiddenAuthors,aliases,o){
+        if(hiddenAuthors==null || !chatId.endsWith("@g.us"))emptyMap() else authors.filterKeys{id->
+            val linked=aliases[id]
+            memberAddress(id) && id !in hiddenAuthors && !o.concealed(id) &&
+                (linked==null || linked !in hiddenAuthors && !o.concealed(linked))
+        }.mapValues{(id,name)->name.substringAfter("  ~").trim().ifEmpty{"Participant"}}
+    }
     viewingMedia?.let{(opened,file)->
         val row=indexed[opened.id]
         if(row==null || row.viewOnce || row.deleted && !permanentEligible(row)){
@@ -476,7 +484,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         }
     }
 
-    VisibleReads(chatId,prefs,listState,indexed,!finding && !tools && !info && !attachments &&
+    var positioned by remember(chatId){mutableStateOf(false)}
+    var unreadStart by remember(chatId){mutableStateOf<String?>(null)}
+    val positions=remember(ctx){ctx.getSharedPreferences(app.orubus.exwa.Accounts.scoped("reading_positions"),0)}
+    VisibleReads(chatId,prefs,listState,indexed,positioned && !finding && !tools && !info && !attachments &&
         viewingMedia==null && !pack && selected==null && library.isEmpty() && forwarding==null && !rename)
     LaunchedEffect(chatId) {
         launch { loadPage(false) }
@@ -665,6 +676,46 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             }
             var jump by remember {mutableStateOf(messageTarget)}
             var highlight by remember {mutableStateOf<String?>(null)}
+            val latestTimeline by rememberUpdatedState(timeline)
+            LaunchedEffect(chatId,firstLoad) {
+                if(firstLoad || positioned)return@LaunchedEffect
+                if(jump==null) {
+                    val first=try{history.firstUnread(chatId)}catch(_:android.database.sqlite.SQLiteException){null}
+                    unreadStart=first
+                    val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){positions.getString(chatId,null)}
+                    val savedId=saved?.substringAfter(':',"")?.takeIf{it.isNotBlank()}
+                    val target=savedId ?: first
+                    if(target!=null) {
+                        var pages=0
+                        while(messages.none{it.id==target} && older!=null && pages++<25 && !failed) loadPage(true)
+                        androidx.compose.runtime.withFrameNanos {}
+                        val index=latestTimeline.indexOfFirst{it.id==target}
+                        val fallback=latestTimeline.indexOfFirst{it.id==first}
+                        if(index>=0 || fallback>=0){
+                            val offset=if(index>=0 && savedId!=null) saved?.substringBefore(':')?.toIntOrNull() ?: 0
+                                else -listState.layoutInfo.viewportSize.height*2/3
+                            listState.scrollToItem(1+(if(index>=0)index else fallback),offset)
+                        }
+                    }
+                    positioned=true
+                }
+            }
+            if(positioned) {
+                fun savePosition(){
+                    val i=listState.firstVisibleItemIndex
+                    if(listState.layoutInfo.totalItemsCount<=1)return
+                    val id=listState.layoutInfo.visibleItemsInfo.firstOrNull{it.index==i}?.key as? String
+                    if(i==0)positions.edit().remove(chatId).apply()
+                    else if(id!=null && id in indexed)
+                        positions.edit().putString(chatId,listState.firstVisibleItemScrollOffset.toString()+":"+id).apply()
+                }
+                val saveLatest by rememberUpdatedState({savePosition()})
+                DisposableEffect(chatId){onDispose { saveLatest() }}
+                LaunchedEffect(chatId) {
+                    snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex }
+                        .collect { if(!it.first)saveLatest() }
+                }
+            }
             LaunchedEffect(jump,firstLoad) {
                 val requested=jump ?: return@LaunchedEffect
                 if(firstLoad) return@LaunchedEffect
@@ -680,6 +731,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     highlight=requested
                 }
                 jump=null
+                positioned=true
             }
             LaunchedEffect(highlight) {
                 if(highlight!=null){delay(1750);highlight=null}
@@ -798,6 +850,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             Text(dayStamp(msg.ts),Modifier.clip(RoundedCornerShape(10.dp)).background(cp.header)
                                 .padding(horizontal=10.dp,vertical=4.dp),color=cp.text,fontSize=12.sp,fontWeight=FontWeight.Medium)
                         } else if(start) Spacer(Modifier.height(4.dp))
+                        if(msg.id==unreadStart)Box(Modifier.fillMaxWidth().padding(vertical=6.dp)
+                            .background(cp.header,RoundedCornerShape(12.dp)).padding(6.dp),contentAlignment=Alignment.Center){
+                            Text("Unread messages",fontWeight=FontWeight.Medium,fontSize=13.sp,color=cp.text)
+                        }
                         val author=if(start && chatId.endsWith("@g.us") && !msg.fromMe)names.label(msg) else null
                         val ref=remember(msg.meta){
                             if("quoted" in msg.meta)runCatching{JSONObject(msg.meta).optJSONObject("quoted")}.getOrNull() else null
@@ -828,8 +884,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         }else quoted?.let(names::label)?:"Quoted message"
                         Box(Modifier.fillMaxWidth().background(if(msg.id==hit?.id || msg.id==highlight || msg.id in basket)accent.copy(alpha=.23f) else Color.Transparent,RoundedCornerShape(12.dp))){
                             SwipeReply(msg, enabled = job==null && editing == null && !sending && !recording, onReply = { startReply(msg) }) {
-                                MessageBubble(chat,LocalOwnPortrait.current,
-                                    msg = pendingReactions[msg.id]?.let{msg.copy(reactions=msg.reactions+"\nlocal:"+it+" ◷")}?:msg, options=o, end=end, author = author, quote = quoted,quoteName=quotedBy,
+                                MessageBubble(peer=chat,ownPhoto=LocalOwnPortrait.current,
+                                    participants=participants,openMember=openMember,msg = pendingReactions[msg.id]?.let{msg.copy(reactions=msg.reactions+"\nlocal:"+it+" ◷")}?:msg, options=o, end=end, author = author, quote = quoted,quoteName=quotedBy,
                                     hasQuote = !quoteId.isNullOrEmpty(), share={forwarding=msg}, present={m,f->viewingMedia=m to f}, jumpToQuote={
                                         if(isStory && quoteId!=null)scope.launch{
                                             storyPreview=runCatching{history.statusQuote(msg,quoteId,System.currentTimeMillis())}.getOrNull()
@@ -855,8 +911,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 } else if (older != null) item {
                     LaunchedEffect(older) { loadPage(true) }
                     Text("Loading earlier messages…", color = cp.textDim, modifier = Modifier.padding(16.dp))
-                } else if (timeline.isEmpty()) item {
-                    Text(if (firstLoad) "Loading…" else "No messages were included for this chat.",
+                } else if(timeline.isEmpty() && firstLoad) item{LoadingRows("Messages",4)} else if (timeline.isEmpty()) item {
+                    Text( "No messages were included for this chat.",
                         color = cp.text, modifier = Modifier.padding(16.dp).background(cp.header, RoundedCornerShape(14.dp)).padding(12.dp))
                 }
             }
@@ -880,6 +936,17 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             sendError?.let {
                 Text(it, modifier = Modifier.fillMaxWidth().background(cp.header).padding(12.dp),
                     color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            }
+            if(!finding && !recording && editing==null && !pack && participants.isNotEmpty()){
+                mentionQuery(input)?.let{query->
+                    MentionList(query,participants){id,name->
+                        val label=if(participants.values.count{it==name}>1)"$name · "+id.substringBefore('@').takeLast(4) else name
+                        selectedMembers[label]=id
+                        input=input.substringBeforeLast('@')+"@"+label+" "
+                        composerFocus.requestFocus()
+                        keyboard?.show()
+                    }
+                }
             }
             // Keep the draft in state while searching, without two competing text fields.
             if(finding) Spacer(Modifier.navigationBarsPadding().imePadding())
@@ -945,7 +1012,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         lineHeight=if(iosBar)19.sp else 22.sp, color = cp.text)
                     BasicTextField(
                         value = input,
-                        onValueChange = { input = it; sendError = null;typedAt=android.os.SystemClock.elapsedRealtime() },
+                        onValueChange = { input = it; selectedMembers.keys.toList().filterNot{label->"@$label" in it}.forEach{label->selectedMembers.remove(label)}; sendError = null;typedAt=android.os.SystemClock.elapsedRealtime() },
                         enabled = !sending,
                         singleLine = false,
                         maxLines = draftLines,
@@ -995,6 +1062,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     if(right)IconButton(onClick=togglePack,enabled=!sending){if(pack)Icon(Icons.Filled.Keyboard,"Keyboard") else LineSymbol("sticker",cp.text,"Stickers",modifier=Modifier.size(26.dp))}
                     else IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
                 }
+                if(right && !recording && editing==null)IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
                 if (recording || (input.isBlank() && editing == null && replyTo == null &&
                     (chatId.endsWith("@lid") || chatId.endsWith("@s.whatsapp.net") || chatId.endsWith("@g.us")))) {
 
@@ -1013,7 +1081,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             if (text.isNotEmpty() && !sending && saving==null) {
                                 val quote = replyTo
                                 val edit = editing
-                                val payload = JSONObject().put("text", text)
+                                val (body,mentions)=encodeMentions(text,if(edit==null)selectedMembers.filterValues{it in participants} else emptyMap())
+                                val payload = JSONObject().put("text", body)
+                                if(mentions.isNotEmpty())payload.put("mentions",org.json.JSONArray(mentions))
                                 val method = when {
                                     edit != null -> {
                                         payload.put("chatId", chatId).put("id", edit.id)
@@ -1037,6 +1107,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                     // Render before any suspending disk or socket operation. Keep IME focus.
                                     val quick=Outbox.Job(-android.os.SystemClock.elapsedRealtimeNanos(),method,payload.toString(),"saving",System.currentTimeMillis())
                                     saving=quick
+                                    val selected=selectedMembers.toMap()
+                                    selectedMembers.clear()
                                     replyTo=null
                                     input=""
                                     scope.launch { listState.scrollToItem(0) }
@@ -1047,6 +1119,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                             try{
                                                 val id=runCatching{Outbox.enqueue(ctx.applicationContext,method,payload)}.getOrNull()
                                                 if(id==null){
+                                                    selected.forEach{(k,v)->if(k !in selectedMembers)selectedMembers[k]=v}
                                                     input=recoverUnsentText(text,input)
                                                     if(replyTo==null)replyTo=quote
                                                     sendError="Couldn’t save this message. Your draft is still here."
@@ -1103,7 +1176,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                if(right && !recording && editing==null)IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
+
             }
             if(pack && !recording)StickerShelf(chatId,{emoji->input+=emoji},{pack=false})
         },
@@ -1322,7 +1395,7 @@ private fun SwipeReply(message: Message, enabled: Boolean, onReply: () -> Unit, 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: Message, options:ExwaPrefs.Options, end:Boolean, author: String?, quote: Message?, quoteName:String, hasQuote: Boolean, jumpToQuote:()->Unit, edits:()->Unit, photo:()->Unit, share:()->Unit, present:(Message,java.io.File)->Unit, onLongPress: (Float) -> Unit) {
+private fun MessageBubble(participants:Map<String,String>,openMember:(String)->Unit,peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: Message, options:ExwaPrefs.Options, end:Boolean, author: String?, quote: Message?, quoteName:String, hasQuote: Boolean, jumpToQuote:()->Unit, edits:()->Unit, photo:()->Unit, share:()->Unit, present:(Message,java.io.File)->Unit, onLongPress: (Float) -> Unit) {
     var y by remember(msg.id){mutableFloatStateOf(0f)}
     val held={onLongPress(y)}
     val mine = msg.fromMe
@@ -1330,6 +1403,8 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
 
     val onOut = if (LocalPal.current.dark) Color.White else Color(0xFF0F1F16)
     val local=if(options.on("local",default=true) && !msg.deleted && !msg.viewOnce) options.get("local:"+msg.id,msg.chatId) else ""
+    val member=HistoryReader.base(msg.sender)
+    val profile=if(member in participants)Modifier.clickable{openMember(member)} else Modifier
     val statusQuote=hasQuote && (quote?.chatId=="status@broadcast" || quoteName.endsWith(" • Status"))
     val iosBubble=LocalIos.current || LocalCollection.current!=null
     val mediaBubble=iosBubble && msg.kind in setOf("image","video") && !msg.viewOnce && !msg.deleted && options.on("gallery",default=true)
@@ -1389,7 +1464,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
             Column(Modifier.combinedClickable(onClick={manage=true},onDoubleClick=held,onLongClick=held),
                 horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
                 if (author != null) Text(author,
-                    Modifier.widthIn(max=255.dp).background(cp.bubbleIn,RoundedCornerShape(10.dp))
+                    profile.widthIn(max=255.dp).background(cp.bubbleIn,RoundedCornerShape(10.dp))
                         .padding(horizontal=10.dp,vertical=4.dp),
                     fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=cp.text,
                     maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -1454,7 +1529,7 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                             msg.kind=="image" || msg.kind=="video"->Modifier.padding(horizontal=7.dp,vertical=2.dp)
                             else->Modifier
                         }
-                        Text(author,inset,fontSize=13.sp,fontWeight=FontWeight.Bold,
+                        Text(author,profile.then(inset),fontSize=13.sp,fontWeight=FontWeight.Bold,
                             maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             color=if(LocalPal.current.dark)Color(0xFF8BCCEF) else Color(0xFF156675))
                     }
@@ -1470,9 +1545,10 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                     if(inline) {
                         // Measure the two independent elements. Wrap metadata only if it will not fit.
                         androidx.compose.ui.layout.Layout(modifier=if(statusQuote)Modifier.padding(horizontal=7.dp) else Modifier,content={
-                            Text(remember(msg.body){styledText(msg.body)},color=if(mine)onOut else cp.text,fontSize=size,
+                            Text(remember(msg.body,msg.meta,participants){mentionText(msg,participants,openMember)},
+                                color=if(mine)onOut else cp.text,fontSize=size,
                                 lineHeight=(size.value+5).sp,
-                                fontFamily=if(options.on("serif"))androidx.compose.ui.text.font.FontFamily.Serif else null)
+                                fontFamily=options.get("messageType").takeIf{it.isNotEmpty()}?.let{app.orubus.exwa.ui.theme.family(it)} ?: if(options.on("serif"))androidx.compose.ui.text.font.FontFamily.Serif else null)
                             Stamp(msg,onOut,cp)
                         }) {children,limits->
                             val body=children[0].measure(limits.copy(minWidth=0,minHeight=0))
@@ -1509,16 +1585,18 @@ private fun MessageBubble(peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: M
                         Row(Modifier.combinedClickable(enabled=!mine && !opened,onClick=photo,onLongClick=held)
                             .padding(vertical=9.dp,horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
                             Icon(Icons.Filled.LooksOne,null,tint=if(mine)onOut else cp.text)
-                            Text(if(opened)"  Opened" else "  View once",color=if(mine)onOut else cp.text,fontSize=size)
+                            val kind=remember(msg.meta){runCatching{JSONObject(msg.meta).optString("protectedKind")}.getOrNull()}
+                            Text(if(opened)"  Opened" else when(kind){"video"->"  View once video";"image"->"  View once photo";else->"  View once"},color=if(mine)onOut else cp.text,fontSize=size)
                         }
                     }else Text(
-                        if(local.isNotBlank()) local else msg.body.ifBlank { HistoryReader.preview(msg.kind,"",false,false) },
+                        if(local.isNotBlank()) AnnotatedString(local) else if(msg.body.isBlank())AnnotatedString(HistoryReader.preview(msg.kind,"",false,false))
+                        else mentionText(msg,participants,openMember),
                         color = if (mine) onOut else cp.text,
                         fontSize = size,
-                        fontFamily=if(options.on("serif")) androidx.compose.ui.text.font.FontFamily.Serif else null,
+                        fontFamily=options.get("messageType").takeIf{it.isNotEmpty()}?.let{app.orubus.exwa.ui.theme.family(it)} ?: if(options.on("serif")) androidx.compose.ui.text.font.FontFamily.Serif else null,
                         lineHeight = if(options.on("compact")) 17.sp else 21.sp
                     )
-                    if(!msg.deleted && !msg.viewOnce && (local.isNotBlank() || msg.edited)) Text(if(local.isNotBlank())"Edited locally" else "Edited",
+                    if(!msg.deleted && !msg.viewOnce && (local.isNotBlank() || (msg.edited && options.showEdits(msg.chatId)))) Text(if(local.isNotBlank())"Edited locally" else "Edited",
                         modifier=if(msg.edited)Modifier.combinedClickable(onClick=edits,onLongClick=edits).padding(vertical=3.dp)else Modifier,
                         color=if(mine)onOut else cp.textDim,fontSize=11.sp)
                     if(msg.reactions.isNotBlank() && !msg.deleted && !msg.viewOnce)
@@ -1573,7 +1651,10 @@ internal fun Outbox.Job.localRow()="local:outbox:"+id
 internal fun Outbox.Job.timelineMessage(chat:String):Message{
     val p=JSONObject(payload)
     val parent=p.optString("quoteId")
-    val meta=if(parent.isBlank())"" else JSONObject().put("quoted",JSONObject().put("stanzaId",parent)).toString()
+    val meta=JSONObject().apply{
+        if(parent.isNotBlank())put("quoted",JSONObject().put("stanzaId",parent))
+        p.optJSONArray("mentions")?.let{put("mentions",it)}
+    }.let{if(it.length()==0)"" else it.toString()}
     return Message(localRow(),chat,true,created,p.optString("text"),status="pending",meta=meta)
 }
 internal fun mergeConfirmed(existing:List<Message>,incoming:List<Message>):List<Message>{
