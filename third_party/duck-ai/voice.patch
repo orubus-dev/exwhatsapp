@@ -1,0 +1,32 @@
+--- a/duckai/src/main/java/com/orubus/duckai/DuckAi.kt
++++ b/duckai/src/main/java/com/orubus/duckai/DuckAi.kt
+@@ -164,8 +164,7 @@
+     fun soul(session: ChatSession): SoulUnit = session.soul
+
+     /** The voice loop over a session — mic in, brain between, speaker out. */
+-    fun voiceChat(session: ChatSession): VoiceChat =
+-        VoiceChat(appContext ?: throw IllegalStateException("DuckAi.init(context) first"), session)
++    fun voiceChat(lane: Lane): VoiceChat = VoiceChat(lane.engine())
+
+     /**
+      * Warm the main lane in the background: derive live front-end versions
+--- a/duckai/src/main/java/com/orubus/duckai/DuckEngine.kt
++++ b/duckai/src/main/java/com/orubus/duckai/DuckEngine.kt
+@@ -365,6 +365,17 @@
+
+     /** POST chat → full SSE text, using the given token. `onToken` streams
+      *  each chunk as it comes off the wire. */
++    // Use the account's normal SDK session. A rejected voice request is final.
++    internal fun voiceRequest(): Request {
++        val session = currentToken() ?: mint()
++        return laneRequest("https://duckduckgo.com/duckchat/v1/ice-servers")
++            .header("x-vqd-hash-1", session.header)
++            .header("x-fe-version", feVersion)
++            .header("x-fe-signals", session.signals)
++            .header("x-ddg-journey-id", session.journey)
++            .build()
++    }
++
+     private fun chatOnce(t: Token, model: String, messages: JSONArray, timeoutMs: Int, onToken: ((String) -> Unit)? = null): String {
+         val body = JSONObject().apply {
+             put("model", model)

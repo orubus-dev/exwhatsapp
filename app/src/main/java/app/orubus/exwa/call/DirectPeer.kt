@@ -87,13 +87,22 @@ internal class DirectPeer(
         }
     }
 
-    fun open(){
+    private var data:DataChannel?=null
+    private val ready=CompletableDeferred<Unit>()
+    suspend fun awaitChannel()=withTimeout(17000){ready.await()}
+    fun sendEvent(json:String):Boolean = data?.send(DataChannel.Buffer(
+        java.nio.ByteBuffer.wrap(json.toByteArray(Charsets.UTF_8)),false))==true
+
+    fun open(relays:List<PeerConnection.IceServer>?=null,channelName:String?=null,receiveOnly:Boolean=false,
+             event:(String)->Unit={}){
+        require((channelName==null)==(relays==null))
+        if(relays!=null)require(relays.isNotEmpty() && !video)
         check(!closed.get() && peer==null)
         init(ctx)
         val builder=PeerConnectionFactory.builder()
         // Local emulators have no validated Internet connection. Use system
         // interface enumeration there, without disabling media encryption.
-        if(labTest)builder.setOptions(PeerConnectionFactory.Options().apply{disableNetworkMonitor=true})
+        if(labTest && relays==null)builder.setOptions(PeerConnectionFactory.Options().apply{disableNetworkMonitor=true})
         if(video) {
             if(labTest) {
                 builder.setVideoEncoderFactory(SoftwareVideoEncoderFactory()).setVideoDecoderFactory(SoftwareVideoDecoderFactory())
@@ -105,10 +114,11 @@ internal class DirectPeer(
         }
         val f=builder.createPeerConnectionFactory()
         factory=f
-        val servers=if(labTest) emptyList() else listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
+        val servers=relays ?: if(labTest) emptyList() else listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
         val cfg=PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN
-            tcpCandidatePolicy=PeerConnection.TcpCandidatePolicy.DISABLED
+            if(relays==null)tcpCandidatePolicy=PeerConnection.TcpCandidatePolicy.DISABLED
+            else iceTransportsType=PeerConnection.IceTransportsType.RELAY
         }
         val pc=requireNotNull(f.createPeerConnection(cfg,observer))
         peer=pc
@@ -122,6 +132,33 @@ internal class DirectPeer(
             if(!android.os.Build.FINGERPRINT.contains("generic") && !android.os.Build.HARDWARE.startsWith("ranchu")){
                 pc.setAudioRecording(false)
             }
+        }
+        if(receiveOnly){
+            check(channelName!=null)
+            pc.setAudioRecording(false)
+            voice.setEnabled(false)
+        }
+        if(channelName!=null){
+            if(labTest){pc.setAudioRecording(false);voice.setEnabled(false)}
+            val channel=requireNotNull(pc.createDataChannel(channelName,DataChannel.Init()))
+            data=channel
+            channel.registerObserver(object:DataChannel.Observer{
+                override fun onBufferedAmountChange(previousAmount:Long){}
+                override fun onStateChange(){
+                    handler.post {
+                        if(!closed.get())when(channel.state()){
+                            DataChannel.State.OPEN->ready.complete(Unit)
+                            DataChannel.State.CLOSED->observer.onConnectionChange(PeerConnection.PeerConnectionState.CLOSED)
+                            else->Unit
+                        }
+                    }
+                }
+                override fun onMessage(buffer:DataChannel.Buffer){
+                    if(closed.get() || buffer.binary || buffer.data.remaining() !in 1..262144)return
+                    val message=Charsets.UTF_8.decode(buffer.data).toString()
+                    handler.post {if(!closed.get())event(message)}
+                }
+            })
         }
         if(video){
             val source=f.createVideoSource(false)
@@ -173,6 +210,9 @@ internal class DirectPeer(
         check(!closed.get())
         pc.setLocalDescription(d,sdp)
         d.applied.await()
+        // The voice relay accepts the initial offer. Relay candidates are
+        // gathered locally after setLocalDescription and never uploaded.
+        if(data!=null)return@withTimeout sdp.description
         withTimeoutOrNull(7000L){collected.await()}
         ensureActive()
         check(!closed.get())
@@ -220,6 +260,13 @@ internal class DirectPeer(
     fun close(){
         if(!closed.compareAndSet(false,true))return
         collected.cancel()
+        ready.cancel()
+        data?.let{channel->
+            runCatching{channel.unregisterObserver()}
+            runCatching{channel.close()}
+            runCatching{channel.dispose()}
+        }
+        data=null
         // A delayed button callback must never touch a disposed JNI track.
         val videoTrack=local
         val audioTrack=mic
@@ -253,6 +300,14 @@ internal class DirectPeer(
         val b=JavaI420Buffer.allocate(320,240)
         val frame=VideoFrame(b,0,System.nanoTime())
         try {videoSource!!.capturerObserver.onFrameCaptured(frame)} finally {frame.release()}
+    }
+    internal suspend fun receivedEnergy():Double {
+        val stats=CompletableDeferred<Double>()
+        requireNotNull(peer).getStats(RTCStatsCollectorCallback { report->
+            stats.complete(report.statsMap.values.filter{it.type=="inbound-rtp" && it.members["kind"]=="audio"}
+                .sumOf{(it.members["totalAudioEnergy"] as? Number)?.toDouble() ?: 0.0})
+        })
+        return withTimeout(2000){stats.await()}
     }
     internal suspend fun testInbound():Set<String> {
         check(labTest)

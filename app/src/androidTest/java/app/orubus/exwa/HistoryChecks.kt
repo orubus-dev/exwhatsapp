@@ -67,12 +67,16 @@ class HistoryChecks : Instrumentation() {
     private var opticsOnly=false
     private var surfaceChecks=false
     private var silentPeers=false
+    private var studioChecks=false
+    private var voiceOnly=false
     private var aiChecks=false
     override fun onCreate(arguments: Bundle?) {
         silentPeers=arguments?.getString("loopback")=="silent"
         opticsOnly=arguments?.getString("surfaces")=="optics"
         surfaceChecks=opticsOnly || arguments?.getString("surfaces")=="yes"
-        aiChecks=arguments?.getString("orubus")=="synthetic"
+        studioChecks=arguments?.getString("orubus")=="studio"
+        voiceOnly=arguments?.getString("orubus")=="voice"
+        aiChecks=voiceOnly || arguments?.getString("orubus")=="synthetic"
         super.onCreate(arguments)
         sampleMedia = arguments?.getString("sampleMedia") == "yes"
         counts = arguments?.getString("localCounts") == "yes"
@@ -175,11 +179,10 @@ class HistoryChecks : Instrumentation() {
         decoded66.recycle()
         check(runCatching{decodeProtectedPhoto(ByteArray(24))}.isFailure)
         out.putString("protectedDecode","passed")
-        check(duckTrusted(android.net.Uri.parse("https://duck.ai/")))
-        check(duckTrusted(android.net.Uri.parse("https://duckduckgo.com/?ia=chat")))
-        for(url in listOf("http://duck.ai","https://duck.ai.example.com","https://duck.ai@other.test","file:///data/"))
-            check(!duckTrusted(android.net.Uri.parse(url)))
-        out.putString("duckOrigins","passed")
+        val relays=com.orubus.duckai.VoiceChat.parseRelays("""{"iceServers":[{"urls":["stun:unused","turns:relay.example:443"]}]}""")
+        check(relays.single().urls.single()=="turns:relay.example:443")
+        check(runCatching{com.orubus.duckai.VoiceChat.parseRelays("""{"iceServers":[]}""")}.isFailure)
+        out.putString("voiceRelay","passed")
         for(x in listOf(.40f,.46f,.50f,.54f,.60f)){
             val middleHold=StoryGestures()
             middleHold.down(x,true);middleHold.tick(6000)
@@ -793,11 +796,17 @@ class HistoryChecks : Instrumentation() {
             check(mentionText(marked64,emptyMap()){}.text=="Hello @Participant and @Participant!")
             check(mentionText(marked64.copy(meta="{}"),emptyMap()){}.text==wire64)
             out.putString("groupMentions","passed")
-            check(voicePrompt(listOf(" ", "  Hello  "))=="Hello")
-            check(voicePrompt(null)==null && voicePrompt(listOf("x".repeat(4001)))==null)
-            check(userInterrupted("The sky is blue.", "hold on"))
-            check(!userInterrupted("The sky is blue.", "sky is blue") && !userInterrupted("Hello", "hmm"))
-            check(spokenWords("**One**  two")=="One two")
+            var turns=0
+            val live=OrubusTranscript { a,b->check(a=="Hi" && b=="Hello");turns++ }
+            check(live.receive("bad")==null)
+            check(live.receive("""{"type":"input_audio_buffer.speech_started"}""")==LivePhase.Hearing)
+            check(live.receive("""{"type":"response.output_audio_transcript.delta","delta":"Hello"}""")==null)
+            check(live.receive("""{"type":"output_audio_buffer.started"}""")==LivePhase.Speaking)
+            live.receive("""{"type":"response.done"}""")
+            check(turns==0)
+            live.receive("""{"type":"conversation.item.input_audio_transcription.completed","transcript":"Hi"}""")
+            live.receive("""{"type":"response.done"}""")
+            check(turns==1)
             out.putString("voiceTranscript","passed")
             val base=targetContext.packageName
             check(Accounts.slotOf(base,base)==1)
@@ -1465,41 +1474,26 @@ class HistoryChecks : Instrumentation() {
         } finally { SQLiteDatabase.deleteDatabase(file) }
     }
 
-    // Run without recording ambient sound or playing anything through the speaker.
-    private suspend fun voiceFixture(host:Activity,out:Bundle){
-        val started=kotlinx.coroutines.CompletableDeferred<Int>()
-        val tts=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){
-            if(android.speech.SpeechRecognizer.isRecognitionAvailable(host))out.putString("recognitionService","available")
-            android.speech.tts.TextToSpeech(host){started.complete(it)}
-        }
-        val file=java.io.File.createTempFile("voice-fixture",".wav",targetContext.cacheDir)
+    // Synthetic prompt. No capture, playout, user history or microphone grant.
+    private suspend fun voiceFixture(host:Activity,out:Bundle)=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){
+        check(host.packageName.endsWith(".checks64"))
+        check(host.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+        val stream=OrubusLive(host,true,{ out.putString("voiceState",it.name) },{
+            val kind=runCatching{org.json.JSONObject(it).optString("type")}.getOrNull()
+            if(kind=="output_audio_buffer.started")out.putString("audioEvent","passed")
+            if(kind=="error")out.putString("voiceEvent","rejected")
+        })
         try{
-            check(kotlinx.coroutines.withTimeout(12000){started.await()}==android.speech.tts.TextToSpeech.SUCCESS)
-            tts.language=java.util.Locale.US
-            suspend fun render(text:String){
-                val done=kotlinx.coroutines.CompletableDeferred<Boolean>()
-                tts.setOnUtteranceProgressListener(object:android.speech.tts.UtteranceProgressListener(){
-                    override fun onStart(id:String?)=Unit
-                    override fun onDone(id:String?){done.complete(true)}
-                    override fun onError(id:String?){done.complete(false)}
-                })
-                check(tts.synthesizeToFile(text,Bundle(),file,"fixture")==android.speech.tts.TextToSpeech.SUCCESS)
-                check(kotlinx.coroutines.withTimeout(16000){done.await()} && file.length()>44)
+            kotlinx.coroutines.withTimeout(55000){stream.connect()}
+            out.putString("voiceChannel","passed")
+            stream.requestTestReply()
+            kotlinx.coroutines.withTimeout(15500){
+                while(stream.energy()<=0.000001)kotlinx.coroutines.delay(300)
             }
-            render("What is the color of the sky on a clear sunny day?")
-            out.putString("synthesis","passed")
-            val recognized=OfflineSpeech.transcribe(targetContext,file)
-            check("sky" in recognized.lowercase())
-            out.putString("syntheticSpeech","passed")
-            val answer=OrubusPlugin.ask(host,AiTask.Chat,requireNotNull(voicePrompt(listOf(recognized))),
-                com.orubus.duckai.DuckModels.defaults.first().id,null)
-            check(answer.text.contains("blue",true))
-            render(spokenWords(answer.text).take(240))
             out.putString("voiceRoundTrip","passed")
-        }finally{
-            tts.shutdown()
-            file.delete()
-        }
+        }catch(e:com.orubus.duckai.VoiceChat.Rejected){
+            out.putString("voiceHTTP",e.stage+" "+e.status+" "+e.category)
+        }finally{stream.close()}
     }
 
     private suspend fun checkDeviceExports() {
@@ -1565,6 +1559,11 @@ class HistoryChecks : Instrumentation() {
                 finish(Activity.RESULT_OK,out)
                 return
             }
+            if(studioChecks){
+                exerciseOrubus(out)
+                finish(Activity.RESULT_OK,out)
+                return
+            }
             if(aiChecks){
                 check(targetContext.packageName.endsWith(".checks64"))
                 fun openFixture()=startActivitySync(android.content.Intent(targetContext, MainActivity::class.java)
@@ -1573,7 +1572,8 @@ class HistoryChecks : Instrumentation() {
                 runBlocking{
                     try{
                         voiceFixture(host,out)
-                    }catch(e:Exception){out.putString("voiceFixture",e.javaClass.simpleName)}
+                    }catch(e:Exception){out.putString("voiceFixture",e.javaClass.simpleName+" "+e.stackTrace.firstOrNull()?.let{it.fileName+"#"+it.lineNumber})}
+                    if(voiceOnly)return@runBlocking
                     val bitmap=android.graphics.Bitmap.createBitmap(192,192,android.graphics.Bitmap.Config.ARGB_8888)
                     bitmap.eraseColor(android.graphics.Color.RED)
                     val output=java.io.ByteArrayOutputStream()
@@ -1600,7 +1600,7 @@ class HistoryChecks : Instrumentation() {
                     }
                 }
                 runOnMainSync{host.finish()}
-                val complete=listOf("Chat","See","Create","voiceRoundTrip").all{out.getString(it)=="passed"}
+                val complete=(if(voiceOnly)listOf("voiceRoundTrip") else listOf("Chat","See","Create","voiceRoundTrip")).all{out.getString(it)=="passed"}
                 finish(if(complete) Activity.RESULT_OK else Activity.RESULT_CANCELED,out)
                 return
             }

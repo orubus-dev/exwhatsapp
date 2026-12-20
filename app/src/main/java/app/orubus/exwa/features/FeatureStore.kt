@@ -72,20 +72,24 @@ class FeatureStore(context: Context) {
     }
     internal fun clearCurrentThread(){check(prefs.edit().remove("guestHistory").commit())}
 
-    internal fun guestHistory(owner:String):List<Pair<Boolean,String>>{
+    internal fun guestHistory(owner:String):List<Pair<Boolean,String>> =
+        loadOrubusTurns(owner).map{it.mine to it.text}
+    internal fun loadOrubusTurns(owner:String):List<app.orubus.exwa.ui.screens.Turn>{
         if(owner.isBlank())return emptyList()
         val data=JSONObject(prefs.getString("guestHistory","{}")?:"{}")
         if(data.optString("owner")!=owner)return emptyList()
         val turns=data.getJSONArray("turns")
         return List(turns.length().coerceAtMost(60)){index->
             val entry=turns.getJSONObject(index)
-            entry.getBoolean("mine") to entry.getString("body")
+            app.orubus.exwa.ui.screens.Turn(entry.getBoolean("mine"),entry.getString("body"),created=entry.optLong("created"))
         }
     }
-    internal fun saveGuestHistory(owner:String,turns:List<Pair<Boolean,String>>){
+    internal fun saveGuestHistory(owner:String,turns:List<Pair<Boolean,String>>,times:List<Long> = emptyList()){
         require(owner.isNotBlank())
         val array=JSONArray()
-        turns.takeLast(60).forEach{(mine,value)->array.put(JSONObject().put("mine",mine).put("body",value.take(16000)))}
+        val stamps=times.takeLast(60)
+        turns.takeLast(60).forEachIndexed{i,(mine,value)->array.put(JSONObject().put("mine",mine)
+            .put("body",value.take(16000)).put("created",stamps.getOrNull(i) ?: 0L))}
         val data=JSONObject().put("owner",owner).put("turns",array)
         check(prefs.edit().putString("guestHistory",data.toString()).commit())
     }

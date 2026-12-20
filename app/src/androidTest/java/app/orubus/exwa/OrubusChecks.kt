@@ -1,0 +1,129 @@
+package app.orubus.exwa
+
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.*
+import android.view.PixelCopy
+import android.view.Window
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.*
+import app.orubus.exwa.data.ExwaPrefs
+import app.orubus.exwa.ui.screens.*
+import app.orubus.exwa.ui.theme.ExwaTheme
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Only render synthetic text in a separate unlinked test application. */
+internal fun Instrumentation.exerciseOrubus(out:Bundle){
+    check(targetContext.packageName.endsWith(".checks64"))
+    val host=startActivitySync(Intent(targetContext, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+    check(host.packageName=="app.orubus.exwa.checks64")
+    val prefs=ExwaPrefs(host)
+    runBlocking{
+        check(!prefs.linked.first() && prefs.phone.first() in setOf("","studio-test"))
+        if(prefs.phone.first().isBlank())prefs.setLinked(false,"studio-test")
+        prefs.setAiEnabled(true)
+        prefs.option("nativeAiNotice",true)
+        prefs.option("guestHistory",false)
+        prefs.option("deviceAI",true)
+    }
+    try{
+        for(mode in listOf("empty","chat","image","light","thread")){
+            if(mode=="thread")runBlocking{
+                val turns=listOf(true to "Hey",false to "Hey. What’s on your mind?",true to "What’s up",
+                    false to "All good. How’s life on your end? Writing, coding, or finally taking a break?")
+                app.orubus.exwa.features.FeatureStore(host).saveGuestHistory("studio-test",turns,List(4){System.currentTimeMillis()})
+                prefs.option("guestHistory",true)
+            }
+            val ready=CountDownLatch(1)
+            lateinit var source:Window
+            val held=CountDownLatch(1)
+            runOnMainSync{
+                if(Build.VERSION.SDK_INT>=27)host.setShowWhenLocked(true)
+                host.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                host.setContent{
+                    ExwaTheme(darkMode=if(mode=="light")"light" else "dark"){
+                        Dialog({},properties=DialogProperties(usePlatformDefaultWidth=false,
+                            securePolicy=SecureFlagPolicy.SecureOff)){
+                            source=(LocalView.current.parent as DialogWindowProvider).window
+                            Box(Modifier.fillMaxSize().background(orubusCanvas()).onGloballyPositioned{
+                                out.putString("bounds"+mode,it.size.toString())
+                                if(it.size.width>0 && it.size.height>0)ready.countDown()
+                            }){
+                                if(mode=="empty" || mode=="thread")OrubusScreen(prefs,""){}
+                                else Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
+                                    OrubusTurn("Hey",true,onHold={held.countDown()})
+                                    OrubusTurn("Hey. What’s on your mind?",false,voice={})
+                                    OrubusTurn(if(mode=="image")"Create a blue cup" else "What’s up",true)
+                                    if(mode=="image")OrubusWaiting(AiTask.Create)
+                                    else OrubusTurn("All good. How’s life on your end? Writing, coding, or finally taking a break?",false,voice={})
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            check(ready.await(8,TimeUnit.SECONDS))
+            Thread.sleep(1250)
+            waitForIdleSync()
+            out.putString("decor"+mode,source.decorView.width.toString()+"x"+source.decorView.height)
+            val pixels=Bitmap.createBitmap(source.decorView.width,source.decorView.height,Bitmap.Config.ARGB_8888)
+            var result=-1
+            for(attempt in 1..5){
+                val copied=CountDownLatch(1)
+                runOnMainSync{
+                    try{PixelCopy.request(source,pixels,{result=it;copied.countDown()},Handler(Looper.getMainLooper()))}
+                    catch(_:IllegalArgumentException){copied.countDown()}
+                }
+                check(copied.await(4,TimeUnit.SECONDS))
+                if(result==PixelCopy.SUCCESS)break
+                Thread.sleep(210)
+            }
+            if(result!=PixelCopy.SUCCESS){
+                var drawn=false
+                runOnMainSync{
+                    val view=source.decorView
+                    drawn=runCatching{view.draw(android.graphics.Canvas(pixels))}.isSuccess
+                }
+                check(drawn)
+                out.putString("fallback"+mode,"draw")
+            }
+            targetContext.cacheDir.resolve("studio-$mode.png").outputStream().use{
+                check(pixels.compress(Bitmap.CompressFormat.PNG,100,it))
+            }
+            if(mode=="empty" || mode=="thread"){
+                runOnMainSync{runCatching{source.decorView.draw(android.graphics.Canvas(pixels))}}
+                targetContext.cacheDir.resolve("studio-$mode-draw.png").outputStream().use{
+                    check(pixels.compress(Bitmap.CompressFormat.PNG,100,it))
+                }
+            }
+            pixels.recycle()
+            if(mode=="chat"){
+                // Dispatch only to our synthetic dialog, never to another app.
+                val t=SystemClock.uptimeMillis()
+                fun touch(action:Int)=runOnMainSync {
+                    val d=host.resources.displayMetrics.density
+                    val ev=android.view.MotionEvent.obtain(t,SystemClock.uptimeMillis(),action,
+                        source.decorView.width-46*d,41*d,0)
+                    try{source.decorView.dispatchTouchEvent(ev)}finally{ev.recycle()}
+                }
+                touch(android.view.MotionEvent.ACTION_DOWN)
+                val success=held.await(2500,TimeUnit.MILLISECONDS)
+                touch(android.view.MotionEvent.ACTION_UP)
+                out.putString("longPress",if(success)"passed" else "missed")
+                if(success)Thread.sleep(450)
+            }
+            out.putString(mode,"passed")
+        }
+    }finally{runOnMainSync{host.finish()}}
+}

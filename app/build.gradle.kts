@@ -77,7 +77,7 @@ android {
 }
 
 dependencies {
-    implementation(files("libs/duckai-0.2.0.aar"))
+    implementation(files("libs/duckai-0.2.0-orubus.aar"))
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")

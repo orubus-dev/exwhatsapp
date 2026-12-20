@@ -4,7 +4,33 @@ import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
 
-import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.DropdownMenu as NativeMenu
+import androidx.compose.foundation.shape.CircleShape as Round
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.*
+import androidx.compose.animation.core.*
+import androidx.compose.ui.graphics.graphicsLayer
+import app.orubus.exwa.features.LocalMotion
+import kotlinx.coroutines.flow.first
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -105,7 +131,7 @@ internal class GuestChat : CookieJar {
 }
 
 private class GuestLimit : IOException()
-internal data class Turn(val mine: Boolean, val text: String, val art:ByteArray?=null)
+internal data class Turn(val mine: Boolean, val text: String, val art:ByteArray?=null,val created:Long=System.currentTimeMillis())
 
 // Include only complete exchanges from this session within the guest service limit.
 internal fun guestPrompt(input:String,history:List<Turn>,share:Boolean):String{
@@ -126,7 +152,7 @@ internal fun guestPrompt(input:String,history:List<Turn>,share:Boolean):String{
 fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     val enabled by prefs.aiEnabled.collectAsStateWithLifecycle(initialValue = false)
     var settings by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf(initial) }
+    var draft by remember { mutableStateOf(initial.take(4000)) }
     val opts by prefs.options.collectAsStateWithLifecycle(initialValue=null)
     val owner by prefs.phone.collectAsStateWithLifecycle(initialValue="")
     val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -134,6 +160,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     val keep=enabled && owner.isNotBlank() && opts?.on("guestHistory")==true
     val history = remember(owner,enabled,keep) { mutableStateListOf<Turn>() }
     var ready by remember(owner,enabled,keep){mutableStateOf(!keep)}
+    var readReply by remember(owner){mutableStateOf<String?>(null)}
     var erase by remember{mutableStateOf(false)}
     var session by remember{mutableIntStateOf(0)}
     val scope = rememberCoroutineScope()
@@ -144,8 +171,8 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     LaunchedEffect(owner,keep){
         if(keep){
             try{
-                val turns=withContext(Dispatchers.IO){storage.guestHistory(owner)}
-                history.addAll(turns.map{Turn(it.first,it.second)})
+                val turns=withContext(Dispatchers.IO){storage.loadOrubusTurns(owner)}
+                history.addAll(turns)
             }catch(e:CancellationException){throw e}
             catch(_:Exception){error="Couldn’t read saved history. Turn off history to start a temporary chat.";return@LaunchedEffect}
             ready=true
@@ -168,9 +195,17 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     val list = rememberLazyListState()
     val palette = LocalPal.current
     var voice by remember(owner,enabled,keep){mutableStateOf(false)}
-    val guest=opts?.on("guestRoute",default=true)==true
+    // Retire the web route without changing a user's explicit guest-text preference.
+    LaunchedEffect(opts?.on("guestRoute",default=true)){
+        if(opts?.on("guestRoute",default=true)==false){
+            prefs.option("deviceAI",true)
+            prefs.option("guestRoute",true)
+        }
+    }
+    val focus=remember { FocusRequester() }
+    val focusManager=LocalFocusManager.current
     val activity=androidx.compose.ui.platform.LocalContext.current.exwaActivity()
-    val plugin=guest && opts?.on("deviceAI",default=true)==true
+    val plugin=opts?.let{!it.on("guestRoute",default=true) || it.on("deviceAI",default=true)}==true
     var task by remember(plugin,owner){mutableStateOf(AiTask.Chat)}
     var model by remember(owner){mutableStateOf(DuckModels.defaults.first())}
     var menu by remember{mutableStateOf(false)}
@@ -216,7 +251,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         dismissButton={TextButton(onClick={discardDraft=false}){Text("Keep writing")}})
     if(showThreads && keep)ThreadLibrary(storage,owner,{showThreads=false}){turns->
         history.clear()
-        history.addAll(turns.map{Turn(it.first,it.second)})
+        history.addAll(turns)
         session++
         task=AiTask.Chat
         photo=null
@@ -224,12 +259,42 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         draft=""
         showThreads=false
     }
+    suspend fun persist(){
+        if(!keep)return
+        val turns=history.takeLast(60).map{it.mine to it.text}
+        val times=history.takeLast(60).map{it.created}
+        val account=owner
+        try { withContext(Dispatchers.IO){
+            if(prefs.phone.first()==account && prefs.options.first().on("guestHistory"))
+                storage.saveGuestHistory(account,turns,times)
+        } }
+        catch(e:CancellationException){throw e}
+        catch(_:Exception){error="Reply received. Couldn’t save this conversation locally."}
+    }
+    fun openVoice(read:String?=null){
+        if(busy || !enabled || !ready || !plugin)return
+        focusManager.clearFocus()
+        readReply=read
+        voice=true
+    }
+    fun chooseTool(option:AiTask){
+        if(busy || !enabled || !plugin)return
+        menu=false
+        if(option==AiTask.See){
+            picker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        } else {
+            photo=null
+            task=option
+            focus.requestFocus()
+        }
+    }
     fun send(retry:String?=null){
-        if(busy || !ready)return
+        if(busy || !ready || !enabled || opts==null)return
         val pending = retry ?: draft.trim().ifBlank{"Describe this photo."}
         busy = true
         error = null
         pendingTurn=if(retry==null)pending else null
+        focusManager.clearFocus()
         sendingJob=scope.launch {
             try {
                 val prompt=guestPrompt(pending,if(retry==null)history else history.dropLast(2),opts?.on("guestContext")==true)
@@ -250,13 +315,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                 photo=null
                 task=AiTask.Chat
                 draft = ""
-                if(keep){
-                    val turns=history.takeLast(60).map{it.mine to it.text}
-                    val account=owner
-                    try{withContext(Dispatchers.IO){storage.saveGuestHistory(account,turns)}}
-                    catch(e:CancellationException){throw e}
-                    catch(_:Exception){error="Reply received. Couldn’t save this conversation locally."}
-                }
+                persist()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: com.orubus.duckai.DuckEngine.BusyException) {
@@ -275,92 +334,180 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             }
         }
     }
-    val acknowledged=opts?.on("deviceNotice")==true
+    if(opts==null){
+        LoadingRows("Messages",3)
+        return
+    }
+    val acknowledged=opts?.on("nativeAiNotice")==true
     if(enabled && plugin && !acknowledged){
         AlertDialog(onDismissRequest=back,title={Text("Orubus AI on this device")},
-            text={Text("AI can make mistakes. The Duck AI plugin sends your prompts and selected photos to its service. Voice chat shares microphone audio with Duck.ai after you allow it. Generated images stay in this session unless you save them.")},
-            confirmButton={TextButton(onClick={scope.launch{prefs.option("deviceNotice",true);prefs.option("aiNoticeSeen",true)}}){Text("Continue")}},
+            text={Text("AI can make mistakes. The Duck AI plugin receives prompts and selected photos. Voice mode streams your microphone to OpenAI through Duck’s relay. Each call starts with a fresh session. Save generated images to keep them.")},
+            confirmButton={TextButton(onClick={scope.launch{prefs.option("deviceNotice",true);prefs.option("aiNoticeSeen",true);prefs.option("nativeAiNotice",true)}}){Text("Continue")}},
             dismissButton={TextButton(onClick=back){Text("Cancel")}})
         return
     }
-    if(voice && enabled && ready){
-        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()){
-            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f)){
-                    Text("Orubus voice",style=MaterialTheme.typography.titleMedium)
-                    Text("Voice powered by Duck.ai",style=MaterialTheme.typography.bodySmall)
-                }
-                TextButton(onClick={voice=false}){Text("End",color=MaterialTheme.colorScheme.error)}
-            }
-            DuckPage("",voiceCall=true,endCall={voice=false}){}
-        }
+    if(voice && enabled && ready && plugin){
+        OrubusVoice(exit={voice=false;readReply=null},readReply=readReply,exchange={words,reply->
+            history.add(Turn(true,words))
+            history.add(Turn(false,reply))
+            canRegenerate=false
+            scope.launch { persist() }
+        })
         return
     }
     if (settings) {
         AiSettings(prefs) { settings = false }
         return
     }
-    LaunchedEffect(history.size,pendingTurn) {
-        if(history.isNotEmpty() || pendingTurn!=null)list.animateScrollToItem(history.size+if(pendingTurn!=null)1 else 0)
+    // Anchor the submitted prompt once. Do not drag someone away from a
+    // previous answer as tokens arrive or re-scroll when streaming finishes.
+    val motion=LocalMotion.current
+    val waiting=pendingTurn!=null
+    LaunchedEffect(session,waiting,ready){
+        if(ready && (history.isNotEmpty() || waiting)){
+            val index=history.size+if(waiting)1 else 0
+            if(waiting && motion)list.animateScrollToItem(index) else list.scrollToItem(index)
+        }
     }
-    Column(Modifier.fillMaxSize().background(palette.bg).systemBarsPadding().imePadding()) {
-        if(!plugin && opts?.on("aiNoticeSeen")==false){
+    LaunchedEffect(error){
+        if(error!=null)list.animateScrollToItem(list.layoutInfo.totalItemsCount.coerceAtLeast(1)-1)
+    }
+    var shareHint by remember(session){mutableIntStateOf(0)}
+    var confirmNew by remember{mutableStateOf(false)}
+    var navigation by remember{mutableStateOf(false)}
+    fun newChat(){
+        if(busy)return
+        scope.launch{
+            busy=true
+            try{
+                if(keep)withContext(Dispatchers.IO){storage.switchThread(owner,null)}
+                history.clear()
+                error=null;draft="";photo=null;session++
+                task=AiTask.Chat
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){error="Couldn’t archive this chat. Check saved conversations."}
+            finally{busy=false}
+        }
+    }
+    if(confirmNew)AlertDialog(onDismissRequest={confirmNew=false},title={Text("Start a new chat?")},
+        text={Text(if(keep)"The current chat will be archived. Unsent drafts and unsaved artwork will be lost."
+            else "This temporary chat, drafts and unsaved images will be cleared.")},
+        confirmButton={TextButton({confirmNew=false;newChat()}){Text("New chat")}},
+        dismissButton={TextButton({confirmNew=false}){Text("Cancel")}})
+    val canvas=orubusCanvas()
+    val controls=orubusSurface()
+    val ink=if(palette.dark)Color.White else Color(0xff18181a)
+    Column(Modifier.fillMaxSize().background(canvas).safeDrawingPadding().imePadding(),
+        horizontalAlignment=Alignment.CenterHorizontally) {
+        if(enabled && !plugin && opts?.on("aiNoticeSeen")==false){
             fun accept(){scope.launch{prefs.option("aiNoticeSeen",true)}}
             AlertDialog(onDismissRequest={accept()},title={Text("Before you chat")},text={Text(warning+" Only share details you want the selected service to receive.")},
                 confirmButton={TextButton(onClick={accept()}){Text("Got it")}})
         }
-        var speaking by remember{mutableStateOf(false)}
-        LaunchedEffect(history.size){if(history.isNotEmpty()){speaking=true;kotlinx.coroutines.delay(2200);speaking=false}}
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-            IconButton(onClick=back){Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(21.dp))}
-            Box(Modifier.weight(1f)){
-                TextButton(enabled=plugin && enabled && !busy,onClick={modelsOpen=true}){
-                    Text(if(plugin && enabled)model.label+"  ⌄" else "Orubus",color=palette.text,
-                        style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+        LaunchedEffect(shareHint){if(shareHint>0){kotlinx.coroutines.delay(5000);shareHint=0}}
+        val empty=history.isEmpty() && !busy
+        Box(Modifier.widthIn(max=740.dp).fillMaxWidth()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+            Box{
+                IconButton({navigation=true},Modifier.size(46.dp).background(controls,Round)){
+                    Icon(Icons.Outlined.ShortText,"Conversation menu",Modifier.size(26.dp),tint=ink)
                 }
-                DropdownMenu(expanded=modelsOpen,onDismissRequest={modelsOpen=false}){
+                NativeMenu(navigation,{navigation=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
+                    DropdownMenuItem(text={Text("Back to EXWA")},leadingIcon={Icon(Icons.Outlined.ArrowBack,null)},
+                        onClick={navigation=false;back()})
+                    if(keep)DropdownMenuItem(text={Text("Conversations")},enabled=!busy,leadingIcon={Icon(Icons.Outlined.History,null)},
+                        onClick={navigation=false;if(draft.isNotBlank() || photo!=null)discardDraft=true else showThreads=true})
+                    if(plugin && enabled)DropdownMenuItem(text={Text(model.label)},enabled=!busy,
+                        leadingIcon={Icon(Icons.Outlined.AutoAwesome,null)},onClick={navigation=false;modelsOpen=true})
+                    DropdownMenuItem(text={Text("AI settings")},enabled=!busy,
+                        leadingIcon={Icon(Icons.Outlined.Settings,null)},onClick={navigation=false;settings=true})
+                }
+                NativeMenu(modelsOpen,{modelsOpen=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
                     DuckModels.defaults.forEach{item->
-                        DropdownMenuItem(text={Text(item.label)},onClick={model=item;modelsOpen=false})
+                        DropdownMenuItem(text={Text(item.label)},
+                            trailingIcon={if(model.id==item.id)Icon(Icons.Filled.Check,"Selected")},
+                            onClick={model=item;modelsOpen=false})
                     }
                 }
             }
-            Box{
-                IconButton(enabled=!busy,onClick={overflow=true}){Icon(Icons.Filled.MoreHoriz,"Conversation options")}
-                DropdownMenu(overflow,{overflow=false}){
-                    if(keep && guest)DropdownMenuItem(text={Text("Conversations")},onClick={overflow=false;if(draft.isNotBlank() || photo!=null)discardDraft=true else showThreads=true})
-                    if(history.isNotEmpty() && guest)DropdownMenuItem(text={Text("Clear current chat")},onClick={overflow=false;erase=true})
-                    DropdownMenuItem(text={Text("AI settings")},onClick={overflow=false;settings=true})
+            Row(Modifier.background(controls,Round),verticalAlignment=Alignment.CenterVertically){
+                if(!empty)IconButton(enabled=!busy,onClick={
+                    if(!keep || draft.isNotBlank() || photo!=null || history.any{it.art!=null})confirmNew=true else newChat()
+                },modifier=Modifier.size(46.dp)){Icon(Icons.Outlined.EditNote,"New chat",Modifier.size(25.dp),tint=ink)}
+                Box{
+                    IconButton(enabled=!busy,onClick={overflow=true},modifier=Modifier.size(46.dp)){
+                        Icon(if(empty)Icons.Outlined.ChatBubbleOutline else Icons.Outlined.MoreVert,"Conversation options",tint=ink)
+                    }
+                    NativeMenu(overflow,{overflow=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
+                        if(history.isNotEmpty()){
+                            DropdownMenuItem(text={Text("Share chat text")},leadingIcon={Icon(Icons.Outlined.Share,null)},onClick={
+                                overflow=false
+                                activity?.shareOrubus(history.joinToString("\n\n"){(if(it.mine)"You · " else "Orubus · ")+it.text})
+                            })
+                            DropdownMenuItem(text={Text("Clear current chat")},leadingIcon={Icon(Icons.Outlined.DeleteOutline,null)},onClick={overflow=false;erase=true})
+                        }
+                        DropdownMenuItem(text={Text("AI settings")},onClick={overflow=false;settings=true})
+                    }
                 }
             }
-            FlyingFace(busy,speaking)
         }
-        if(enabled && opts?.on("guestRoute",default=true)==false){
-            DuckPage(draft){draft=it}
-            return@Column
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
-            contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                if(history.isEmpty() && !busy && ready)Column(Modifier.fillParentMaxHeight(.76f),
-                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                    Text(if(initial.isBlank())"What’s on your mind?" else "Review before sharing",
-                        modifier=Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center,
-                        fontSize=25.sp,lineHeight=31.sp,fontWeight=FontWeight.SemiBold,color=palette.text)
-                    if(initial.isNotBlank())Text("Edit your excerpt before sending.",color=palette.textDim)
+        if(shareHint>0 && history.isNotEmpty())androidx.compose.ui.window.Popup(
+            alignment=Alignment.TopCenter,onDismissRequest={shareHint=0},
+            properties=androidx.compose.ui.window.PopupProperties(focusable=false)){
+            Row(Modifier.statusBarsPadding().widthIn(max=700.dp).fillMaxWidth().padding(16.dp).background(controls,RoundedCornerShape(22.dp))
+                .clickable{shareHint=0;activity?.shareOrubus(history.joinToString("\n\n"){(if(it.mine)"You · " else "Orubus · ")+it.text})}
+                .padding(horizontal=20.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("Share a copy of this chat?",color=ink,fontWeight=FontWeight.SemiBold)
+                    Text("Only the text will be shared",color=ink.copy(.68f))
+                }
+                Icon(Icons.Outlined.Share,"Share chat text",Modifier.size(44.dp).background(ink,Round).padding(11.dp),tint=canvas)
+            }
+        }
+        LazyColumn(Modifier.weight(1f).widthIn(max=720.dp).fillMaxWidth(),state=list,
+            contentPadding=PaddingValues(horizontal=16.dp,vertical=14.dp),
+            verticalArrangement=Arrangement.spacedBy(20.dp)){
+            item("welcome"){
+                if(history.isEmpty() && !busy && ready && (initial.isNotBlank() || !enabled))
+                    OrubusWelcome(initial.isNotBlank(),enabled,plugin,
+                        draw={chooseTool(AiTask.Create)},see={chooseTool(AiTask.See)},
+                        search={chooseTool(AiTask.Web)},voice={openVoice()})
+            }
+            itemsIndexed(history){index,turn->
+                Column(Modifier.fillMaxWidth()){
+                    turn.art?.let{art->
+                        val reveal=remember(art){Animatable(if(motion)0f else 1f)}
+                        LaunchedEffect(art){reveal.animateTo(1f,tween(430))}
+                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).graphicsLayer{
+                            alpha=reveal.value
+                            scaleX=.975f+.025f*reveal.value
+                            scaleY=scaleX
+                        }) { GeneratedArt(art) }
+                    }
+                    if(turn.art==null || turn.text!="Generated image"){
+                        val repeatLast=canRegenerate && !busy && draft.isEmpty() && plugin &&
+                            task==AiTask.Chat && index==history.lastIndex && index>0 && turn.art==null
+                        OrubusTurn(turn.text,turn.mine,time=turn.created,onHold={shareHint++},
+                            voice=if(plugin && enabled && !busy)({openVoice(turn.text)})else null,
+                            ask=if(busy)null else ({selection->
+                                val joined=listOf(draft,selection).filter{it.isNotBlank()}.joinToString("\n")
+                                if(joined.length>4000)context.notice("Select less text to fit this draft.")
+                                else {draft=joined;focus.requestFocus()}
+                            }),retry=if(!repeatLast)null else ({
+                            if(!busy && index==history.lastIndex)send(history[index-1].text)
+                        }))
+                    }
                 }
             }
-            items(history){turn->
-                turn.art?.let{GeneratedArt(it)}
-                OrubusTurn(turn.text,turn.mine)
-            }
-            pendingTurn?.let{message->item{OrubusTurn(message,true)}}
-            if(canRegenerate && !busy && draft.isEmpty() && plugin && task==AiTask.Chat && history.size>=2 && history.last().art==null) item{
-                TextButton(onClick={if(!busy && history.size>=2)send(history[history.lastIndex-1].text)}){Text("Regenerate response")}
-            }
-            if(streaming.isNotBlank())item{OrubusTurn(streaming,false,true)}
-            if(busy && streaming.isBlank())item{Text("Thinking…",color=palette.textDim)}
+            pendingTurn?.let{message->item("submitted"){OrubusTurn(message,true)}}
+            if(streaming.isNotBlank())item("stream"){OrubusTurn(streaming,false,true)}
+            if(waiting && streaming.isBlank())item("processing"){OrubusWaiting(task)}
+            else if(busy && pendingTurn==null && streaming.isBlank())item("busy"){OrubusWaiting(AiTask.Chat)}
             if(!ready && error==null)item{LoadingRows("Messages",3)}
-            error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
+            error?.let { message -> item("error") { Text(message,
+                modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite}, color=MaterialTheme.colorScheme.error) } }
         }
         if (!enabled) {
             Text("Orubus receives and may save what you send. Remove private details first.",
@@ -369,36 +516,41 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                 Text("Review AI settings")
             }
         }
-        if(plugin && enabled && task!=AiTask.Chat){
+        if(plugin && enabled && task!=AiTask.Chat && !waiting){
             Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
-                photo?.let{coil.compose.AsyncImage(it,"Selected photo",Modifier.size(52.dp))}
+                photo?.let{coil.compose.AsyncImage(it,"Selected photo",Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)),contentScale=ContentScale.Crop)}
                 Text(task.label,Modifier.weight(1f).padding(start=10.dp),color=palette.text)
                 IconButton(enabled=!busy,onClick={photo=null;task=AiTask.Chat}){Icon(Icons.Filled.Close,"Remove tool")}
             }
         }
-        val shape=RoundedCornerShape(28.dp)
-        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)
-            .liquidLens(shape,palette.surfaceHi).background(liquidTint(palette.surfaceHi),shape).padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val shape=RoundedCornerShape(26.dp)
+        Row(Modifier.widthIn(max=660.dp).fillMaxWidth(.84f).padding(vertical=8.dp)
+            .background(controls,shape).border(1.dp,ink.copy(alpha=.1f),shape)
+            .padding(start=2.dp,end=8.dp,top=3.dp,bottom=3.dp),
+            verticalAlignment=Alignment.CenterVertically) {
             if(plugin && enabled)Box{
-                IconButton(enabled=!busy,onClick={menu=true}){Icon(Icons.Filled.Add,"AI tools")}
+                IconButton(enabled=!busy && ready,onClick={menu=true},modifier=Modifier.size(42.dp)){Icon(Icons.Filled.Add,"AI tools",Modifier.size(28.dp),tint=ink)}
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                    DropdownMenuItem(text={Text("Import text into draft")},onClick={
+                    listOf(AiTask.Create,AiTask.See,AiTask.Web,AiTask.Chat).forEach{option->
+                        DropdownMenuItem(text={Text(option.label)},leadingIcon={Icon(when(option){
+                            AiTask.Create->Icons.Filled.Palette
+                            AiTask.See->Icons.Filled.Image
+                            AiTask.Web->Icons.Filled.Language
+                            AiTask.Chat->Icons.Filled.ChatBubbleOutline
+                        },null)},onClick={chooseTool(option)})
+                    }
+                    DropdownMenuItem(text={Text("Import text")},leadingIcon={Icon(Icons.Filled.Description,null)},onClick={
                         menu=false
                         importFile.launch(arrayOf("text/*","application/json"))
                     })
-                    AiTask.entries.forEach{option->
-                        DropdownMenuItem(text={Text(option.label)},onClick={
-                            menu=false
-                            if(option==AiTask.See)picker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            else {photo=null;task=option}
-                        })
-                    }
+                    DropdownMenuItem(text={Text("Voice chat")},leadingIcon={Icon(Icons.Filled.GraphicEq,null)},
+                        onClick={menu=false;openVoice()})
                 }
             }
             BasicTextField(value=if(pendingTurn!=null)"" else draft,onValueChange={draft=it.take(4000)},
-                enabled=!busy,maxLines=5,modifier=Modifier.weight(1f).padding(horizontal=6.dp,vertical=8.dp),
-                textStyle=MaterialTheme.typography.bodyLarge.copy(color=palette.text),
+                enabled=enabled && !busy && ready,maxLines=5,modifier=Modifier.weight(1f).focusRequester(focus)
+                    .semantics{contentDescription="Message Orubus"}.padding(horizontal=6.dp,vertical=8.dp),
+                textStyle=MaterialTheme.typography.bodyLarge.copy(color=ink,fontSize=19.sp,lineHeight=25.sp),
                 cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),
                 decorationBox={input->Box{
                     if(draft.isEmpty() || pendingTurn!=null)Text(when(task){
@@ -406,16 +558,22 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                         AiTask.Web->"Search the web"
                         AiTask.See->"Ask about this photo"
                         else->"Ask Orubus"
-                    },color=palette.textDim,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    },color=ink.copy(.58f),fontSize=19.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     input()
                 }})
-            val canTalk=draft.isBlank() && task==AiTask.Chat
-            FilledIconButton(enabled=enabled && ready && (busy && sendingJob?.isActive==true ||
+            val canTalk=plugin && draft.isBlank() && task==AiTask.Chat
+            if(!busy && enabled)DictatePrompt(ready){words->
+                draft=listOf(draft,words).filter{it.isNotBlank()}.joinToString(" ").take(4000)
+                focus.requestFocus()
+            }
+            FilledIconButton(modifier=Modifier.size(36.dp),
+                colors=IconButtonDefaults.filledIconButtonColors(containerColor=orubusPink,contentColor=Color.White),
+                enabled=enabled && ready && (busy && sendingJob?.isActive==true ||
                 !busy && (canTalk || draft.isNotBlank() || task==AiTask.See && photo!=null)),
-                onClick={when{busy->sendingJob?.cancel();canTalk->voice=true;else->send()}}){
+                onClick={when{busy->sendingJob?.cancel();canTalk->openVoice();else->send()}}){
                 when{
                     busy->Icon(Icons.Filled.Stop,"Stop response")
-                    canTalk->Icon(Icons.Filled.GraphicEq,"Start Orubus voice with Duck.ai")
+                    canTalk->Icon(Icons.Filled.GraphicEq,"Start voice chat")
                     else->Icon(Icons.Filled.ArrowUpward,"Send")
                 }
             }
@@ -444,12 +602,12 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
                 app.orubus.exwa.features.GlassSwitch(checked = enabled, onCheckedChange = { scope.launch { prefs.setAiEnabled(it) } })
             }
             options?.let{o->
-                val guest=o.on("guestRoute",default=true)
-                Row(verticalAlignment=Alignment.CenterVertically){
-                    Text("Use Duck.ai web tools",Modifier.weight(1f),color=palette.text)
-                    app.orubus.exwa.features.GlassSwitch(checked=!guest,onCheckedChange={web->scope.launch{prefs.option("guestRoute",!web)}})
+                LaunchedEffect(o.on("guestRoute",default=true)){
+                    if(!o.on("guestRoute",default=true)){
+                        prefs.option("deviceAI",true)
+                        prefs.option("guestRoute",true)
+                    }
                 }
-                if(guest){
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Text("Use Duck AI plugin",Modifier.weight(1f),color=palette.text)
                         app.orubus.exwa.features.GlassSwitch(checked=o.on("deviceAI",default=true),onCheckedChange={v->scope.launch{prefs.option("deviceAI",v)}})
@@ -477,14 +635,10 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
                         app.orubus.exwa.features.GlassSwitch(checked=o.on("guestContext"),onCheckedChange={v->scope.launch{prefs.option("guestContext",v)}})
                     }
                     Text("Sends up to six recent exchanges from this conversation with each new question.",color=palette.textDim)
-                }
             }
-            Text("Privacy policy", style = MaterialTheme.typography.titleMedium, color = palette.text)
-            Text("Duck.ai opens on this phone. It receives details you enter on its page and may store site data in this account’s browser profile. No chat is forwarded automatically to Duck.ai. The guest service receives prompts you send and saved reply templates for chats where you turn on automatic rewriting. It may save prompts and answers, use a guest cookie and network identifiers, and use other providers for research. History is temporary unless you choose to save it. Remote copies may remain. Turning access off prevents new sends.", color = palette.text)
-            Text("Terms of service", style = MaterialTheme.typography.titleMedium, color = palette.text)
-            Text("Use guest chat only for material you have permission to share. Usage limits apply. You decide whether to act on a suggestion. A configured rule can send rewritten replies automatically. Turn off Business replies to stop all rules.", color = palette.text)
-            Text("Community guidelines", style = MaterialTheme.typography.titleMedium, color = palette.text)
-            Text("Respect consent. Keep one-time codes, passwords and sensitive information private. Avoid harassment, spam, impersonation and sharing other people’s messages without permission.", color = palette.text)
+            Text("Voice and privacy",style=MaterialTheme.typography.titleMedium,color=palette.text)
+            Text("Orubus uses the Duck AI plugin for chat, image generation, visual questions and voice replies. Voice streams directly through Duck’s relay to OpenAI. Each call starts fresh. Completed transcripts follow your chat history setting. Only send content you have permission to share.",color=palette.textDim)
+            Text("The optional guest service receives your prompts and may retain a copy. Automatic rewriting shares saved templates for chats you authorize. Turning off AI prevents new requests.",color=palette.textDim)
             TextButton(onClick = { uri.openUri("https://orubus-ai.pages.dev/legal") }) { Text("Read Orubus service policies") }
             Spacer(Modifier.height(12.dp))
         }

@@ -24,6 +24,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 
+// The SDK keeps an internal per-account Chromium profile. It is never a chat UI.
+internal object DuckProfile {
+    val ready by lazy {
+        android.os.Build.VERSION.SDK_INT < 28 && Accounts.slot==1 ||
+            android.os.Build.VERSION.SDK_INT>=28 && runCatching {
+                android.webkit.WebView.setDataDirectorySuffix("duck_slot_"+Accounts.slot)
+            }.isSuccess
+    }
+}
+
 internal enum class AiTask(val label:String){
     Chat("Chat"),Web("Search web"),Create("Create image"),See("Ask about photo")
 }
@@ -35,6 +45,13 @@ internal object OrubusPlugin {
     private val lock=Mutex()
     private var initialized=false
     private val scopeName get()="exwa"+Accounts.slot
+
+    suspend fun voice(activity:Activity):VoiceChat=withContext(Dispatchers.Main.immediate){
+        check(!activity.isFinishing && !activity.isDestroyed && DuckProfile.ready)
+        if(!initialized){DuckAi.init(activity.applicationContext);initialized=true}
+        DuckAi.ensureSolver(activity)
+        DuckAi.voiceChat(DuckAi.instance(scopeName))
+    }
 
     suspend fun ask(activity:Activity,task:AiTask,prompt:String,model:String,photo:ByteArray?,
                     owner:String="",partial:(String)->Unit={}):AiAnswer=lock.withLock{

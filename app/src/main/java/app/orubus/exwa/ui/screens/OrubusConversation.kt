@@ -1,6 +1,9 @@
 package app.orubus.exwa.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,25 +49,34 @@ internal fun responseBlocks(raw:String):List<ResponseBlock>{
     return blocks
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun OrubusTurn(text:String,mine:Boolean,streaming:Boolean=false){
+internal fun OrubusTurn(text:String,mine:Boolean,streaming:Boolean=false,retry:(()->Unit)?=null,
+    time:Long=0L,onHold:()->Unit={},ask:((String)->Unit)?=null,voice:(()->Unit)?=null){
     val pal=LocalPal.current
     val clipboard=LocalClipboardManager.current
+    var menu by remember(text){mutableStateOf(false)}
     if(mine){
         Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd){
-            SelectionContainer{
-                Text(text,color=pal.text,style=MaterialTheme.typography.bodyLarge,
-                    modifier=Modifier.widthIn(max=310.dp).background(pal.surfaceHi,RoundedCornerShape(21.dp))
-                        .padding(horizontal=16.dp,vertical=10.dp))
+            Box{
+                Text(text,color=if(pal.dark)Color.White else Color(0xff440128),style=MaterialTheme.typography.bodyLarge,
+                    fontSize=19.sp,lineHeight=27.sp,
+                    modifier=Modifier.widthIn(max=310.dp).clip(RoundedCornerShape(23.dp))
+                        .background(if(pal.dark)Color(0xff430126) else Color(0xffffd9ee))
+                        .combinedClickable(onClick={},onLongClickLabel="Prompt options",onLongClick={menu=true;onHold()})
+                        .padding(horizontal=16.dp,vertical=11.dp))
+                if(menu)OrubusMenu(text,true,time,{menu=false},null,ask)
             }
         }
         return
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
         for(block in remember(text){responseBlocks(text)}){
-            if(block.language==null)SelectionContainer{
+            if(block.language==null)Box{
                 Text(remember(block.content){orubusText(block.content)},color=pal.text,
-                    style=MaterialTheme.typography.bodyLarge,lineHeight=25.sp)
+                    modifier=Modifier.combinedClickable(enabled=!streaming,onClick={},onLongClickLabel="Response options",
+                        onLongClick={menu=true;onHold()}),
+                    style=MaterialTheme.typography.bodyLarge,fontSize=19.sp,lineHeight=30.sp)
             }else Column(Modifier.fillMaxWidth().background(pal.surfaceHi,RoundedCornerShape(15.dp)).padding(12.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Text(block.language.ifBlank{"Code"},Modifier.weight(1f),color=pal.textDim)
@@ -76,14 +88,15 @@ internal fun OrubusTurn(text:String,mine:Boolean,streaming:Boolean=false){
                 }
             }
         }
-        if(!streaming && text.isNotBlank())IconButton(onClick={clipboard.setText(AnnotatedString(text))}){
-            Icon(Icons.Default.ContentCopy,"Copy response",Modifier.size(18.dp),tint=pal.textDim)
+        if(!streaming && text.isNotBlank())Box{
+            ResponseActions(text,{menu=true},voice)
+            if(menu)OrubusMenu(text,false,time,{menu=false},retry,ask)
         }
     }
 }
 
 @Composable
-internal fun ThreadLibrary(storage:FeatureStore,owner:String,close:()->Unit,open:(List<Pair<Boolean,String>>)->Unit){
+internal fun ThreadLibrary(storage:FeatureStore,owner:String,close:()->Unit,open:(List<Turn>)->Unit){
     val scope=rememberCoroutineScope()
     var threads by remember(owner){mutableStateOf<List<FeatureStore.Archive>?>(null)}
     var remove by remember(owner){mutableStateOf<FeatureStore.Archive?>(null)}
@@ -100,7 +113,7 @@ internal fun ThreadLibrary(storage:FeatureStore,owner:String,close:()->Unit,open
             finally{busy=false}
         }
     }
-    fun select(id:String?){run{open(withContext(Dispatchers.IO){storage.switchThread(owner,id)})}}
+    fun select(id:String?){run{open(withContext(Dispatchers.IO){storage.switchThread(owner,id);storage.loadOrubusTurns(owner)})}}
     LaunchedEffect(owner){run{threads=withContext(Dispatchers.IO){storage.archivedThreads(owner)}}}
     LiquidAlertDialog(onDismissRequest={if(!busy)close()},title={Text("Conversations")},text={
         Column{

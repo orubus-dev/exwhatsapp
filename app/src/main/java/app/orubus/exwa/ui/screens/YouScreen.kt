@@ -632,7 +632,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                     CardRow(Icons.Filled.PhotoLibrary,"Media studio","Photos, video, collages and documents") {featureOpen="studio"}
                     Divider()
                 }
-                CardRow(Icons.Filled.AutoAwesome, "Orubus AI", "Duck.ai and Orubus guest chat") { featureOpen = "ai" }
+                CardRow(Icons.Filled.AutoAwesome, "Orubus AI", "Voice, images and conversations") { featureOpen = "ai" }
                 Divider()
                 CardRow(Icons.Filled.Wallpaper, "Chat wallpaper", wallpaper, expanded == "wallpaper") {
                     expanded = if (expanded == "wallpaper") null else "wallpaper"
