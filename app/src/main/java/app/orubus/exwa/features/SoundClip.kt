@@ -1,5 +1,6 @@
 package app.orubus.exwa.features
 
+import app.orubus.exwa.data.rememberDeviceSave
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -140,7 +141,7 @@ internal fun SoundClip(image:Uri) {
     var song by remember(image){mutableStateOf<Uri?>(null)}
     var working by remember {mutableStateOf(false)}
     val audio=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){song=it}
-    val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")){uri->
+    val save=rememberDeviceSave("video/mp4"){uri->
         val src=song
         if(uri!=null && src!=null && !working)scope.launch {
             working=true
@@ -164,10 +165,10 @@ internal fun SoundClip(image:Uri) {
                         writeWave(raw,wave)
                         val bitmap=picture(ctx,image,1024)
                         try {makeSoundClip(bitmap,wave,temp)} finally {bitmap.recycle()}
-                        temp.inputStream().use {input->requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {input.copyTo(it)}}
+                        temp.inputStream().use {input->uri.write(ctx) {input.copyTo(it)}}
                     } finally {wave.delete();temp.delete()}
                 }
-                ctx.notice("Sound clip saved")
+                ctx.notice(uri.result)
             } catch(_:TimeoutCancellationException){ctx.notice("The encoder timed out.")}
             catch(e:CancellationException){throw e}
             catch(_:Exception){ctx.notice("Try a shorter audio file or a different format.")}

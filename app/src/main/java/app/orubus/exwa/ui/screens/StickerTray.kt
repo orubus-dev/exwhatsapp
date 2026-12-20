@@ -69,6 +69,19 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
     val pack=options?.get("pack",key).orEmpty()
     var name by remember(pack){mutableStateOf(pack.ifBlank{"My pack"})}
     var saving by remember{mutableStateOf(false)}
+    val deviceCopy=rememberDeviceSave("image/webp"){target->
+        val image=bytes
+        if(target!=null && image!=null && !saving)scope.launch{
+            saving=true
+            try{
+                withContext(Dispatchers.IO){target.write(ctx){it.write(image)}}
+                ctx.notice(target.result)
+                close()
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){ctx.notice("Can’t save sticker. Check free space.")}
+            finally{saving=false}
+        }
+    }
     fun change(field:String,value:String){
         val image=bytes?:return
         if(saving)return
@@ -109,17 +122,19 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
                 (if(favorite)"Remove from Favorites" else "Add to Favorites") to (if(favorite)Icons.Default.Star else Icons.Default.StarBorder),
                 (if(pack.isEmpty())"Add to sticker pack" else "Change sticker pack") to Icons.Default.LibraryAdd,
                 "Edit" to Icons.Default.Edit,"Create your own" to Icons.Default.AddBox,
-                "View sticker pack" to Icons.Default.GridView)
+                "View sticker pack" to Icons.Default.GridView,
+                "Save to device" to Icons.Default.Download)
             actions.forEachIndexed{i,(label,icon)->
                 if(i==4 && inPack)return@forEachIndexed
-                val enabled=(i>=3 || bytes!=null && options!=null) && !saving
+                val enabled=(i==3 || i==4 || bytes!=null && options!=null) && !saving
                 Row(Modifier.fillMaxWidth().heightIn(min=62.dp).clickable(enabled=enabled){
                     when(i){
                         0->change("star",if(favorite)"" else "true")
                         1->naming=true
                         2->editing=true
                         3->create()
-                        else->viewing=true
+                        4->viewing=true
+                        5->deviceCopy.launch("sticker-"+System.currentTimeMillis()+".webp")
                     }
                 }.padding(horizontal=25.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
                     if(i==3)LineSymbol("sticker",p.textDim) else Icon(icon,null,tint=p.textDim,modifier=Modifier.size(23.dp))

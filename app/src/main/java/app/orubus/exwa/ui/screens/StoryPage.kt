@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.data.rememberDeviceSave
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.drawBehind
@@ -54,7 +55,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     val scope=rememberCoroutineScope()
     val meta=remember(m.meta){runCatching{JSONObject(m.meta)}.getOrNull()}
     val media=!m.deleted && (meta?.has("directPath")==true || meta?.has("localPath")==true)
-    val mime=meta?.optString("mimetype")?.substringBefore(';').orEmpty()
+    val mime=meta?.optString("mimetype")?.substringBefore(';').orEmpty().trim().lowercase()
     val kind=mime.substringBefore('/')
     val clip=media && kind in listOf("video","audio")
     var bytes by remember {mutableStateOf<java.io.File?>(null)}
@@ -74,14 +75,13 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     val speed=gestures.rate
     val liveSpeed by rememberUpdatedState(speed)
     var exporting by remember {mutableStateOf(false)}
-    val save=androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(mime.ifBlank{"application/octet-stream"})){uri->
+    val save=rememberDeviceSave(mime.ifBlank{"application/octet-stream"}){uri->
         if(uri==null)exporting=false else scope.launch {
             val saved=withContext(Dispatchers.IO){runCatching {
                 check(System.currentTimeMillis()-m.ts in 0L until 86400000L)
-                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use{out->requireNotNull(bytes).inputStream().use{it.copyTo(out,65536)}}
+                uri.write(ctx){out->requireNotNull(bytes).inputStream().use{it.copyTo(out,65536)}}
             }.isSuccess}
-            ctx.notice(if(saved)"Saved status" else "Couldn’t save status")
+            ctx.notice(if(saved)uri.result else "Couldn’t save status")
             exporting=false
         }
     }
@@ -329,7 +329,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                                 if(data!=null)DropdownMenuItem(text={Text("Save "+kind)},onClick={
                                     exporting=true
                                     menu=false
-                                    runCatching{save.launch("status."+mime.substringAfter('/'))}.onFailure{exporting=false;ctx.notice("File picker unavailable.")}
+                                    runCatching{save.launch("status."+(android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"))}.onFailure{exporting=false;ctx.notice("File picker unavailable.")}
                                 })
                             }
                         }

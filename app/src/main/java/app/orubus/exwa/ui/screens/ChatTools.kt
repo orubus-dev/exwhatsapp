@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.data.rememberDeviceSave
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -49,12 +50,12 @@ internal fun shareText(ctx:Context,text:String) {
 internal fun ExportText(text:String,title:String) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
-    val writer=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    val writer=rememberDeviceSave("text/plain") { uri ->
         if(uri!=null) scope.launch {
             val ok=withContext(Dispatchers.IO) { runCatching {
-                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use { it.write(text.toByteArray()) }
+                uri.write(ctx) { it.write(text.toByteArray()) }
             }.isSuccess }
-            ctx.notice(if(ok) "Saved" else "Couldn’t save text")
+            ctx.notice(if(ok) uri.result else "Couldn’t save text")
         }
     }
     TextButton(onClick={runCatching {writer.launch("exwa.txt")}.onFailure {ctx.notice("No document picker available.")}}){Text(title)}
@@ -309,26 +310,26 @@ internal fun AudioExport(msg:Message) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val opus=msg.kind=="ptt" || msg.meta.contains("ogg")
-    val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(if(opus)"audio/ogg" else "audio/*")) {uri->
+    val save=rememberDeviceSave(if(opus)"audio/ogg" else "audio/*") {uri->
         if(uri!=null) scope.launch {
             val ok=withContext(Dispatchers.IO){ runCatching {
                 val bytes=StickerMedia.mediaBytes(ctx,msg)
-                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use { it.write(bytes) }
+                uri.write(ctx) { it.write(bytes) }
             }.isSuccess }
-            ctx.notice(if(ok)"Audio saved" else "Audio unavailable")
+            ctx.notice(if(ok)uri.result else "Audio unavailable")
         }
     }
-    TextButton(onClick={save.launch(if(opus)"voice.ogg" else "audio")}){Text("Save audio")}
-    val wav=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")){uri->
+    TextButton(onClick={save.launch(if(opus)"voice.ogg" else "audio."+mediaSuffix(msg))}){Text("Save audio")}
+    val wav=rememberDeviceSave("audio/wav"){uri->
         if(uri!=null) scope.launch {
             val ok=withContext(Dispatchers.IO){runCatching {
                 val f=java.io.File.createTempFile("convert-",".wav",ctx.cacheDir)
                 try {
                     writeWave(StickerMedia.mediaBytes(ctx,msg),f)
-                    f.inputStream().use { input->requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {input.copyTo(it)} }
+                    f.inputStream().use { input->uri.write(ctx) {input.copyTo(it)} }
                 } finally { f.delete() }
             }.isSuccess}
-            ctx.notice(if(ok)"WAV saved" else "Audio conversion failed or exceeded 64 MB.")
+            ctx.notice(if(ok)uri.result else "Audio conversion failed or exceeded 64 MB.")
         }
     }
     TextButton(onClick={wav.launch("voice.wav")}){Text("Convert to WAV")}

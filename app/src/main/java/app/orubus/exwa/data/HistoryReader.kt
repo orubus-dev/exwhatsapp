@@ -497,11 +497,14 @@ class HistoryReader(private val context: Context, private val file: File = Accou
 
     // Match Store.read_visible. A historical "sent" row outside the unread
     // suffix must never win over a new arrival, even at identical timestamps.
-    suspend fun firstUnread(chat:String):String? = read { db ->
+    data class UnreadBoundary(val id: String, val count: Int) {
+        val label: String get() = if (count == 1) "1 unread message" else "$count unread messages"
+    }
+    suspend fun unreadBoundary(chat:String):UnreadBoundary? = read { db ->
         db.rawQuery("""SELECT id FROM messages WHERE chat_id=?1 AND from_me=0 AND
             status NOT IN ('read','played') AND $VISIBLE ORDER BY ts DESC,rowid DESC LIMIT
             (SELECT max(0,coalesce((SELECT unread FROM chats WHERE jid=?1),0)))""",
-            arrayOf(chat)).use { if(it.moveToLast()) it.getString(0) else null }
+            arrayOf(chat)).use { if(it.moveToLast()) UnreadBoundary(it.getString(0), it.count) else null }
     }
 
     suspend fun page(chat: String, before: Anchor? = null): Page = read { db ->

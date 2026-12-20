@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.data.rememberDeviceSave
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
@@ -31,16 +32,16 @@ internal fun retainedActions(rows:List<Message>,clear:()->Unit,remove:(Set<Strin
         if(text==null)ctx.notice("Selection changed or expired. Select again.")
         return text
     }
-    val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {uri->
+    val save=rememberDeviceSave("text/plain") {uri->
         if(uri!=null)content()?.let{text->
             busy=true
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use{it.write(text)}
+                        uri.write(ctx){it.write(text.toByteArray())}
                     }
                     clear()
-                    ctx.notice("Saved retained text")
+                    ctx.notice(uri.result)
                 } catch(e:Exception){ensureActive();ctx.notice("Couldn’t save text.")}
                 finally {busy=false}
             }

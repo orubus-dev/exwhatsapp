@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.data.rememberDeviceSave
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,7 +24,21 @@ internal fun mediaSuffix(m:Message):String {
         "image" -> when(mime) {"image/png"->"png"; "image/webp"->"webp";else->"jpg"}
         "video" -> "mp4"
         "audio" -> when(mime) {"audio/mpeg"->"mp3";"audio/mp4"->"m4a";"audio/ogg"->"ogg";else->"audio"}
-        "document" -> if(mime=="application/pdf") "pdf" else "bin"
+        "document" -> when (mime) {
+            "application/pdf" -> "pdf"
+            "text/plain" -> "txt"
+            "text/csv" -> "csv"
+            "application/zip" -> "zip"
+            "application/msword" -> "doc"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+            "image/jpeg" -> "jpg"
+            "image/png" -> "png"
+            "video/mp4" -> "mp4"
+            "audio/mpeg" -> "mp3"
+            else -> "bin"
+        }
         else -> error("Unsupported attachment")
     }
 }
@@ -67,7 +82,7 @@ internal fun DownloadQueue(chat:String,rows:List<Message>) {
     var summary by remember {mutableStateOf("")}
     var job by remember {mutableStateOf<Job?>(null)}
     var chosen by remember {mutableStateOf(emptyList<Message>())}
-    val writer=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")){uri->
+    val writer=rememberDeviceSave("application/zip"){uri->
         if(uri!=null && chosen.isNotEmpty() && job==null) {
             val batch=chosen
             completed=0
@@ -75,16 +90,19 @@ internal fun DownloadQueue(chat:String,rows:List<Message>) {
                 summary="Preparing files…"
                 try {
                     val saved=withContext(Dispatchers.IO){
-                        requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {out->
+                        uri.write(ctx) {out->
                             saveBatch(ctx,chat,batch,out) {n,s->
                                 withContext(Dispatchers.Main){completed=n;summary="Checked "+n+" of "+batch.size+" · saved "+s}
                             }
                         }
                     }
-                    summary="Saved "+saved+" · unavailable "+(batch.size-saved)
-                } catch(e:CancellationException){summary="Stopped. The ZIP may contain files already saved.";throw e}
-                catch(_:Exception){summary="Couldn’t finish the ZIP. Check storage and try again."}
-                finally {job=null}
+                    summary=uri.result+" · saved "+saved+" · unavailable "+(batch.size-saved)
+                } catch(e:CancellationException) {
+                    summary="Stopped saving the ZIP."
+                    throw e
+                } catch(_:Exception) {
+                    summary="Couldn’t finish the ZIP. Check storage and try again."
+                } finally {job=null}
             }
         }
     }
@@ -117,24 +135,24 @@ internal suspend fun permanentBytes(ctx:Context,m:Message):ByteArray {
 }
 
 @Composable
-internal fun SavePermanent(m:Message,label:String="Save permanent copy to Files") {
+internal fun SavePermanent(m:Message,label:String="Save to device") {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var busy by remember(m.id){mutableStateOf(false)}
-    val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(
+    val save=rememberDeviceSave(
         if(m.kind=="text")"text/plain" else "application/octet-stream"
-    )){uri->
+    ){uri->
         if(uri!=null)scope.launch {
             busy=true
             try {
                 withContext(Dispatchers.IO){
                     check(permanentEligible(m))
                     val file=if(m.kind=="text")null else StickerMedia.mediaFile(ctx,m.copy(deleted=false))
-                    requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {out->
+                    uri.write(ctx) {out->
                         if(file!=null)file.inputStream().use{it.copyTo(out,65536)}else out.write(m.body.toByteArray())
                     }
                 }
-                ctx.notice("Saved outside exwa. Deleting the chat won’t remove this copy.")
+                ctx.notice(uri.result+". Deleting the chat won’t remove this copy.")
             } catch(e:CancellationException){throw e}
             catch(_:Exception){ctx.notice("Couldn’t save. Check file availability and free space.")}
             finally {busy=false}
@@ -142,6 +160,6 @@ internal fun SavePermanent(m:Message,label:String="Save permanent copy to Files"
     }
     TextButton(enabled=!busy,onClick={
         val suffix=if(m.kind=="text") "txt" else mediaSuffix(m)
-        save.launch("exwa-"+m.ts+"."+suffix)
+        save.launch((if(m.kind=="sticker")"sticker-" else if(m.kind=="ptt")"voice." else "exwa-")+m.ts+"."+suffix)
     }){Text(if(busy)"Saving…" else label)}
 }

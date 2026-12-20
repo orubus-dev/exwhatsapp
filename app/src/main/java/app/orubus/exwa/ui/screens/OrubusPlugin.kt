@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.data.rememberDeviceSave
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
@@ -111,11 +112,11 @@ internal fun GeneratedArt(bytes:ByteArray){
         BitmapFactory.decodeByteArray(bytes,0,bytes.size,this)
     }}
     val mime=bounds.outMimeType?:"image/jpeg"
-    val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)){uri->
+    val save=rememberDeviceSave(mime){uri->
         if(uri!=null)scope.launch{
             try{
-                withContext(Dispatchers.IO){requireNotNull(ctx.contentResolver.openOutputStream(uri)).use{it.write(bytes)}}
-                ctx.notice("Image saved")
+                withContext(Dispatchers.IO){uri.write(ctx){it.write(bytes)}}
+                ctx.notice(uri.result)
             }catch(e:CancellationException){throw e}
             catch(_:Exception){ctx.notice("Couldn’t save the image")}
         }

@@ -1,5 +1,6 @@
 package app.orubus.exwa.features
 
+import app.orubus.exwa.data.rememberDeviceSave
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -88,10 +89,10 @@ fun VideoStudio() {
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri?.scheme=="content"){source=uri;status="Video selected"}
     }
-    val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) {dest->
+    val save=rememberDeviceSave("video/mp4") {dest->
         val input=source
-        if(dest==null || input==null || task!=null)return@rememberLauncherForActivityResult
-        if(input==dest){ctx.notice("Choose a new file");return@rememberLauncherForActivityResult}
+        if(dest==null || input==null || task!=null)return@rememberDeviceSave
+        if(input==dest.picked){ctx.notice("Choose a new file");return@rememberDeviceSave}
         task=scope.launch {
             status="Starting video conversion…"
             try {
@@ -100,9 +101,9 @@ fun VideoStudio() {
                     convertVideo(ctx,input,tmp,hd){status="Compressing · "+it+"%"}
                     status="Saving…"
                     val size=withContext(Dispatchers.IO){
-                        tmp.inputStream().use {src->requireNotNull(ctx.contentResolver.openOutputStream(dest,"wt")).use {src.copyTo(it)}}
+                        tmp.inputStream().use {src->dest.write(ctx) {src.copyTo(it)}}
                     }
-                    status="Saved MP4 · "+size/1024+" KB"
+                    status=dest.result+" · "+size/1024+" KB"
                 } finally {tmp.delete()}
             } catch(_:TimeoutCancellationException){status="Conversion timed out. Try a shorter clip."}
             catch(e:CancellationException){status="Conversion stopped";throw e}

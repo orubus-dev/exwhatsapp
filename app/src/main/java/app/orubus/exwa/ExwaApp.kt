@@ -21,13 +21,7 @@ class ExwaApp : Application(), ImageLoaderFactory {
         app.orubus.exwa.data.CoreBus.init(this)
         if (BuildConfig.DEBUG) app.orubus.exwa.engine.PairRelay.configureDebugRelay(this)
         createChannels()
-        // exwa images / exwa documents / exwa videos — created on first start,
-        // recreated silently if the user cleared storage.
-        // OFF the main thread: mkdirs on a sick storage stack is exactly the
-        // wedge that froze every launch on the splash screen. Application
-        // onCreate must never touch disk — the first frame draws regardless.
         Thread {
-            runCatching { app.orubus.exwa.data.MediaDirs.ensure(this) }
             runCatching {
                 val old=System.currentTimeMillis()-86400000L
                 cacheDir.resolve(Accounts.scoped("playback")).listFiles()?.filter{it.lastModified()<old}?.forEach{it.delete()}

@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.data.rememberDeviceSave
+import app.orubus.exwa.data.registerDeviceSave
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.constrainHeight
 import kotlin.math.roundToInt
@@ -240,17 +242,17 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
     val meta=remember(m.meta){runCatching{JSONObject(m.meta)}.getOrElse{JSONObject()}}
     val title=meta.optString("fileName").ifBlank{m.body.ifBlank{"Document"}}
     val fileSize=android.text.format.Formatter.formatShortFileSize(ctx,f.length())
-    val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(when(m.kind) {
+    val save=rememberDeviceSave(when(m.kind) {
         "image"->when(mediaSuffix(m)){"png"->"image/png"; "webp"->"image/webp";else->"image/jpeg"}
         "video"->"video/mp4";else->"application/octet-stream"
-    })){uri->
+    }){uri->
         if(uri!=null) scope.launch {
             val ok=withContext(Dispatchers.IO){runCatching {
-                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {out->
+                uri.write(ctx) {out->
                     f.inputStream().use{it.copyTo(out,65536)}
                 }
             }.isSuccess}
-            ctx.notice(if(ok)"File saved" else "Couldn’t save file")
+            ctx.notice(if(ok)uri.result else "Couldn’t save file")
         }
     }
     if(doc){
@@ -544,14 +546,14 @@ open class ClipPlayer:ComponentActivity() {
         p.addListener(object:Player.Listener {
             override fun onPlayerError(error:PlaybackException){notice("Video unavailable");finish()}
         })
-        val save=registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")){uri->
+        val save=registerDeviceSave("video/mp4"){uri->
             if(uri!=null)lifecycleScope.launch {
                 val ok=withContext(Dispatchers.IO) {runCatching {
-                    requireNotNull(contentResolver.openOutputStream(uri,"wt")).use{out->
+                    uri.write(this@ClipPlayer){out->
                         if(file!=null)file.inputStream().use{it.copyTo(out)} else out.write(requireNotNull(bytes))
                     }
                 }.isSuccess}
-                notice(if(ok)"Video saved" else "Couldn’t save video")
+                notice(if(ok)uri.result else "Couldn’t save video")
             }
         }
         if(expiry==0L && intent.getBooleanExtra("download",false)) actions.addView(android.widget.Button(this).apply {
@@ -600,13 +602,13 @@ internal fun StoryMedia(m:Message,canSave:Boolean,speed:Boolean) {
     var bytes by remember(m.id){mutableStateOf<File?>(null)}
     var error by remember(m.id){mutableStateOf(false)}
     var busy by remember(m.id){mutableStateOf(false)}
-    val writer=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(requireNotNull(mime))) {uri->
+    val writer=rememberDeviceSave(requireNotNull(mime)) {uri->
         if(uri!=null)scope.launch {
             val ok=withContext(Dispatchers.IO){runCatching {
                 check(System.currentTimeMillis()-m.ts in 0L until 86400000L)
-                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {out->requireNotNull(bytes).inputStream().use{it.copyTo(out,65536)}}
+                uri.write(ctx) {out->requireNotNull(bytes).inputStream().use{it.copyTo(out,65536)}}
             }.isSuccess}
-            ctx.notice(if(ok)"Saved status" else "Status unavailable")
+            ctx.notice(if(ok)uri.result else "Status unavailable")
         }
     }
     if(bytes==null) {
@@ -623,7 +625,7 @@ internal fun StoryMedia(m:Message,canSave:Boolean,speed:Boolean) {
         if(type=="image") coil.compose.AsyncImage(bytes,"Image update",Modifier.fillMaxWidth().heightIn(max=280.dp))
         if(type=="video") TextButton(onClick={ClipPlayer.open(ctx,bytes,null,false,speed,m.ts+86400000L)}){Text("Play video")}
         if(type=="audio") VoicePlayer(MaterialTheme.colorScheme.primary,0,fileSource={requireNotNull(bytes)})
-        if(canSave) TextButton(onClick={writer.launch("status."+mime.substringAfter('/'))}){Text("Save "+type)}
+        if(canSave) TextButton(onClick={writer.launch("status."+(android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"))}){Text("Save "+type)}
     }
 }
 

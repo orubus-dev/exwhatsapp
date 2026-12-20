@@ -658,11 +658,15 @@ class HistoryChecks : Instrumentation() {
             check(fonts64.size>=10 && fonts64.all{targetContext.resources.getFont(it)!=null})
             out.putString("bundledFonts","passed")
             val reader64=HistoryReader(targetContext,file)
-            check(reader64.firstUnread(chat)==null)
+            check(reader64.unreadBoundary(chat)==null)
             SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{ db->
                 db.execSQL("UPDATE chats SET unread=7 WHERE jid=?",arrayOf(chat))
                 db.execSQL("UPDATE messages SET status='sent' WHERE cast(id as int)>=185")
-                check(reader64.firstUnread(chat)=="198")
+                val anchor=checkNotNull(reader64.unreadBoundary(chat))
+                check(anchor.id=="198" && anchor.count==7 && anchor.label=="7 unread messages")
+                db.execSQL("UPDATE chats SET unread=1 WHERE jid=?",arrayOf(chat))
+                check(reader64.unreadBoundary(chat)?.label=="1 unread message")
+                out.putString("unreadDivider","passed")
                 db.execSQL("UPDATE messages SET status='read'")
                 db.execSQL("UPDATE chats SET unread=0")
             }
@@ -1388,6 +1392,47 @@ class HistoryChecks : Instrumentation() {
         }
     }
 
+    private suspend fun checkDeviceExports() {
+        if(android.os.Build.VERSION.SDK_INT<29)return
+        check(targetContext.packageName.endsWith(".checks64"))
+        val resolver=targetContext.contentResolver
+        val downloads=android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val prefix="fixture-"+java.util.UUID.randomUUID()
+        val target=app.orubus.exwa.data.DeviceFile("$prefix.txt","text/plain")
+        val png=app.orubus.exwa.data.DeviceFile("$prefix.png","image/png")
+        val marker="EXWA test".toByteArray()
+        fun rows():List<Pair<android.net.Uri,String>>{
+            val files=mutableListOf<Pair<android.net.Uri,String>>()
+            requireNotNull(resolver.query(downloads,arrayOf("_id","relative_path"),"_display_name LIKE ?",arrayOf(prefix+"%"),null)).use { c->
+                while(c.moveToNext()) files.add(android.content.ContentUris.withAppendedId(downloads,c.getLong(0)) to c.getString(1))
+            }
+            return files
+        }
+        try{
+            check(rows().isEmpty())
+            repeat(2){target.write(targetContext){it.write(marker)}}
+            check(runCatching{target.write(targetContext){it.write(1);throw java.io.IOException("interrupted fixture")}}.isFailure)
+            check(runCatching{app.orubus.exwa.data.DeviceFile("../$prefix.txt","text/plain").write(targetContext){it.write(1)}}.isFailure)
+            val originals=rows()
+            check(originals.size==2 && originals.all{it.second=="Download/EXWA/Documents/"})
+            originals.forEach{(uri,_)->check(requireNotNull(resolver.openInputStream(uri)).use{it.readBytes()}.contentEquals(marker))}
+            val bitmap=android.graphics.Bitmap.createBitmap(16,8,android.graphics.Bitmap.Config.ARGB_8888)
+            try {png.write(targetContext){check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}}
+            finally{bitmap.recycle()}
+            val photo=rows().single{it.second=="Download/EXWA/Photos/"}
+            requireNotNull(resolver.openInputStream(photo.first)).use {
+                val copy=requireNotNull(android.graphics.BitmapFactory.decodeStream(it))
+                check(copy.width==16 && copy.height==8)
+                copy.recycle()
+            }
+            check(app.orubus.exwa.data.DeviceFile("status.mp4","video/mp4").path=="Download/EXWA/Status/")
+            check(app.orubus.exwa.data.DeviceFile("voice.ogg","audio/ogg").path=="Download/EXWA/Voice notes/")
+        }finally{
+            rows().forEach{(uri,_)->resolver.delete(uri,null,null)}
+        }
+        check(rows().isEmpty())
+    }
+
     override fun onStart() {
         val out = Bundle()
         try {
@@ -1432,6 +1477,10 @@ class HistoryChecks : Instrumentation() {
             }
             if (!counts) runBlocking {
                 if(targetContext.packageName.endsWith(".checks64")){
+                    if(android.os.Build.VERSION.SDK_INT>=29){
+                        checkDeviceExports()
+                        out.putString("deviceExports","passed")
+                    }
                     val memory64=app.orubus.exwa.features.FeatureStore(targetContext)
                     try{
                         memory64.saveGuestHistory("fixtureA",List(64){(it%2==0) to "Turn $it"})

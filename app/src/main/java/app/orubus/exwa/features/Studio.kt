@@ -1,5 +1,6 @@
 package app.orubus.exwa.features
 
+import app.orubus.exwa.data.rememberDeviceSave
 import android.content.Context
 import android.content.Intent
 import android.graphics.*
@@ -68,7 +69,7 @@ fun Studio(compress:Boolean,sound:Boolean,back:()->Unit) {
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         if(it.size>4) ctx.notice("Choose up to four photos.") else picks=it
     }
-    val writer=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(if(png)"image/png" else "image/jpeg")) {uri ->
+    val writer=rememberDeviceSave(if(png)"image/png" else "image/jpeg") {uri ->
         if(uri!=null && picks.isNotEmpty()) scope.launch {
             busy=true
             val ok=withContext(Dispatchers.IO) {runCatching {
@@ -77,14 +78,14 @@ fun Studio(compress:Boolean,sound:Boolean,back:()->Unit) {
                     picks.forEach {sources.add(picture(ctx,it,if(picks.size==1)2048 else 1080))}
                     val b=composePicture(sources,double)
                     try {
-                        requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use {
+                        uri.write(ctx) {
                             check(b.compress(if(png)Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,quality.toInt(),it))
                         }
                     } finally {if(b !in sources)b.recycle()}
                 } finally {sources.forEach{it.recycle()}}
             }.isSuccess}
             busy=false
-            status=if(ok)"Saved to your chosen folder." else "Can’t read this image or write the result."
+            status=if(ok)uri.result else "Can’t read this image or write the result."
         }
     }
     var selectedDocument by remember {mutableStateOf<android.net.Uri?>(null)}

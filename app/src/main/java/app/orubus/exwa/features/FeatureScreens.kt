@@ -808,6 +808,22 @@ fun ExportScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
 
     val prefs = remember(ctx) { ExwaPrefs(ctx) }
+    var lastExport by remember { mutableStateOf<Pair<String,java.io.File>?>(null) }
+    val writer=app.orubus.exwa.data.rememberDeviceSave("application/json"){target->
+        val export=lastExport
+        if(target!=null && export!=null)scope.launch{
+            status=try{
+                withContext(Dispatchers.IO){
+                    check(!prefs.options.first().concealed(export.first))
+                    val hidden=JSONArray(prefs.vaultChats.first())
+                    check((0 until hidden.length()).none{hidden.optString(it)==export.first})
+                    target.write(ctx){out->export.second.inputStream().use{it.copyTo(out)}}
+                }
+                target.result
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){"Couldn’t save this export. Check chat access and storage."}
+        }
+    }
     FeatureScreen("Conversation export", onBack) {
         spModifier()
         Text("Exports the last 5,000 messages of a chat as JSON into app storage, then shares it through the system share sheet.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp)
@@ -815,14 +831,16 @@ fun ExportScreen(onBack: () -> Unit) {
         FeatureInput(chatId, { chatId = it }, "chat id (e.g. 23480…@s.whatsapp.net)")
         spModifier()
         PrimaryButton("Export chat") {
+            val selectedChat=chatId.trim()
+            lastExport=null
             status = "Exporting…"
             scope.launch {
                 runCatching {
                     withContext(Dispatchers.IO) {
-                        require(!prefs.options.first().concealed(chatId.trim())) { "Unlock and unhide this chat before exporting." }
+                        require(!prefs.options.first().concealed(selectedChat)) { "Unlock and unhide this chat before exporting." }
                         val hidden = JSONArray(prefs.vaultChats.first())
-                        require((0 until hidden.length()).none { hidden.optString(it) == chatId.trim() }) { "Unhide this chat before exporting." }
-                        val res = CoreBus.request("messages.export", JSONObject().put("chatId", chatId.trim()))
+                        require((0 until hidden.length()).none { hidden.optString(it) == selectedChat }) { "Unhide this chat before exporting." }
+                        val res = CoreBus.request("messages.export", JSONObject().put("chatId", selectedChat))
                         val result = res.optJSONObject("result") ?: throw IllegalStateException("no data")
                         val dir = java.io.File(Accounts.files(ctx), "exports").apply { mkdirs() }
                         val f = java.io.File(dir, "export-${System.currentTimeMillis()}.json")
@@ -830,7 +848,8 @@ fun ExportScreen(onBack: () -> Unit) {
                         f
                     }
                 }.onSuccess { f ->
-                    status = "Saved ${f.name}"
+                    lastExport=selectedChat to f
+                    status = "Export ready"
                     val uri = androidx.core.content.FileProvider.getUriForFile(
                         ctx, ctx.packageName + ".fileprovider", f
                     )
@@ -842,6 +861,10 @@ fun ExportScreen(onBack: () -> Unit) {
                     runCatching { ctx.startActivity(android.content.Intent.createChooser(send, "Share export")) }
                 }.onFailure { status = "Export failed: ${it.message ?: "-"}" }
             }
+        }
+        lastExport?.takeIf{it.first==chatId.trim()}?.let{(_,file)->
+            Text("The device copy is unencrypted and remains after deleting a chat.",fontSize=12.sp)
+            androidx.compose.material3.TextButton(onClick={writer.launch(file.name)}){Text("Save export to device")}
         }
         spModifier()
         if (status.isNotEmpty()) Text(status, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

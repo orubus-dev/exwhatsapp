@@ -485,7 +485,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     }
 
     var positioned by remember(chatId){mutableStateOf(false)}
-    var unreadStart by remember(chatId){mutableStateOf<String?>(null)}
+    var unreadBoundary by remember(chatId){mutableStateOf<app.orubus.exwa.data.HistoryReader.UnreadBoundary?>(null)}
     val positions=remember(ctx){ctx.getSharedPreferences(app.orubus.exwa.Accounts.scoped("reading_positions"),0)}
     VisibleReads(chatId,prefs,listState,indexed,positioned && !finding && !tools && !info && !attachments &&
         viewingMedia==null && !pack && selected==null && library.isEmpty() && forwarding==null && !rename)
@@ -680,8 +680,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             LaunchedEffect(chatId,firstLoad) {
                 if(firstLoad || positioned)return@LaunchedEffect
                 if(jump==null) {
-                    val first=try{history.firstUnread(chatId)}catch(_:android.database.sqlite.SQLiteException){null}
-                    unreadStart=first
+                    val boundary=try{history.unreadBoundary(chatId)}catch(_:android.database.sqlite.SQLiteException){null}
+                    unreadBoundary=boundary
+                    val first=boundary?.id
                     val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){positions.getString(chatId,null)}
                     val savedId=saved?.substringAfter(':',"")?.takeIf{it.isNotBlank()}
                     val target=savedId ?: first
@@ -850,9 +851,19 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             Text(dayStamp(msg.ts),Modifier.clip(RoundedCornerShape(10.dp)).background(cp.header)
                                 .padding(horizontal=10.dp,vertical=4.dp),color=cp.text,fontSize=12.sp,fontWeight=FontWeight.Medium)
                         } else if(start) Spacer(Modifier.height(4.dp))
-                        if(msg.id==unreadStart)Box(Modifier.fillMaxWidth().padding(vertical=6.dp)
-                            .background(cp.header,RoundedCornerShape(12.dp)).padding(6.dp),contentAlignment=Alignment.Center){
-                            Text("Unread messages",fontWeight=FontWeight.Medium,fontSize=13.sp,color=cp.text)
+                        val unread=unreadBoundary
+                        if(unread!=null && msg.id==unread.id){
+                            // Extend through the list gutters without widening the message hit target.
+                            val band=if(iosThread)cp.header.copy(alpha=.82f) else cp.header
+                            val strip=if(iosThread)Modifier.drawBehind {
+                                val gutter=14.dp.toPx()
+                                drawRect(band,androidx.compose.ui.geometry.Offset(-gutter,0f),
+                                    androidx.compose.ui.geometry.Size(size.width+2*gutter,size.height))
+                            }else Modifier.background(band,RoundedCornerShape(12.dp))
+                            Box(Modifier.fillMaxWidth().padding(vertical=6.dp).then(strip)
+                                .padding(vertical=if(iosThread)4.dp else 6.dp),contentAlignment=Alignment.Center){
+                                Text(unread.label,fontWeight=FontWeight.Medium,fontSize=13.sp,lineHeight=17.sp,color=cp.text)
+                            }
                         }
                         val author=if(start && chatId.endsWith("@g.us") && !msg.fromMe)names.label(msg) else null
                         val ref=remember(msg.meta){
@@ -1833,12 +1844,13 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
     val cp=bubblePalette()
     if(LocalIos.current || LocalCollection.current!=null){
         val glass=if(LocalCollection.current!=null)LocalPal.current.surface.copy(.9f) else if(LocalPal.current.dark)Color(0x4A121722) else Color.White.copy(.72f)
+        val edge=cp.text.copy(alpha=.15f)
         val small=LocalConfiguration.current.screenWidthDp<345 || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.2f
         val short=LocalConfiguration.current.screenHeightDp<480
         Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)3.dp else 10.dp,vertical=if(short)2.dp else 7.dp),
             verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick=back),contentAlignment=Alignment.Center){
-                Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).background(glass,CircleShape).padding(10.dp),tint=cp.text)
+                Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).background(glass,CircleShape).border(1.dp,edge,CircleShape).padding(10.dp),tint=cp.text)
             }
             Row(Modifier.weight(1f).clickable(enabled=!recording,onClick=details).padding(horizontal=5.dp),
                 verticalAlignment=Alignment.CenterVertically){
@@ -1855,7 +1867,7 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
                         fontSize=10.sp,lineHeight=13.sp,color=cp.text.copy(alpha=.88f))
                 }
             }
-            Row(Modifier.clip(CircleShape).background(glass),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.clip(CircleShape).background(glass).border(1.dp,edge,CircleShape).padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
                 if(!recording && calls)CallActions(chat)
                 IconButton(modifier=Modifier.size(40.dp),enabled=!recording && !finding,onClick=menu){
                     Icon(Icons.Filled.MoreHoriz,"Chat details",Modifier.size(22.dp),tint=cp.text)

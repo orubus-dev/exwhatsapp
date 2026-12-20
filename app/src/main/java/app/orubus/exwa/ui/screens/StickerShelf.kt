@@ -228,10 +228,25 @@ internal fun StickerEditor(m:Message,initial:ByteArray?=null,close:()->Unit){
         val image=preview?:return@produceState
         value=withContext(Dispatchers.IO){StickerPack.id(image) in StickerPack.index(folder(ctx))}
     } }
+    val export=app.orubus.exwa.data.rememberDeviceSave("image/webp"){target->
+        val image=preview
+        if(target!=null && image!=null && !busy) scope.launch{
+            busy=true
+            try{
+                withContext(Dispatchers.IO){target.write(ctx){it.write(image)}}
+                ctx.notice(target.result)
+            }catch(_:java.io.IOException){ctx.notice("Couldn’t save sticker. Check storage.")}
+            catch(_:SecurityException){ctx.notice("Storage unavailable.")}
+            catch(_:IllegalArgumentException){ctx.notice("Couldn’t save sticker.")}
+            catch(_:IllegalStateException){ctx.notice("Couldn’t save sticker.")}
+            finally{busy=false}
+        }
+    }
     AlertDialog(onDismissRequest=close,title={Text(if(saved==true)"In My stickers" else if(m.kind=="video")"Sticker from first frame" else "Save sticker")},text={
         Column(horizontalAlignment=Alignment.CenterHorizontally){
             if(error)Text("Sticker unavailable") else if(preview==null)LinearProgressIndicator()
             else coil.compose.AsyncImage(preview,"Sticker preview",Modifier.size(192.dp))
+            TextButton(enabled=preview!=null && !busy,onClick={export.launch("sticker-"+System.currentTimeMillis()+".webp")}){Text("Save to device")}
             Row{
                 TextButton(onClick={rotation=(rotation+90)%360}){Text("Rotate")}
                 TextButton(onClick={mirror=!mirror}){Text("Mirror")}
