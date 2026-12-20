@@ -446,7 +446,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize().chatFade(listState,if(ios && listState.canScrollBackward)10.dp else 0.dp,
-                    if(!keyboardOpen && (ios || collection!=null))74.dp else 0.dp,
+                    if(!keyboardOpen && !app.orubus.exwa.glass.LocalLiquidMode.current && (ios || collection!=null))74.dp else 0.dp,
                     flatBackground=if(collection==null || !compactHeight)p.bg else null),state=listState,contentPadding=PaddingValues(bottom=if(keyboardOpen)8.dp else 96.dp)) {
                     items(shown, key = { it.id }) { chat ->
                         val fl = (locals[chat.id] ?: ChatLocal.Flags()).copy(

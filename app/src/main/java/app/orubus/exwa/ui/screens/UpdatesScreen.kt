@@ -359,7 +359,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         }
     }
     key(expanded,mutedOnly){
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).then(if(current==null)Modifier else Modifier.clearAndSetSemantics{}),state=if(expanded)historyList else updatesList,contentPadding=PaddingValues(bottom=24.dp)){
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).then(if(current==null)Modifier else Modifier.clearAndSetSemantics{}),state=if(expanded)historyList else updatesList,contentPadding=PaddingValues(bottom=24.dp+app.orubus.exwa.glass.liquidDockInset())){
             item{
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).height(46.dp),verticalAlignment=Alignment.CenterVertically){
                     if(expanded)IconButton(onClick={back()}){Icon(Icons.Default.ChevronLeft,"Back",Modifier.size(30.dp))}
@@ -393,7 +393,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                     if(query.isNotBlank())IconButton(onClick={query=""}){Icon(Icons.Filled.Close,"Clear search")}
                 }
                 if(failed)TextButton(onClick={request++},enabled=!loading){Text(if(loading)"Trying again…" else "Couldn’t refresh updates · Retry")}
-                if(loading)LoadingRows("Status",2)
+                if(loading && expanded)LoadingRows("Contacts",6)
             }
             if(!expanded){
                 item{
@@ -404,7 +404,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                         IconButton(onClick={composeStatus("text")}){Icon(Icons.Default.Edit,"Write status",Modifier.size(32.dp).background(p.pill,CircleShape).padding(7.dp))}
                     }
                     PendingStatuses(prefs){request++}
-                    LazyRow(state=strip,contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(loading)LoadingRows("Status") else LazyRow(state=strip,contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         if(query.isBlank() || mine!=null)item("self"){
                             StatusTile(mine?.first(),null,ownPhoto,true,false,request,{if(mine==null)composeStatus("media") else open(mine)}){composeStatus("media")}
                         }

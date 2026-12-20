@@ -150,12 +150,14 @@ internal fun NewConversation(chats:List<Chat>, options:ExwaPrefs.Options,close:(
     }
     var creating by remember{mutableStateOf(false)}
     if(creating){
-        NewContact(query,{creating=false}) { number ->
+        NewContact(query,{creating=false}) { number,verifiedAlias ->
             creating=false
             val id=number+"@s.whatsapp.net"
             val resolved=people.firstOrNull{it.number.filter(Char::isDigit)==number}?.jid
             val known=chats.firstOrNull{it.id==id || it.phone?.filter(Char::isDigit)==number}?.id ?: resolved
-            if(known!=null && protected!=null && listOf(id,known).none {it in protected.orEmpty() || options.concealed(it)})open(known)
+            val destination=known ?: id.takeIf{verifiedAlias!=null}
+            val identities=listOfNotNull(id,known,verifiedAlias?.takeIf{it.isNotEmpty()})
+            if(destination!=null && protected!=null && identities.none {HistoryReader.base(it) in protected.orEmpty() || options.concealed(it)})open(destination)
             else query="+"+number
         }
         return

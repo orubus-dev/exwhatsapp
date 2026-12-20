@@ -55,6 +55,7 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
     if(photo.fromMe || photo.deleted || !photo.viewOnce)return
     var image by remember(photo.id){mutableStateOf<android.graphics.Bitmap?>(null)}
     var clip by remember(photo.id){mutableStateOf<ByteArray?>(null)}
+    var audio by remember(photo.id){mutableStateOf(false)}
     DisposableEffect(photo.id){onDispose{clip?.fill(0)}}
     var failure by remember(photo.id){mutableStateOf("")}
     var retryable by remember(photo.id){mutableStateOf(false)}
@@ -81,7 +82,8 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
                     }
                     opened()
                     val result=answer.getJSONObject("result")
-                    if(result.optString("kind")=="video"){
+                    if(result.optString("kind") in listOf("video","ptt")){
+                        audio=result.optString("kind")=="ptt"
                         val bytes=withContext(Dispatchers.Default){android.util.Base64.decode(result.getString("photo"),android.util.Base64.DEFAULT)}
                         clip=bytes
                         return@LaunchedEffect
@@ -97,7 +99,7 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
             }
             val bitmap=image
             when{
-                clip!=null->ProtectedVideo(requireNotNull(clip),close){failure="This video could not be played.";clip?.fill(0);clip=null}
+                clip!=null->ProtectedStream(requireNotNull(clip),audio,close){failure="This attachment could not be played.";clip?.fill(0);clip=null}
                 bitmap!=null->Image(bitmap.asImageBitmap(),"View once photo",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                 failure.isNotEmpty()->Column(horizontalAlignment=Alignment.CenterHorizontally){
                     Text(failure,Modifier.padding(30.dp),color=Color.White,textAlign=TextAlign.Center)
@@ -115,7 +117,7 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
 // Keep the single-use stream in memory. No seek bar, replay, downloads or disk cache.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun ProtectedVideo(bytes:ByteArray,close:()->Unit,error:()->Unit){
+private fun ProtectedStream(bytes:ByteArray,audio:Boolean,close:()->Unit,error:()->Unit){
     val context=LocalContext.current
     val exit by rememberUpdatedState(close)
     val failed by rememberUpdatedState(error)
@@ -125,6 +127,8 @@ private fun ProtectedVideo(bytes:ByteArray,close:()->Unit,error:()->Unit){
         if(p==null)failed() else {
             player=p
             runCatching {
+                p.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true)
+                p.setHandleAudioBecomingNoisy(true)
                 p.addListener(object:androidx.media3.common.Player.Listener {
                     override fun onPlaybackStateChanged(state:Int){
                         if(state==androidx.media3.common.Player.STATE_ENDED && player===p)exit()
@@ -133,7 +137,7 @@ private fun ProtectedVideo(bytes:ByteArray,close:()->Unit,error:()->Unit){
                 })
                 val source=androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory {
                     androidx.media3.datasource.ByteArrayDataSource(bytes)
-                }.createMediaSource(androidx.media3.common.MediaItem.fromUri("memory:///single.mp4"))
+                }.createMediaSource(androidx.media3.common.MediaItem.fromUri(if(audio)"memory:///single.ogg" else "memory:///single.mp4"))
                 p.setMediaSource(source)
                 p.prepare()
                 p.play()
@@ -141,7 +145,31 @@ private fun ProtectedVideo(bytes:ByteArray,close:()->Unit,error:()->Unit){
         }
         onDispose{player=null;p?.release();bytes.fill(0)}
     }
-    androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
+    if(audio){
+        var time by remember(bytes){mutableLongStateOf(0L)}
+        var duration by remember(bytes){mutableLongStateOf(0L)}
+        var playing by remember(bytes){mutableStateOf(false)}
+        LaunchedEffect(player){
+            val active=player ?: return@LaunchedEffect
+            while(isActive && player===active){
+                time=active.currentPosition
+                duration=active.duration
+                playing=active.playWhenReady
+                delay(150)
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal=40.dp),
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(18.dp)){
+            Icon(Icons.Filled.LooksOne,null,tint=Color.White,modifier=Modifier.size(50.dp))
+            Text("Listen once",color=Color.White,fontSize=22.sp)
+            if(duration>0)LinearProgressIndicator(progress={ (time.toFloat()/duration).coerceIn(0f,1f) },
+                modifier=Modifier.fillMaxWidth()) else LinearProgressIndicator()
+            Text("%d:%02d".format(time/60000,(time/1000)%60),color=Color.White)
+            FilledIconButton(onClick={player?.let{if(it.playWhenReady)it.pause() else it.play()}}){
+                Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,if(playing)"Pause" else "Resume")
+            }
+        }
+    }else androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
         androidx.media3.ui.PlayerView(ctx).apply{
             useController=false
             (videoSurfaceView as? android.view.SurfaceView)?.setSecure(true)

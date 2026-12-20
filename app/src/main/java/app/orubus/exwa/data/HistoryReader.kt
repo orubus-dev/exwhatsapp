@@ -76,14 +76,18 @@ class HistoryReader(private val context: Context, private val file: File = Accou
     private var previousQuery: Set<String> = emptySet()
     private var previousResult: Map<String,Saved> = emptyMap()
     private var validUntil = 0L
+    private val bookRevision=java.util.concurrent.atomic.AtomicLong()
+    private var resolvedRevision=-1L
 
-    @Synchronized fun refreshNames(){validUntil=0L;previousResult=emptyMap()}
+    // Never wait on the Contacts provider's monitor on the UI thread.
+    fun refreshNames(){bookRevision.incrementAndGet()}
 
     @Synchronized
     private fun savedNames(numbers: Set<String>): Map<String,Saved> {
         if (numbers.isEmpty() || context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyMap()
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now < validUntil && previousQuery == numbers) return previousResult
+        val revision=bookRevision.get()
+        if (revision==resolvedRevision && now < validUntil && previousQuery.containsAll(numbers)) return previousResult
         val result = mutableMapOf<String,Saved>()
         runCatching {
             numbers.chunked(200).forEach { chunk ->
@@ -128,7 +132,8 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         }
         previousQuery = numbers
         previousResult = result
-        validUntil = now + 30000
+        resolvedRevision = revision
+        validUntil = android.os.SystemClock.elapsedRealtime() + 30000
         return result
     }
 
@@ -205,18 +210,23 @@ class HistoryReader(private val context: Context, private val file: File = Accou
 
     suspend fun chats(aliases: Map<String,String> = emptyMap(),
                       matches: Map<String,String> = emptyMap(), firstScreen:Boolean=false): List<Chat> = read { db ->
+        // Materialize the shortlist BEFORE fetching previews. Otherwise SQLite can
+        // run the correlated message and preference lookups for the entire inbox.
+        val source=if(firstScreen)"""(SELECT * FROM chats
+            WHERE jid<>'status@broadcast' AND EXISTS (SELECT 1 FROM messages WHERE chat_id=chats.jid)
+            ORDER BY archived,pinned DESC,ts DESC,jid LIMIT 10)""" else "chats"
         val sql = """
             SELECT c.jid, coalesce(nullif(trim(c.name),''), n.v, ''), c.ts,
                    c.unread,c.muted,c.pinned,c.archived,c.favorite,
                    m.ts,substr(m.body,1,180),m.kind,m.deleted,m.view_once, a.v, ab.v, n.v, m.from_me, m.status, m.sender
-            FROM chats c LEFT JOIN prefs n ON n.k='contact:'||c.jid
+            FROM $source c LEFT JOIN prefs n ON n.k='contact:'||c.jid
             LEFT JOIN prefs ab ON ab.k='address:'||c.jid
             LEFT JOIN prefs a ON a.k='number:'||c.jid
             LEFT JOIN messages m ON m.rowid=(
                 SELECT rowid FROM messages WHERE chat_id=c.jid AND $VISIBLE
                 ORDER BY ts DESC,rowid DESC LIMIT 1)
             WHERE c.jid<>'status@broadcast'
-        """.trimIndent()+if(firstScreen)" ORDER BY c.archived,c.pinned DESC,c.ts DESC,c.jid LIMIT 10" else ""
+        """.trimIndent()
         val authors=mutableMapOf<String,String>()
         val rows = mutableListOf<Chat>()
         val imported = mutableMapOf<String,String>()
@@ -259,7 +269,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         val ids=senders+paired.values
         db.fetch("contact:",ids-imported.keys,imported)
         db.fetch("address:",ids-address.keys,address)
-        val names=savedNames(rows.mapNotNull{it.phone}.toSet()+paired.values.mapNotNull(::number))
+        val names=if(firstScreen)emptyMap() else savedNames(rows.mapNotNull{it.phone}.toSet()+paired.values.mapNotNull(::number))
         val bySender=paired.mapValues{(id,pair)->
             val phone=number(pair)
             val book=sequenceOf(address[id],address[pair]).filterNotNull().firstOrNull(::usefulName)

@@ -111,7 +111,8 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
         if (shown.isEmpty()) {
             if(loading)LoadingRows("Calls") else if(!failed)EmptyState(if(filter==0)"No recent calls" else "No calls in this filter")
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(),contentPadding=androidx.compose.foundation.layout.PaddingValues(
+                bottom=app.orubus.exwa.glass.liquidDockInset())) {
                 items(shown, key = { it.chatId+"|"+it.id }) { call ->
                     val contact=contacts.firstOrNull { it.id==call.chatId }
                     val name = contact?.name ?: app.orubus.exwa.data.HistoryReader.title(call.chatId,"")

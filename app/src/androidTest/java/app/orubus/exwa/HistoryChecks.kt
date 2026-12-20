@@ -64,12 +64,14 @@ import kotlinx.coroutines.runBlocking
 class HistoryChecks : Instrumentation() {
     private var sampleMedia = false
     private var counts = false
+    private var opticsOnly=false
     private var surfaceChecks=false
     private var silentPeers=false
     private var aiChecks=false
     override fun onCreate(arguments: Bundle?) {
         silentPeers=arguments?.getString("loopback")=="silent"
-        surfaceChecks=arguments?.getString("surfaces")=="yes"
+        opticsOnly=arguments?.getString("surfaces")=="optics"
+        surfaceChecks=opticsOnly || arguments?.getString("surfaces")=="yes"
         aiChecks=arguments?.getString("orubus")=="synthetic"
         super.onCreate(arguments)
         sampleMedia = arguments?.getString("sampleMedia") == "yes"
@@ -604,6 +606,30 @@ class HistoryChecks : Instrumentation() {
                 queue.add(number,"messages.react",JSONObject().put("chatId",room).put("emoji","👍"))
                 check(queue.next(number)!!.preview().contains("👍"))
                 check(queue.remove(queue.next(number)!!))
+                for(case in listOf("expired","blocked","unknown","allowed")){
+                    val deadline=System.currentTimeMillis()+(if(case=="expired")-1000 else 60000)
+                    queue.add(number,"messages.send",JSONObject(payload.toString()).put("_scheduledUntil",deadline))
+                    val item=queue.next(number)!!
+                    val trace=mutableListOf<String>()
+                    queue.dispatch(item){method,params->
+                        trace+=method
+                        if(method=="blocklist.get"){
+                            check(params.getString("chatId")==room)
+                            JSONObject().put("ok",case!="unknown").put("result",JSONObject().put("blocked",case=="blocked"))
+                        } else {
+                            check(!params.has("_scheduledUntil") && params.getString("text")=="Hello")
+                            JSONObject().put("ok",true).put("result",JSONObject().put("id","scheduled-ack"))
+                        }
+                    }
+                    check(trace==when(case){
+                        "expired"->emptyList()
+                        "allowed"->listOf("blocklist.get","messages.send")
+                        else->listOf("blocklist.get")
+                    })
+                    if(case=="allowed")check(queue.receipt(item.id)=="scheduled-ack")
+                    else check(queue.remove(item.copy(state="failed")))
+                }
+                out.putString("scheduledDispatch","passed")
                 out.putString("offlineOrderAndRecovery","passed")
                 out.putString("reactionOutbox","passed")
                 check(app.orubus.exwa.data.Outbox.file(targetContext,JSONObject().put("file","../invalid"))==null)
@@ -682,10 +708,49 @@ class HistoryChecks : Instrumentation() {
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }
             }
+            val privateCard=app.orubus.exwa.ui.screens.renderSingleUseCard("Hello 🌊\nمرحبا")
+            try {
+                val postcard=app.orubus.exwa.ui.screens.stageSingleUseCard(targetContext,privateCard)
+                val staged=requireNotNull(Outbox.file(targetContext,postcard))
+                try {
+                    check(postcard.getBoolean("once") && !postcard.has("text") && !postcard.has("thumbnail") &&
+                        postcard.getString("kind")=="image" && staged.length()>0)
+                    check(runCatching{app.orubus.exwa.ui.screens.renderSingleUseCard("x".repeat(4097))}.isFailure)
+                    out.putString("singleUseCard","passed")
+                } finally { staged.delete() }
+            } finally { privateCard.recycle() }
+            val callLife=app.orubus.exwa.ui.screens.CallLifetime()
+            var releasedCount=0
+            callLife.cleanup={releasedCount++;Unit}
+            check(callLife.release() && !callLife.release() && releasedCount==1 && callLife.cleanup==null)
+            out.putString("callLifetime","passed")
             val fixtures=HistoryReader(targetContext,file)
             check(fixtures.cachedCalls().isEmpty())
             check(fixtures.chats(firstScreen=true).size<=10)
             out.putString("startup64","passed")
+            SQLiteDatabase.openOrCreateDatabase(file,null).use { db ->
+                db.execSQL("CREATE INDEX messages_for_chat ON messages(chat_id,ts)")
+                db.beginTransaction()
+                try {
+                    repeat(2000) { i ->
+                        val key="${110000000+i}@s.whatsapp.net"
+                        db.execSQL("INSERT INTO chats VALUES(?,'',?,0,0,?,0,0)",arrayOf(key,i+10,if(i==0) 1 else 0))
+                        db.execSQL("INSERT INTO messages VALUES(?,?,0,?,'fixture','text',0,0,'read','','',0,'')",
+                            arrayOf("burst"+i,key,i+10))
+                    }
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
+            val firstStart=android.os.SystemClock.elapsedRealtime()
+            val initialRows=fixtures.chats(firstScreen=true)
+            out.putLong("firstTenMs",android.os.SystemClock.elapsedRealtime()-firstStart)
+            check(initialRows.size==10 && initialRows.any{it.id=="110000000@s.whatsapp.net"} &&
+                initialRows.any{it.id=="110001999@s.whatsapp.net"} && initialRows.none{it.id==chat})
+            out.putString("shortlistPriority","passed")
+            SQLiteDatabase.openOrCreateDatabase(file,null).use { db ->
+                db.execSQL("DELETE FROM chats WHERE jid LIKE '%@s.whatsapp.net'")
+                db.execSQL("DELETE FROM messages WHERE kind='text' AND body='fixture'")
+            }
             val retained=Message("aa","status@broadcast",false,800L,"retained","status",deleted=true)
             check(retainedText(listOf(retained,retained.copy(id="b",ts=710L,body="prior")),900L)=="prior\n\nretained")
             for(bad in listOf(retained.copy(viewOnce=true),retained.copy(deleted=false),retained.copy(chatId=chat))){
@@ -1496,7 +1561,7 @@ class HistoryChecks : Instrumentation() {
             }
             if(surfaceChecks){
                 check(targetContext.packageName.endsWith(".checks64"))
-                exerciseSurfaces(out)
+                exerciseSurfaces(out,opticsOnly)
                 finish(Activity.RESULT_OK,out)
                 return
             }
@@ -1561,6 +1626,18 @@ class HistoryChecks : Instrumentation() {
                     check(memory64.guestHistory("fixtureA").isEmpty())
                     out.putString("guestHistory","passed")
                     try{
+                        memory64.saveGuestHistory("fixtureA",listOf(true to "Oranges",false to "Orange"))
+                        check(memory64.switchThread("fixtureA",null).isEmpty())
+                        val saved=memory64.archivedThreads("fixtureA").single()
+                        check(memory64.archivedThreads("fixtureB").isEmpty())
+                        check(memory64.switchThread("fixtureA",saved.id).first().second=="Oranges")
+                        memory64.switchThread("fixtureA",null)
+                        memory64.deleteThread("fixtureA",memory64.archivedThreads("fixtureA").single().id)
+                        check(memory64.archivedThreads("fixtureA").isEmpty())
+                    }finally{memory64.forgetGuestHistory()}
+                    check(responseBlocks("Text\n```kt\nval a = 3\n```").last()==ResponseBlock("kt","val a = 3"))
+                    out.putString("orubusThreads","passed")
+                    try{
                         memory64.configureAssistant("A",listOf("Interviews","Brief","","Travel"))
                         check("Travel" in assistantPrelude(memory64.assistantSettings("A")))
                         check(assistantPrelude(memory64.assistantSettings("B")).isEmpty())
@@ -1580,11 +1657,21 @@ class HistoryChecks : Instrumentation() {
                     check(!reminder.copy(every=0).after(reminder.due).enabled)
                     check(runCatching { LocalJob.proposal(proposal.replace("15","1"),now64) }.isFailure)
                     check(runCatching { LocalJob.proposal(proposal.replace("}", ""","send":true}"""),now64) }.isFailure)
+                    val scheduled=reminder.copy(every=0,recipient="123456@lid",body="Check in")
+                    check(LocalJob.decode(scheduled.encode())==scheduled && !scheduled.after(scheduled.due).enabled)
+                    check(runCatching{scheduled.copy(every=20)}.isFailure)
+                    check(runCatching{scheduled.copy(recipient="status@broadcast")}.isFailure)
+                    check(runCatching{scheduled.copy(body="")}.isFailure)
+                    out.putString("scheduledTextRules","passed")
                     memory64.saveJobs("A",listOf(reminder))
                     check(memory64.jobs("B").isEmpty() && memory64.jobs("A").single()==reminder)
                     memory64.saveJobs("A",emptyList())
                     out.putString("scheduledJobs","passed")
                     val settings=ExwaPrefs(targetContext)
+                    val wrong=app.orubus.exwa.Accounts.Profile(1,"1111",true,"0".repeat(64))
+                    check(settings.access(wrong).first()==null)
+                    check(runCatching{settings.setAccountAccess(wrong,true)}.isFailure)
+                    out.putString("accountAccessGuard","passed")
                     check(runCatching { settings.authorizeReplies(true) }.isFailure)
                     settings.authorizeReplies(false)
                     check(!settings.aiReplies.first() && settings.aiAudit.first().first().contains("revoked"))

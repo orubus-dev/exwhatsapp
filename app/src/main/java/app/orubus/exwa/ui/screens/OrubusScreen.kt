@@ -209,6 +209,11 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     var showThreads by remember{mutableStateOf(false)}
     var overflow by remember{mutableStateOf(false)}
     var modelsOpen by remember{mutableStateOf(false)}
+    var discardDraft by remember(owner){mutableStateOf(false)}
+    if(discardDraft)AlertDialog(onDismissRequest={discardDraft=false},
+        title={Text("Leave this draft?")},text={Text("Switching conversations clears the unsent draft and selected attachment.")},
+        confirmButton={TextButton(onClick={discardDraft=false;showThreads=true}){Text("Continue")}},
+        dismissButton={TextButton(onClick={discardDraft=false}){Text("Keep writing")}})
     if(showThreads && keep)ThreadLibrary(storage,owner,{showThreads=false}){turns->
         history.clear()
         history.addAll(turns.map{Turn(it.first,it.second)})
@@ -322,7 +327,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             Box{
                 IconButton(enabled=!busy,onClick={overflow=true}){Icon(Icons.Filled.MoreHoriz,"Conversation options")}
                 DropdownMenu(overflow,{overflow=false}){
-                    if(keep && guest)DropdownMenuItem(text={Text("Conversations")},onClick={overflow=false;showThreads=true})
+                    if(keep && guest)DropdownMenuItem(text={Text("Conversations")},onClick={overflow=false;if(draft.isNotBlank() || photo!=null)discardDraft=true else showThreads=true})
                     if(history.isNotEmpty() && guest)DropdownMenuItem(text={Text("Clear current chat")},onClick={overflow=false;erase=true})
                     DropdownMenuItem(text={Text("AI settings")},onClick={overflow=false;settings=true})
                 }

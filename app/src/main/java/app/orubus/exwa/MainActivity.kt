@@ -94,6 +94,8 @@ import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.engine.CrashNet
 import app.orubus.exwa.engine.ExEngineService
 import app.orubus.exwa.glass.glassPanel
+import app.orubus.exwa.glass.glassForeground
+import app.orubus.exwa.glass.LocalLiquidMode
 import app.orubus.exwa.notify.NotificationEngine
 import app.orubus.exwa.ui.screens.BrandScreen
 import app.orubus.exwa.ui.screens.ChatScreen
@@ -297,12 +299,11 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
     val ctx = LocalContext.current
 
     LaunchedEffect(Unit) {
-        // always-on engine: start as early as possible
+        // Opening the local store does not depend on another account or a socket.
         ExEngineService.start(ctx)
         withContext(Dispatchers.IO) {
             Accounts.profiles(ctx).filter {it.linked && it.number!=Accounts.slot}.forEach { ExEngineService.start(ctx,it.number) }
         }
-        delay(320)
         showBrand = false
     }
 
@@ -320,12 +321,7 @@ private fun Root(linked: Boolean, wizardDone: Boolean, uiMode: String, prefs: Ex
         }
     }
 
-    // Show the actual import result once after linking.
-    val celebrated by prefs.celebrated.collectAsStateWithLifecycle(initialValue = true)
-    if (linked && !celebrated) {
-        val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
-        LinkCelebration(summary, onDone = { rememberCelebrated(prefs) })
-    }
+
 }
 
 @Composable
@@ -349,7 +345,7 @@ private fun RootContent(linked: Boolean, wizardDone: Boolean, showBrand: Boolean
         }
     }
     when {
-        showBrand -> BrandScreen()
+        showBrand && !linked -> BrandScreen()
         !wizardDone -> SetupWizardScreen(prefs = prefs, onDone = { /* recomposed via prefs */ })
         !linked -> PairScreen(prefs = prefs)
         checked && repair -> {
@@ -357,6 +353,12 @@ private fun RootContent(linked: Boolean, wizardDone: Boolean, showBrand: Boolean
             PairScreen(prefs,account) { repair=false }
         }
         else -> MainNav(prefs = prefs, uiMode = uiMode)
+    }
+    // Show the actual import result once after linking.
+    val celebrated by prefs.celebrated.collectAsStateWithLifecycle(initialValue = true)
+    if (linked && !celebrated) {
+        val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
+        LinkCelebration(summary, onDone = { rememberCelebrated(prefs) })
     }
 }
 
@@ -371,8 +373,8 @@ private fun LinkCelebration(summary: String, onDone: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
         Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0A0D12).copy(alpha = 0.62f))
+            .fillMaxSize().glassForeground()
+            .background(Color(0xFF0A0D12).copy(alpha = if(LocalLiquidMode.current).28f else .62f))
             .clickable(enabled = false, onClick = {}),
         contentAlignment = Alignment.Center
     ) {
@@ -381,7 +383,7 @@ private fun LinkCelebration(summary: String, onDone: () -> Unit) {
                 .padding(26.dp)
                 .fillMaxWidth()
                 .glassPanel(RoundedCornerShape(26.dp), dark = true, intensity = 1.2f)
-                .background(Color(0xEB171A20), RoundedCornerShape(26.dp))
+                .background(if(LocalLiquidMode.current)Color.Transparent else Color(0xEB171A20), RoundedCornerShape(26.dp))
                 .padding(26.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -472,9 +474,20 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             }
         }
     }
-    val history = remember(ctx) { HistoryReader(ctx) }
+    val history = remember(ctx) { HistoryReader(ctx.applicationContext) }
+    val inboxStart=remember{android.os.SystemClock.elapsedRealtime()}
     var chats by remember { mutableStateOf<List<Chat>?>(null) }
     var unavailable by remember { mutableStateOf(false) }
+    var loadedFull by remember{mutableStateOf(false)}
+    // A dedicated job survives preference emissions, tab changes and sync storms.
+    LaunchedEffect(history){
+        try{
+            val first=history.chats(firstScreen=true)
+            if(!loadedFull && first.isNotEmpty())chats=first
+        }catch(_:android.database.sqlite.SQLiteException){
+            // The full refresh below retries while the engine initializes a new store.
+        }
+    }
     val matches by prefs.localMatches.collectAsStateWithLifecycle(initialValue = emptyMap())
     val aliases by prefs.phoneAliases.collectAsStateWithLifecycle(initialValue = emptyMap())
     val chatListState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -484,17 +497,15 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { history.refreshNames();refreshTick++ }
     // One read serves the dock, list, group browser and chat titles. Collapse
     // bursts of history events and run the reads outside the render thread.
-    LaunchedEffect(aliases, matches, refreshTick, current, openChatId) {
+    LaunchedEffect(aliases, matches, refreshTick) {
         val refreshEvents = setOf("socket.opened", "message.new", "message.update", "message.status",
             "chats.updated", "history.progress")
         CoreBus.events.filter { it.optString("event") in refreshEvents }
             .onStart { emit(JSONObject()) }.conflate().collect {
                 try {
-                    if(chats==null && openChatId==null && current==0){
-                        val initial=history.chats(aliases,matches,firstScreen=true)
-                        if(initial.isNotEmpty())chats=initial
-                    }
-                    chats = history.chats(aliases, matches)
+                    val snapshot=history.chats(aliases, matches)
+                    loadedFull=true
+                    chats=snapshot
                     unavailable = false
                 } catch (e: android.database.sqlite.SQLiteException) {
                     unavailable = true
@@ -506,6 +517,12 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     val vault by prefs.vaultChats.collectAsStateWithLifecycle(initialValue = null)
     val globalWallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue="Default")
     val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
+    if(options==null || vault==null){
+        Box(Modifier.fillMaxSize().statusBarsPadding()){
+            app.orubus.exwa.ui.screens.LoadingRows("Chats",9)
+        }
+        return
+    }
     val opts=options ?: return
     val host=ctx.exwaActivity()?:return
     var privateList by remember { mutableStateOf(false) }
@@ -550,6 +567,15 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     val rows=remember(allRows,opts) { allRows.filterNot { opts.on("hidden",it.id) }.map {
         if(opts.on("locked",it.id)) it.copy(lastMessage="Locked conversation",unread=0) else it
     } }
+    var measured by remember{mutableStateOf(false)}
+    if(!measured && current==0 && openChatId==null && rows.any{it.hasContent && !it.archived}){
+        LaunchedEffect(Unit){
+            androidx.compose.runtime.withFrameNanos{}
+            measured=true
+            if(BuildConfig.DEBUG)android.util.Log.i("ExwaStartup","inboxFrameMs="+
+                (android.os.SystemClock.elapsedRealtime()-inboxStart)+" full="+loadedFull)
+        }
+    }
     val memberNames = remember(rows) { rows.associate { it.id to it.name } }
     val unread = remember(rows) { rows.filter { !it.archived && it.hasContent }.sumOf { it.unread } }
     LaunchedEffect(prefs) {
@@ -558,7 +584,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     }
 
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
-    val glass = uiMode != "material"
+    val glass = uiMode == "glass" && LocalLiquidMode.current
 
     // ---- the ONLY honest auto-unbind --------------------------------------
     // the core emits pair.failed (reason=unlinked) when WhatsApp itself
@@ -643,15 +669,15 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                 val sectionMotion=sectionEntrance(current)
                 stash.SaveableStateProvider(current) {
                 Box(Modifier.fillMaxSize().then(sectionMotion).then(if(current==4 || current==1 && focusPage) Modifier else Modifier.navigationBarsPadding())
-                    .then(if(current in 1..3 && !(current==1 && focusPage)) Modifier.statusBarsPadding().padding(bottom=88.dp) else Modifier)) {
+                    .then(if(current in 1..3 && !(current==1 && focusPage)) Modifier.statusBarsPadding().padding(bottom=if(glass)0.dp else 88.dp) else Modifier)) {
                     when (current) {
-                        0 -> ChatsScreen(opts,rows, chats == null && !unavailable, unavailable, chatListState,
+                        0 -> ChatsScreen(opts,rows, !loadedFull && !unavailable, unavailable, chatListState,
                             chatFilter, { chatFilter = it }, chatQuery, { chatQuery = it },
                             { refreshTick++ }, ::navigateTo, openSettings, drag, ::openResult)
                         1 -> UpdatesScreen(prefs, openSettings, ::navigateTo,rows.filterNot {opts.concealed(it.id)},accountPhoto,privateAuthors,{focusPage=it},selectedPost){seed->
                             statusMode=seed
                         }
-                        2 -> CommunitiesScreen(rows, ::navigateTo, openSettings,chats==null && !unavailable)
+                        2 -> CommunitiesScreen(rows, ::navigateTo, openSettings,!loadedFull && !unavailable && rows.none{it.isGroup})
                         3 -> CallsScreen(rows.filterNot {opts.concealed(it.id)},opts,openSettings,vault)
                         4 -> YouScreen(prefs,rows.filterNot {opts.concealed(it.id)},::navigateTo,
                             {host.authenticate {privateList=true}}, {focusPage=it},{accountPhoto=it},::openResult) { current=0 }
@@ -659,7 +685,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                 }
                 }
                 val typingInInbox=current==0 && app.orubus.exwa.ui.screens.inboxKeyboardOpen()
-                if ((current == 0 && !typingInInbox) || current == 4 && !focusPage) {
+                if (!glass && ((current == 0 && !typingInInbox) || current == 4 && !focusPage)) {
                     val bg = MaterialTheme.colorScheme.background
                     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
                         .height(106.dp).background(Brush.verticalGradient(
@@ -670,9 +696,10 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                     val position=visibleTabs.indexOf(current).coerceAtLeast(0)
                     val showAI=opts.on("nav",default=true)
                     val collection=LocalCollection.current
-                    Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max=520.dp)
+                    Row(Modifier.align(Alignment.BottomCenter).glassForeground().navigationBarsPadding().widthIn(max=520.dp)
                         .fillMaxWidth().then(if(collection!=null)Modifier.padding(horizontal=9.dp,vertical=8.dp)
                             else if(ios)Modifier.padding(horizontal=16.dp,vertical=10.dp)
+                            else if(glass)Modifier.padding(horizontal=8.dp,vertical=6.dp)
                             else Modifier.background(app.orubus.exwa.ui.theme.LocalPal.current.bg).padding(start=2.dp,end=8.dp)),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(ios)10.dp else 2.dp)){
                         if(collection!=null)CollectionTabs(collection,buttons,position,unread,Modifier.weight(1f)){current=visibleTabs[it]}
@@ -736,16 +763,14 @@ private fun FloatingTabBar(
     ) {
         val shape = RoundedCornerShape(32.dp)
         val base = if (glass) {
-            // liquid material: one element, real blur + refraction from the
-            // glass engine, tinted to follow the theme — never a black slab
-            // on paper or a white slab on ink
+            // The lens supplies its own luminance correction for icon contrast.
             Modifier.glassPanel(
                 shape,
                 dark = darkTheme,
-                intensity = if(darkTheme)0.72f else 0.37f,
-                blur = 14.dp,
-                edgeWidth = 5.dp,
-                distort = 4.dp
+                intensity = if(darkTheme)1.12f else .92f,
+                blur = 6.dp,
+                edgeWidth = 16.dp,
+                distort = 11.dp
             )
         } else {
             Modifier.background(
@@ -755,7 +780,6 @@ private fun FloatingTabBar(
             )
         }
         BoxWithConstraints(base.fillMaxWidth().clip(shape)
-            .background(if (darkTheme) Color(0xED15191D) else Color(0xEEF1F2F5), shape)
             .padding(4.dp)) {
             // ---- the liquid blob — the selected tab's pill glides with
             // spring physics under the icons; one element, no static fills
@@ -792,7 +816,9 @@ private fun FloatingTabBar(
                     .offset { IntOffset(blobX.value.roundToPx(),0) }
                     .width(itemW).height(tabH)
                     .clip(selectionShape)
-                    .background(if (darkTheme) Color(0xff070a0e) else Color.White)
+                    .background(if(glass)MaterialTheme.colorScheme.primary.copy(alpha=if(darkTheme).24f else .15f)
+                        else if(darkTheme)Color(0xff070a0e) else Color.White)
+                    .then(if(glass)Modifier.border(.8.dp,Color.White.copy(.24f),selectionShape) else Modifier)
             )
             Row(
                 Modifier.height(tabH),
@@ -881,7 +907,10 @@ private fun labelsFit(tabs:List<TabSpec>, width:androidx.compose.ui.unit.Dp,
 @Composable
 private fun ClassicTabs(tabs:List<TabSpec>,current:Int,count:Int,showLabels:Boolean,modifier:Modifier,choose:(Int)->Unit){
     val p=app.orubus.exwa.ui.theme.LocalPal.current
-    BoxWithConstraints(modifier.background(p.bg).padding(vertical=8.dp)){
+    val backing=if(LocalLiquidMode.current)
+        Modifier.glassPanel(RoundedCornerShape(32.dp),dark=p.dark,blur=6.dp,edgeWidth=16.dp,distort=11.dp)
+    else Modifier.background(p.bg)
+    BoxWithConstraints(modifier.then(backing).padding(vertical=8.dp)){
     val labels=showLabels && labelsFit(tabs,maxWidth/tabs.size.coerceAtLeast(1),11.sp)
     Row(Modifier.fillMaxWidth().selectableGroup()){
         tabs.forEachIndexed{i,t->
@@ -913,7 +942,10 @@ private fun CollectionTabs(style:CollectionStyle,tabs:List<TabSpec>,current:Int,
     val iris=style==CollectionStyle.IRIS
     val frame=RoundedCornerShape(if(sun)12.dp else 32.dp)
     val animate=app.orubus.exwa.features.LocalMotion.current
-    BoxWithConstraints(modifier.clip(frame).background(Brush.horizontalGradient(listOf(p.surface,p.surfaceHi,p.surface)))
+    val liquid=LocalLiquidMode.current
+    val backing=if(liquid) Modifier.glassPanel(frame,dark=p.dark,blur=6.dp,edgeWidth=16.dp,distort=11.dp)
+        else Modifier.background(Brush.horizontalGradient(listOf(p.surface,p.surfaceHi,p.surface)),frame)
+    BoxWithConstraints(modifier.then(backing).clip(frame)
         .then(Modifier.border(1.dp,p.divider,frame)).padding(horizontal=3.dp,vertical=4.dp)){
         val expanded=maxWidth >= (tabs.size*46+74).dp && androidx.compose.ui.platform.LocalDensity.current.fontScale<=1.25f
         val unit=maxWidth/(tabs.size+if(expanded)1.3f else 0f)
@@ -932,9 +964,9 @@ private fun CollectionTabs(style:CollectionStyle,tabs:List<TabSpec>,current:Int,
                     layout(width,child.height){child.placeRelative(0,0)}
                 }.height(50.dp)){
                 Box(Modifier.fillMaxSize().clip(RoundedCornerShape(if(sun)9.dp else 25.dp))
-                    .background(if(on && !sun)if(iris)accent.copy(.19f) else accent else Color.Transparent)
+                    .background(if(on && !sun)if(iris || liquid)accent.copy(.19f) else accent else Color.Transparent)
                     .selectable(selected=on,role=Role.Tab,onClick={choose(i)}),contentAlignment=Alignment.Center){
-                    val color=if(!on)p.textDim else if(iris || sun)accent else MaterialTheme.colorScheme.onPrimary
+                    val color=if(!on)p.textDim else if(liquid)p.text else if(iris || sun)accent else MaterialTheme.colorScheme.onPrimary
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
                         Icon(if(on)t.filled else t.outlined,t.label,Modifier.size(22.dp),tint=color)
                         if(on && expanded)Text(t.label,Modifier.padding(start=5.dp,end=if(showCount)12.dp else 0.dp),color=color,maxLines=1,
@@ -944,13 +976,13 @@ private fun CollectionTabs(style:CollectionStyle,tabs:List<TabSpec>,current:Int,
                     if(on && sun)Box(Modifier.align(Alignment.BottomCenter).width(26.dp).height(3.dp).background(accent,CircleShape))
                 }
                 if(showCount){
-                    val badgeInk=if(on && !sun && !iris)MaterialTheme.colorScheme.onPrimary else accent
+                    val badgeInk=if(on && !sun && !iris && !liquid)MaterialTheme.colorScheme.onPrimary else accent
                     Box(Modifier.align(Alignment.TopEnd).padding(end=4.dp,top=1.dp)
                         .background(badgeInk,CircleShape).defaultMinSize(minWidth=17.dp,minHeight=17.dp)
                         .padding(horizontal=4.dp),contentAlignment=Alignment.Center){
                         val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
                         Text(if(count>99)"99+" else count.toString(),fontSize=(10f/scale).sp,lineHeight=(13f/scale).sp,
-                            fontWeight=FontWeight.Bold,color=if(on && !sun && !iris)accent else MaterialTheme.colorScheme.onPrimary)
+                            fontWeight=FontWeight.Bold,color=if(on && !sun && !iris && !liquid)accent else MaterialTheme.colorScheme.onPrimary)
                     }
                 }
                 }

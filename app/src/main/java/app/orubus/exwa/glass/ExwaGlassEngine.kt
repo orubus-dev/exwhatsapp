@@ -7,6 +7,10 @@ import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -31,7 +36,6 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
@@ -60,11 +64,11 @@ import kotlin.math.roundToInt
  * engine BitChord vendors) — rounded-rect SDF refraction, depth-tipped
  * gradient, and the seven-tap spectral dispersion with corner-weighted
  * intensity that gives the iOS-26 prism edge, plus their directional
- * highlight. Exwa extras stay: rim-weighted wobble, tint, saturation,
+ * highlight. Exwa extras stay: rim-weighted wobble, adaptive contrast, saturation,
  * hairline rim, top inner shadow, grain.
  *
- * Tiers: API 33+ full AGSL; below that (or if AGSL fails) the library's
- * drawn-frost modifier takes over.
+ * Tiers: API 33+ full AGSL, API 31+ backdrop blur, earlier versions use
+ * the library's drawn frost. A shader failure falls back to blur.
  */
 internal class ExwaGlassState(val layer: GraphicsLayer) {
     @Volatile var recording: Boolean = false
@@ -74,6 +78,13 @@ internal class ExwaGlassState(val layer: GraphicsLayer) {
 
 internal val LocalLiquidMode = staticCompositionLocalOf { false }
 internal val LocalExwaGlass = staticCompositionLocalOf<ExwaGlassState?> { null }
+
+/** A foreground sibling of the scrolling content must never sample itself. */
+@Composable
+internal fun Modifier.glassForeground(): Modifier {
+    val state = LocalExwaGlass.current ?: return this
+    return drawWithContent { if (!state.recording) drawContent() }
+}
 
 @Volatile
 private var agslOk: Boolean = true
@@ -87,7 +98,7 @@ fun ExwaGlassRoot(
 ) {
     val layer = rememberGraphicsLayer()
     val state = remember(layer) { ExwaGlassState(layer) }
-    val engineOn = Build.VERSION.SDK_INT >= 33
+    val engineOn = Build.VERSION.SDK_INT >= 31
     val sc = captureScale.coerceIn(0.15f, 1f)
     state.captureScale = sc
 
@@ -103,10 +114,12 @@ fun ExwaGlassRoot(
                             state.recording = true
                             try {
                                 val scope = this
+                                // Use DrawScope's record overload. It rebinds the
+                                // ContentDrawScope canvas while children draw. Calling
+                                // GraphicsLayer.record(density, direction, ...) directly
+                                // leaves drawContent() targeting the window instead.
                                 layer.record(
-                                    scope,
-                                    scope.layoutDirection,
-                                    IntSize(
+                                    size = IntSize(
                                         (scope.size.width * sc).roundToInt().coerceAtLeast(1),
                                         (scope.size.height * sc).roundToInt().coerceAtLeast(1)
                                     )
@@ -128,31 +141,45 @@ fun ExwaGlassRoot(
 
 /**
  * The liquid glass surface. Inside an [ExwaGlassRoot] on API 33+: real blur +
- * AGSL refraction through a per-panel layer. Otherwise: the library's frost.
+ * AGSL refraction through a per-panel layer. Android 12 keeps hardware blur.
  */
 @Composable
 fun Modifier.exwaLiquidGlass(
     shape: Shape,
     style: GlassStyle,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    dark: Boolean = true
 ): Modifier {
     val state = LocalExwaGlass.current
-    if (state == null || Build.VERSION.SDK_INT < 33 || !enabled) {
+    if (state == null || Build.VERSION.SDK_INT < 31 || !enabled) {
         return if (enabled) this.libFrost(shape, style) else this
     }
     val coords = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val panelLayer = rememberGraphicsLayer()
+    val motion = app.orubus.exwa.features.LocalMotion.current
+    var touch by remember { mutableStateOf<Offset?>(null) }
+    var lastTouch by remember { mutableStateOf<Offset?>(null) }
+    val pulse=androidx.compose.animation.core.animateFloatAsState(
+        if(touch==null)0f else 1f,
+        animationSpec=androidx.compose.animation.core.spring(dampingRatio=.8f,stiffness=325f),
+        label="Glass pressure")
+    val magnify=if(motion)Modifier.pointerInput(Unit){
+        try{
+            awaitPointerEventScope {
+                while(true){
+                    val event=awaitPointerEvent(PointerEventPass.Initial)
+                    touch=event.changes.firstOrNull{it.pressed}?.position
+                    touch?.let { lastTouch=it }
+                }
+            }
+        }finally{touch=null}
+    }else Modifier
 
     return this
+        .then(magnify)
         .onGloballyPositioned { coords.value = it }
         .drawWithCache {
             // Build the effect when size or optical settings change.
-            val shader: RuntimeShader? =
-                if (agslOk) runCatching { RuntimeShader(AGSL_EXWA_GLASS) }.getOrElse {
-                    agslOk = false
-                    Log.w("exwa-glass", "AGSL compile failed - frost fallback", it)
-                    null
-                } else null
             val path = shape.toPath(size, layoutDirection, this)
             val cornerPx = shape.cornerPx(size, this, style.corner)
             val blurPx = style.blur.toPx().coerceAtLeast(1f)
@@ -162,37 +189,37 @@ fun Modifier.exwaLiquidGlass(
             val pad = ceil(max(edgePx, distortPx) + blurPx * 2f).toInt()
             val w = size.width.roundToInt().coerceAtLeast(1)
             val h = size.height.roundToInt().coerceAtLeast(1)
-            val tint = if (style.tint == Color.Unspecified) Color.White.copy(alpha = 0.07f) else style.tint
 
-            val effect = if (shader == null) null else runCatching {
+            val lens = if (!agslOk || Build.VERSION.SDK_INT < 33) null else runCatching {
                 buildEffect(
-                    shader, (w + 2 * pad).toFloat(), (h + 2 * pad).toFloat(),
+                    RuntimeShader(AGSL_EXWA_GLASS), (w + 2 * pad).toFloat(), (h + 2 * pad).toFloat(),
                     pad.toFloat(), w.toFloat(), h.toFloat(), cornerPx, blurPx,
-                    edgePx, distortPx, flowPx, style, 0f, tint
+                    edgePx, distortPx, flowPx, style, 0f, dark
                 )
             }.getOrElse {
                 agslOk = false
-                Log.w("exwa-glass", "AGSL unavailable - frost fallback", it)
+                Log.w("exwa-glass", "AGSL unavailable - blur fallback", it)
                 null
             }
+            val effect = lens ?: androidx.compose.ui.graphics.BlurEffect(
+                blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp)
             panelLayer.renderEffect = effect
 
             onDrawWithContent {
                 if (state.recording) {
                     // A scroll container may cache this pass in a RenderNode.
                     // Keep its children visible without sampling our own layer.
-                    drawPath(path, Color.White.copy(alpha = style.fallbackAlpha.coerceIn(0.08f, 0.45f)))
                     drawContent()
                     return@onDrawWithContent
                 }
                 val pc = coords.value
                 val rc = state.rootCoordinates
                 var drawn = false
-                if (shader != null && agslOk && pc != null && rc != null && rc.isAttached && pc.isAttached) {
+                if (pc != null && rc != null && rc.isAttached && pc.isAttached) {
                     // Android popup and dialog roots have no shared LayoutNode parent.
                     // Resolve both in display pixels, including window and inset offsets.
                     val pos = pc.positionOnScreen() - rc.positionOnScreen()
-                    if (effect != null && pos.isSpecified && pos.x.isFinite() && pos.y.isFinite() && !state.layer.isReleased) {
+                    if (pos.isSpecified && pos.x.isFinite() && pos.y.isFinite() && !state.layer.isReleased) {
                         val sc = state.captureScale
                         panelLayer.record(
                             this, layoutDirection, IntSize(w + 2 * pad, h + 2 * pad)
@@ -209,12 +236,21 @@ fun Modifier.exwaLiquidGlass(
                         drawn = true
                     }
                 }
-                if (!drawn) {
-                    drawPath(path, Color.White.copy(alpha = style.fallbackAlpha.coerceIn(0.08f, 0.45f)))
+                if (!drawn || lens == null) {
+                    drawPath(path, if (dark) Color.Black.copy(alpha = .58f) else Color.White.copy(alpha = .68f))
                 }
                 // Keep a restrained glass rim; a bright full-strength
                 // outline reads as a horizontal light streak on the dock.
-                drawPath(path, Color.White.copy(alpha = 0.14f), style = Stroke(width = 0.9.dp.toPx()))
+                val strength=pulse.value.coerceIn(0f,1f)
+                if(motion && strength>.001f){
+                    val location=lastTouch ?: center
+                    val shine=androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(Color.White.copy(.19f*strength),Color.Transparent),
+                        center=location,radius=max(size.minDimension*.86f,42.dp.toPx()))
+                    drawPath(path,shine)
+                    drawPath(path,shine,style=Stroke(width=2.dp.toPx()))
+                }
+                drawPath(path, Color.White.copy(alpha = 0.18f), style = Stroke(width = 0.9.dp.toPx()))
                 drawContent()
             }
         }
@@ -225,7 +261,7 @@ private fun buildEffect(
     shader: RuntimeShader,
     layerW: Float, layerH: Float, pad: Float, panelW: Float, panelH: Float,
     cornerPx: Float, blurPx: Float, edgePx: Float, distortPx: Float, flowPx: Float,
-    style: GlassStyle, time: Float, tint: Color
+    style: GlassStyle, time: Float, dark: Boolean
 ): RenderEffect {
     shader.setFloatUniform("uLayerSize", layerW, layerH)
     shader.setFloatUniform("uFragOffset", 0f, 0f)
@@ -240,7 +276,7 @@ private fun buildEffect(
     shader.setFloatUniform("uSpec", style.spec)
     shader.setFloatUniform("uSat", style.sat)
     shader.setFloatUniform("uTime", time)
-    shader.setColorUniform("uTint", tint.toArgb())
+    shader.setFloatUniform("uDark", if (dark) 1f else 0f)
     val blur = android.graphics.RenderEffect.createBlurEffect(
         blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP
     )
@@ -258,7 +294,7 @@ private fun Shape.toPath(size: Size, dir: LayoutDirection, density: Density): Pa
 private fun Shape.cornerPx(size: Size, density: Density, fallback: Dp): Float =
     if (this is CornerBasedShape) topStart.toPx(size, density) else fallback.value * density.density
 
-/** Pre-33 / no-engine path: the library's drawn frost (no root provided -> scrim tier). */
+/** Pre-31 / no-engine path: the library's drawn frost (no root provided -> scrim tier). */
 @Composable
 private fun Modifier.libFrost(shape: Shape, style: GlassStyle): Modifier =
     this.liquidGlass(shape, style, enabled = true)
@@ -278,7 +314,7 @@ uniform float  uFlow;
 uniform float  uSpec;
 uniform float  uSat;
 uniform float  uTime;
-layout(color) uniform float4 uTint;
+uniform float uDark;
 
 // Signed distance to a rounded rectangle centered at origin, half extents h.
 // (Same SDF family as Kyant0/backdrop's sdRoundedRect.)
@@ -359,8 +395,14 @@ float4 main(float2 fragCoord) {
     float lum = dot(col.rgb, float3(0.2126, 0.7152, 0.0722));
     col.rgb = mix(float3(lum), col.rgb, uSat);
 
-    // ---- material tint -----------------------------------------------------
-    col.rgb = mix(col.rgb, uTint.rgb, clamp(uTint.a, 0.0, 1.0));
+    // Preserve the backdrop hue and detail. Compress only the luminance
+    // range that would put the sampled image in conflict with the glyphs.
+    // No painted container or constant overlay is stacked on the lens.
+    if (uDark > 0.5) {
+        col.rgb /= 1.0 + 2.7 * max(lum - 0.22, 0.0);
+    } else {
+        col.rgb = float3(1.0) - (float3(1.0) - col.rgb) / (1.0 + 2.7 * max(0.78 - lum, 0.0));
+    }
 
     // ---- directional highlight (Kyant0) — light from the top-left, Plus ----
     float2 n = gradSdRRect(c, h, gradRadius);

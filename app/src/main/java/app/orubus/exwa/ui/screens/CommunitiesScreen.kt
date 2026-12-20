@@ -58,7 +58,8 @@ fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings:
         } else if (groups.isEmpty()) {
             EmptyState("No groups yet — group chats arrive with history sync once your account is linked.")
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(),contentPadding=androidx.compose.foundation.layout.PaddingValues(
+                bottom=app.orubus.exwa.glass.liquidDockInset())) {
                 item {
                     Text(
                         "Group chats",

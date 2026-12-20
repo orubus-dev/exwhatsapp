@@ -39,6 +39,10 @@ import kotlinx.coroutines.*
 internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryReader,options:ExwaPrefs.Options,
     excluded:Set<String>,prefs:ExwaPrefs,contacts:List<Chat>,photo:String,refresh:Int,
     close:()->Unit,add:()->Unit,privacy:()->Unit,chat:(String)->Unit,play:(Message)->Unit){
+    if(posts.isEmpty()){
+        LaunchedEffect(Unit){close()}
+        return
+    }
     val pal=LocalPal.current
     val scaled=androidx.compose.ui.platform.LocalDensity.current.fontScale>1.15f
     val ios=LocalIos.current || LocalCollection.current!=null
@@ -85,6 +89,7 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
     val small=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<520
     val index=posts.indexOf(post)+(if(ios)1 else 0)
     var showList by remember{mutableStateOf(false)}
+    var filter by remember(post.id) { mutableStateOf("All") }
     val choose:(Message)->Unit={if(it.id==post.id)play(it) else selected=it.id}
     val green=if(pal.dark)Color(0xff17d876) else Color(0xff049c59)
     Box(Modifier.fillMaxSize().then(pageEntrance())){
@@ -181,6 +186,11 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
                     IconButton(onClick={menu=true}){Icon(if(ios)Icons.Filled.MoreHoriz else Icons.Filled.MoreVert,"Status options",tint=pal.text)}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         DropdownMenuItem(text={Text("View status")},onClick={menu=false;play(post)})
+                        listOf("All","Views","Likes","Reactions","Replies").forEach { mode ->
+                            DropdownMenuItem(text={Text(mode)}, trailingIcon={if(filter==mode) Icon(Icons.Filled.Check,"Selected")},
+                                onClick={menu=false; filter=mode})
+                        }
+                        HorizontalDivider()
                         DropdownMenuItem(text={Text("Refresh views")},onClick={menu=false;update++})
                         DropdownMenuItem(text={Text("Privacy for future statuses")},onClick={menu=false;privacy()})
                     }
@@ -222,24 +232,40 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
                     }
                 }
             }
-            key(post.id){
+            if(filter!="All")TextButton(onClick={filter="All"},modifier=Modifier.padding(start=8.dp)){
+                Text(filter+"   ·   Show all")
+            }
+            key(post.id,filter){
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(bottom=28.dp)){
                     fun heading(n:Int,single:String,multiple:String){
                         item{Text("$n "+if(n==1)single else multiple,Modifier.padding(start=16.dp,top=16.dp,bottom=6.dp),color=pal.textDim,fontSize=15.sp,fontWeight=FontWeight.Medium)}
                     }
                     if(error)item{TextButton(onClick={update++}){Text("Couldn’t refresh views. Retry")}}
-                    else if(rows==null)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
+                    else if(rows==null)item{LoadingRows("Contacts",4)}
                     else if(active.isEmpty())item{Text("No views or replies reported yet",Modifier.padding(18.dp),color=pal.textDim,fontSize=15.sp)}
+                    if(filter=="Likes" || filter=="Reactions"){
+                        val matches=reactions.filter{val heart=it.reaction.startsWith("❤") || it.reaction.startsWith("💚")
+                            heart==(filter=="Likes")}
+                        heading(matches.size,if(filter=="Likes")"like" else "reaction",filter.lowercase())
+                        items(matches,key={"reaction:"+it.peer}){personRow(it,null,it.seen==0L)}
+                        return@LazyColumn
+                    }
+                    if(filter=="Replies" && replies.isEmpty() && active.isNotEmpty())heading(0,"reply","replies")
+                    if(filter!="Views"){
                     if(replies.isNotEmpty())heading(replies.size,"reply","replies")
                     items(replies,key={"reply:"+it.second.id}){(person,reply)->personRow(person,reply,false)}
+                    }
+                    if(filter=="Replies")return@LazyColumn
                     if(viewers.isNotEmpty() && (!ios || replies.isNotEmpty() || reactions.isNotEmpty()))item{
                         val summary=listOf(viewers.size to "view",likes to "like",reactions.size-likes to "reaction")
                             .filter{it.first>0}.joinToString("  ·  "){(n,label)->"$n $label"+if(n==1)"" else "s"}
                         Text(summary,Modifier.padding(start=16.dp,top=16.dp,bottom=6.dp),color=pal.textDim,fontSize=15.sp,fontWeight=FontWeight.Medium)
                     }
                     items(viewers,key={"view:"+it.peer}){personRow(it,null,false)}
+                    if(filter=="All"){
                     if(unreported.isNotEmpty())heading(unreported.size,"reaction without a view receipt","reactions without view receipts")
                     items(unreported,key={"like:"+it.peer}){personRow(it,null,true)}
+                    }
                     if(active.isNotEmpty() && viewers.isEmpty())item{
                         Text("No view receipts received for this status.",Modifier.padding(16.dp),color=pal.textDim,fontSize=13.sp)
                     }

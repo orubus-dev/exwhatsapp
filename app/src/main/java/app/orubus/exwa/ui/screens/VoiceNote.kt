@@ -24,6 +24,7 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -135,6 +136,7 @@ internal fun voicePayload(chat:String, seconds:Int, quote:app.orubus.exwa.data.M
     return payload.put("quoteId",quote.id).put("quoteAuthor",author)
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Suppress("DEPRECATION")
 @Composable
 internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Unit, shareRecording:Boolean, reply:app.orubus.exwa.data.Message?=null, ownNumber:String="", onClip:((OpusNote.Clip)->Unit)?=null, onSent: () -> Unit, onError: (String) -> Unit) {
@@ -310,8 +312,9 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
                 if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                     TextButton(onClick={discard()},enabled=!sending){Text("Discard")}
-                    Button(enabled=!sending,onClick={
-                if (sending) return@Button
+                    var confirmOnce by remember(note) { mutableStateOf(false) }
+                    fun submit(once:Boolean) {
+                if (sending || once && onClip!=null) return
                 if (recorder != null) finish()
                 else {
                     sending = true
@@ -327,7 +330,7 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
                                 val clip=try { OpusNote.normalize(note.readBytes()) } catch (_:Exception) {
                                     return@withContext JSONObject().put("error","Invalid recording")
                                 }
-                                val p=voicePayload(chat,clip.seconds,target,ownNumber)
+                                val p=voicePayload(chat,clip.seconds,target,ownNumber).put("once",once)
                                 val staged=Uploads.fresh(ctx,p)
                                 try {staged.writeBytes(clip.data);Uploads.queue(ctx,chat,p)}
                                 catch(e:Exception){staged.delete();throw e}
@@ -341,7 +344,25 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
                         finally { sending = false }
                     }
                 }
-                    }){Text(if(sending)"Preparing…" else if(onClip!=null)"Use recording" else "Send")}
+                    }
+                    if(confirmOnce)AlertDialog(
+                        onDismissRequest={confirmOnce=false},
+                        title={Text("Send a listen-once voice note?")},
+                        text={Text("The recipient can play this voice note once.")},
+                        icon={Icon(Icons.Filled.LooksOne,null)},
+                        confirmButton={TextButton(onClick={confirmOnce=false;submit(true)}){Text("Send once")}},
+                        dismissButton={TextButton(onClick={confirmOnce=false}){Text("Cancel")}}
+                    )
+                    Box(Modifier.heightIn(min=48.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .combinedClickable(enabled=!sending,role=Role.Button,
+                            onLongClickLabel="Send a listen-once voice note",
+                            onLongClick=if(onClip==null)({confirmOnce=true}) else null,
+                            onClick={submit(false)})
+                        .padding(horizontal=22.dp,vertical=10.dp),contentAlignment=Alignment.Center){
+                        Text(if(sending)"Preparing…" else if(onClip!=null)"Use recording" else "Send",
+                            color=MaterialTheme.colorScheme.onPrimary,style=MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }

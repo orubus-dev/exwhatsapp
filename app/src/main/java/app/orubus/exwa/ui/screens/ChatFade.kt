@@ -82,7 +82,8 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackgro
             if(w<1f || h<1f)return@onDrawWithContent
             val source=this
             if(blur==null)drawContent() else{
-                list.record(source,layoutDirection,IntSize(w.roundToInt(),h.roundToInt())){source.drawContent()}
+                // Record drawContent on the list canvas before sampling the two bands.
+                list.record(size=IntSize(w.roundToInt(),h.roundToInt())){source.drawContent()}
                 drawLayer(list)
             }
             val extra=(11f+moving*7f).dp.toPx()

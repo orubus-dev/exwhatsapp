@@ -18,16 +18,17 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun Modifier.liquidLens(shape: Shape, base: Color): Modifier =
     if (LocalLiquidMode.current) glassPanel(shape, dark = base.luminance() < .45f,
-        intensity = .86f, blur = 16.dp, edgeWidth = 10.dp, distort = 5.dp)
+        intensity = 1.12f, blur = 7.dp, edgeWidth = 15.dp, distort = 10.dp)
     else this
 
 @Composable
-internal fun liquidTint(base: Color): Color = when {
-    !LocalLiquidMode.current -> base
-    LocalExwaGlass.current == null -> base.copy(alpha = .96f)
-    base.luminance() < .45f -> base.copy(alpha = .76f)
-    else -> base.copy(alpha = .81f)
-}
+internal fun liquidTint(base: Color): Color =
+    if (LocalLiquidMode.current) Color.Transparent else base
+
+// Reserve the dock in scrollable content, so the last item can scroll clear
+// without masking the live backdrop with an empty strip below the list.
+@Composable
+internal fun liquidDockInset() = if (LocalLiquidMode.current) 88.dp else 0.dp
 
 @Composable
 internal fun LiquidAlertDialog(

@@ -83,7 +83,7 @@ fun Modifier.glassPanel(
     shape: Shape,
     dark: Boolean = true,
     intensity: Float = 1.0f,
-    blur: Dp = 18.dp,
+    blur: Dp = 8.dp,
     edgeWidth: Dp = 12.dp,
     distort: Dp = 8.dp
 ): Modifier {
@@ -101,11 +101,11 @@ fun Modifier.glassPanel(
         spec = intensity * 1.15f,
         sat = 1.18f,
         tint = if (dark) Color.White.copy(alpha = 0.09f * intensity)
-               else Color.White.copy(alpha = 0.46f * intensity),
+               else Color.White.copy(alpha = 0.23f * intensity),
         fallbackAlpha = if (dark) 0.13f * intensity else 0.55f * intensity,
         corner = ExwaGlass.radiusPanel
     )
-    return this.exwaLiquidGlass(shape, style, enabled = true)
+    return this.exwaLiquidGlass(shape, style, enabled = true, dark = dark)
 }
 
 /** A tinted glow bleeding from the element edge — used for focus states. */
@@ -180,7 +180,7 @@ fun GlassButton(
                 dark = dark,
                 intensity = if (enabled) 1.1f else 0.7f
             )
-            .background(if (enabled) accent.copy(alpha = 0.78f) else Color.Transparent,
+            .background(if (enabled && !LocalLiquidMode.current) accent.copy(alpha = 0.78f) else Color.Transparent,
                 RoundedCornerShape(ExwaGlass.radiusPill))
             .edgeGlow(if (enabled) accent else Color.Transparent, RoundedCornerShape(ExwaGlass.radiusPill))
             .clip(RoundedCornerShape(ExwaGlass.radiusPill))
@@ -204,7 +204,8 @@ fun GlassButton(
                 label,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (enabled) MaterialTheme.colorScheme.onPrimary
+                color = if (enabled && LocalLiquidMode.current) MaterialTheme.colorScheme.onSurface
+                        else if (enabled) MaterialTheme.colorScheme.onPrimary
                         else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

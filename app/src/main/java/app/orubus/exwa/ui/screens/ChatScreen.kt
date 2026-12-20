@@ -567,6 +567,30 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         }
     }
 
+    var privateCard by remember(chatId){mutableStateOf<String?>(null)}
+    privateCard?.let { draft ->
+        SingleUseCard(draft,sending,{privateCard=null}) { bitmap ->
+            if(!sending && input==draft && editing==null && replyTo==null && saving==null){
+                sending=true
+                sendError=null
+                scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    try {
+                        withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                            val payload=stageSingleUseCard(ctx,bitmap)
+                            app.orubus.exwa.data.Uploads.queue(ctx.applicationContext,chatId,payload)
+                        }
+                        if(input==draft){input="";selectedMembers.clear()}
+                        privateCard=null
+                        runCatching{refreshJobs();listState.scrollToItem(0)}
+                    } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){
+                        privateCard=null
+                        sendError="Couldn’t queue the photo. Your draft is still here."
+                    } finally { sending=false }
+                }
+            } else if(!sending)privateCard=null
+        }
+    }
     if(polls && draftPoll)PollDraft({draftPoll=false}) {body->
         if(input.isBlank() && editing==null && !sending) {input=body;replyTo=null;tools=false}
         draftPoll=false
@@ -970,10 +994,15 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             }
             // Keep the draft in state while searching, without two competing text fields.
             if(finding) Spacer(Modifier.navigationBarsPadding().imePadding())
+            else if(chatId.endsWith("@bot")){
+                Text("This linked account can’t send to this AI service. You can still read the messages here.",
+                    modifier=Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),color=cp.text,
+                    style=MaterialTheme.typography.bodyMedium)
+            }
             else Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(if(iosThread && !recording)Color.Transparent else cp.header.copy(alpha=.95f))
+                    .background(if((iosThread || app.orubus.exwa.glass.LocalLiquidMode.current) && !recording)Color.Transparent else cp.header.copy(alpha=.95f))
                     .padding(horizontal=if(iosThread)10.dp else 3.dp,vertical=if(tightTyping)1.dp else if(iosThread)6.dp else 3.dp)
                     .then(if(pack)Modifier else Modifier.imePadding().navigationBarsPadding())
                     .then(if(iosThread && LocalImmersive.current && !shortWindow && !pack &&
@@ -983,9 +1012,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val iosBar=iosThread
+                val liquid=app.orubus.exwa.glass.LocalLiquidMode.current
                 val right=o.rightComposer(iosBar)
                 val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
-                val glass=if(style!=null)LocalPal.current.surface.copy(.96f) else if(LocalPal.current.dark)Color(0x78101418) else Color.White.copy(.82f)
+                val glass=if(liquid)Color.Transparent else if(style!=null)LocalPal.current.surface.copy(.96f) else if(LocalPal.current.dark)Color(0x78101418) else Color.White.copy(.82f)
                 val togglePack={
                     pack=!pack
                     if(pack){focusManager.clearFocus();keyboard?.hide()} else {composerFocus.requestFocus();keyboard?.show()}
@@ -1000,14 +1030,20 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             Modifier.size(36.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).padding(6.dp),tint=cp.text)
                     }
                     Spacer(Modifier.width(3.dp))
-                }else if(!recording && editing==null && !right) IconButton(onClick=togglePack,
-                    enabled=!sending){if(pack)Icon(Icons.Filled.Keyboard,"Keyboard") else LineSymbol("sticker",cp.text,"Stickers",modifier=Modifier.size(26.dp))}
+                }else if(!recording && editing==null && !right){
+                    IconButton(onClick={attachments=true},enabled=!sending,modifier=Modifier.size(42.dp)){
+                        Icon(Icons.Filled.Add,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)
+                    }
+                    IconButton(onClick=togglePack,enabled=!sending,modifier=Modifier.size(42.dp)){
+                        if(pack)Icon(Icons.Filled.Keyboard,"Keyboard") else LineSymbol("sticker",cp.text,"Stickers",modifier=Modifier.size(24.dp))
+                    }
+                }
                 if(!recording) Column(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(22.dp))
-                        .then(if(iosBar)Modifier.liquidLens(RoundedCornerShape(22.dp),cp.header) else Modifier)
-                        .background(if(iosBar)glass else if(LocalPal.current.dark) Color(0xFF303031) else Color.White)
+                        .then(if(iosBar || liquid)Modifier.liquidLens(RoundedCornerShape(22.dp),cp.header) else Modifier)
+                        .background(if(iosBar || liquid)glass else if(LocalPal.current.dark) Color(0xFF303031) else Color.White)
                         .border(.65.dp,cp.hairline,RoundedCornerShape(22.dp))
                         .padding(start=if(iosBar)11.dp else 14.dp,end=if(iosDefault)0.dp else 12.dp,top=1.dp,bottom=1.dp)
                 ) {
@@ -1079,9 +1115,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         LineSymbol("camera",cp.text,"Camera",modifier=Modifier.size(36.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).padding(7.dp))
                     }
                 }
-                if(!iosDefault && !recording && editing==null){
-                    if(right)IconButton(onClick=togglePack,enabled=!sending){if(pack)Icon(Icons.Filled.Keyboard,"Keyboard") else LineSymbol("sticker",cp.text,"Stickers",modifier=Modifier.size(26.dp))}
-                    else IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
+                if(right && !recording && editing==null){
+                    IconButton(onClick=togglePack,enabled=!sending){if(pack)Icon(Icons.Filled.Keyboard,"Keyboard") else LineSymbol("sticker",cp.text,"Stickers",modifier=Modifier.size(26.dp))}
                 }
                 if(right && !recording && editing==null)IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
                 if (recording || (input.isBlank() && editing == null &&
@@ -1098,7 +1133,13 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         .padding(if(iosBar)3.dp else 0.dp)
                         .clip(CircleShape)
                         .background(if(!canSubmit(input,sending || saving!=null))cp.hairline else if(iosBar)accent else cp.text)
-                        .clickable(enabled=canSubmit(input,sending || saving!=null),onClick = {
+                        .combinedClickable(enabled=canSubmit(input,sending || saving!=null),
+                            onLongClickLabel="Send as a view-once photo",
+                            onLongClick=if(editing!=null)null else ({
+                                if(replyTo!=null || selectedMembers.isNotEmpty())
+                                    sendError="Remove the reply or mentions before sending a view-once text card."
+                                else privateCard=input
+                            }),onClick = {
                             val text = input.trim()
                             if (text.isNotEmpty() && !sending && saving==null) {
                                 val quote = replyTo
@@ -1156,7 +1197,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                         }
                                         runCatching{refreshJobs()}
                                     }
-                                    return@clickable
+                                    return@combinedClickable
                                 }
                                 sending = true
                                 scope.launch {
@@ -1225,7 +1266,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     if (!target.deleted && !target.viewOnce && !sending) Row(
                         Modifier
                             .glassPanel(RoundedCornerShape(32.dp), dark = LocalPal.current.dark, intensity = 1.3f)
-                            .background(LocalPal.current.surfaceHi.copy(alpha = 0.80f), RoundedCornerShape(32.dp))
+                            .background(app.orubus.exwa.glass.liquidTint(LocalPal.current.surfaceHi.copy(alpha = 0.80f)), RoundedCornerShape(32.dp))
                             .horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(11.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1252,7 +1293,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         Modifier
                             .width(290.dp)
                             .glassPanel(RoundedCornerShape(30.dp), dark = LocalPal.current.dark, intensity = 1.25f)
-                            .background(LocalPal.current.surfaceHi.copy(alpha = 0.88f), RoundedCornerShape(30.dp))
+                            .background(app.orubus.exwa.glass.liquidTint(LocalPal.current.surfaceHi.copy(alpha = 0.88f)), RoundedCornerShape(30.dp))
                             .padding(vertical = 8.dp)
                     ) {
                         if(target.edited && !target.deleted && !target.viewOnce)
@@ -1617,7 +1658,7 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                             .padding(vertical=9.dp,horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
                             Icon(Icons.Filled.LooksOne,null,tint=if(mine)onOut else cp.text)
                             val kind=remember(msg.meta){runCatching{JSONObject(msg.meta).optString("protectedKind")}.getOrNull()}
-                            Text(if(opened)"  Opened" else when(kind){"video"->"  View once video";"image"->"  View once photo";else->"  View once"},color=if(mine)onOut else cp.text,fontSize=size)
+                            Text(if(opened)"  Opened" else when(kind){"video"->"  View once video";"image"->"  View once photo";"ptt"->"  Listen once";else->"  View once"},color=if(mine)onOut else cp.text,fontSize=size)
                         }
                     }else Text(
                         if(local.isNotBlank()) AnnotatedString(local) else if(msg.body.isBlank())AnnotatedString(HistoryReader.preview(msg.kind,"",false,false))
@@ -1863,7 +1904,7 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
     recording:Boolean,finding:Boolean,calls:Boolean,back:()->Unit,details:()->Unit,menu:()->Unit){
     val cp=bubblePalette()
     if(LocalIos.current || LocalCollection.current!=null){
-        val glass=if(LocalCollection.current!=null)LocalPal.current.surface.copy(.9f) else if(LocalPal.current.dark)Color(0x4A121722) else Color.White.copy(.72f)
+        val glass=if(app.orubus.exwa.glass.LocalLiquidMode.current)Color.Transparent else if(LocalCollection.current!=null)LocalPal.current.surface.copy(.9f) else if(LocalPal.current.dark)Color(0x4A121722) else Color.White.copy(.72f)
         val edge=cp.text.copy(alpha=.15f)
         val small=LocalConfiguration.current.screenWidthDp<345 || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.2f
         val short=LocalConfiguration.current.screenHeightDp<480
