@@ -103,6 +103,47 @@ fn devices_request(batch: &[String]) -> Node {
     )
 }
 
+// Explicit single-contact check in the contact editor. Do not upload the
+// address book, infer a negative result from a network error or send a message.
+fn registration_from(response: &Node, expected: &str) -> Result<serde_json::Value, String> {
+    let list = response.child("usync").and_then(|n| n.child("list")).ok_or("Lookup unavailable")?;
+    let user = list.children().iter().find(|n| n.tag == "user" && n.attr("jid") == Some(expected))
+        .ok_or("Registration unconfirmed")?;
+    let devices = user.child("devices").and_then(|n| n.child("device-list"))
+        .ok_or("Registration unconfirmed")?;
+    if !devices.children().iter().any(|n| n.tag == "device" && n.attr("id") == Some("0")) {
+        return Err("Registration unconfirmed".into());
+    }
+    let alias = user.child("lid").and_then(|n| n.attr("val"))
+        .filter(|id| valid_member(id) && id.ends_with("@lid")).unwrap_or("");
+    Ok(json!({"registered":true,"jid":expected,"lid":alias}))
+}
+
+pub(crate) async fn registration(shared: &Arc<Shared>, number: &str) -> Result<serde_json::Value, String> {
+    if !(7..=15).contains(&number.len()) || number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Invalid international number".into());
+    }
+    if !shared.connected.load(Ordering::SeqCst) { return Err("Offline".into()); }
+    let jid = format!("{number}@s.whatsapp.net");
+    let request = devices_request(std::slice::from_ref(&jid));
+    let response = send_iq(shared, request).await?;
+    registration_from(&response, &jid)
+}
+
+#[test]
+fn registration_requires_primary_device_and_exact_requested_number() {
+    let jid = "19876543210@s.whatsapp.net";
+    let make = |d: &str| children("iq",vec![],vec![children("usync",vec![],vec![
+        children("list",vec![],vec![children("user",vec![("jid",jid)],vec![
+            Node::new("lid",vec![("val","86420@lid")]),
+            children("devices",vec![],vec![children("device-list",vec![],vec![
+                Node::new("device",vec![("id",d)])])])])])])]);
+    assert_eq!(registration_from(&make("0"),jid).unwrap()["lid"],"86420@lid");
+    assert!(registration_from(&make("1"),jid).is_err());
+    assert!(registration_from(&make("0"),"19876543211@s.whatsapp.net").is_err());
+    assert!(registration_from(&Node::new("iq",vec![]),jid).is_err());
+}
+
 fn device_id(jid: &str, device: u32) -> String {
     let base = strip_device(jid);
     if device == 0 {
@@ -992,7 +1033,7 @@ pub(super) fn valid_audience(list: &[String]) -> bool {
         && list.iter().collect::<BTreeSet<_>>().len() == list.len()
 }
 fn media_type(message:&proto::Message)->Option<&'static str>{
-    let m=message.view_once_message_v2.as_ref().and_then(|w|w.message.as_deref()).unwrap_or(message);
+    let m=message.view_once_message_v2.as_ref().or(message.view_once_message_v2_extension.as_ref()).and_then(|w|w.message.as_deref()).unwrap_or(message);
     if m.image_message.is_some(){Some("image")}
     else if m.video_message.is_some(){Some("video")}
     else if m.document_message.is_some(){Some("document")}
@@ -1086,6 +1127,10 @@ pub(super) fn can_quote_voice(row:&crate::store::MessageRow, chat:&str, author:&
 }
 
 fn attach_voice_quote(m: &mut proto::Message, wmi: &mut proto::WebMessageInfo) -> Result<(), String> {
+    let m = match m.view_once_message_v2_extension.as_mut() {
+        Some(wrapper) => wrapper.message.as_deref_mut().ok_or("Missing voice note")?,
+        None => m,
+    };
     let audio = m.audio_message.as_mut().filter(|a| a.ptt == Some(true)).ok_or("Expected voice reply")?;
     let context = wmi.message.as_mut().and_then(|v| v.extended_text_message.as_mut())
         .and_then(|ext| ext.context_info.take()).ok_or("Missing reply reference")?;

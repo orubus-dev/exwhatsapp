@@ -252,9 +252,10 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             let row=shared.db.lock().unwrap().message_by_id(id).ok().flatten().ok_or("Photo unavailable")?;
             let meta=serde_json::from_str::<Value>(&row.meta).unwrap_or_default();
             let kind=meta["protectedKind"].as_str().unwrap_or("image");
-            if !matches!(kind,"image"|"video"){return Err("Unsupported media".into());}
+            if !matches!(kind,"image"|"video"|"ptt"){return Err("Unsupported media".into());}
             let bytes=crate::pipeline::download_media(&path,&key,kind).await.map_err(|_|"Download failed")?;
             let valid=if kind=="video"{bytes.get(4..8)==Some(b"ftyp")}
+                else if kind=="ptt"{bytes.starts_with(b"OggS") && bytes.windows(8).take(128).any(|w|w==b"OpusHead")}
                 else{bytes.starts_with(&[255,216,255]) || bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(8..12)==Some(b"WEBP")};
             if !valid || crate::crypto::sha256(&bytes).as_slice()!=digest.as_slice(){
                 return Err("Invalid photo".into());
@@ -264,6 +265,9 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             }
             shared.emit("message.update",json!({"chatId":chat,"id":id,"opened":true}));
             Ok(json!({"kind":kind,"photo":crate::pipeline::b64(&bytes)}))
+        }
+        "contacts.registration" => {
+            crate::session::registration(shared, params["number"].as_str().ok_or("Missing number")?).await
         }
         "blocklist.get" | "blocklist.change" => {
             let change=if method=="blocklist.change"{Some(params["blocked"].as_bool().ok_or("Missing block action")?)}else{None};

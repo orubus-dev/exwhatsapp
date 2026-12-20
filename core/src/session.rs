@@ -2071,7 +2071,7 @@ pub async fn compose(shared:&Arc<Shared>, params:&serde_json::Value, story:bool)
         return group::deliver(shared,to,text,None,None,None,audience,0).await;
     }
     let once=params["once"].as_bool().unwrap_or(false);
-    if once && (story || !matches!(kind,"image"|"video")) || story && !matches!(kind,"image"|"video"|"voice") {
+    if once && (story || !matches!(kind,"image"|"video"|"voice")) || story && !matches!(kind,"image"|"video"|"voice") {
         return Err("Unsupported media".into());
     }
     let id=val("file");
@@ -2238,9 +2238,16 @@ async fn send_upload(shared:&Arc<Shared>,to:&str,source:impl std::io::Read+Send+
             "video"=>msg.video_message=Some(proto::VideoMessage{width:video.width,height:video.height,jpeg_thumbnail:video.preview,caption:Some(caption),seconds:Some(seconds),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(VideoMessage)}),
             "document"=>msg.document_message=Some(proto::DocumentMessage{file_name:Some(name),..file!(DocumentMessage)}),
             "sticker"=>msg.sticker_message=Some(file!(StickerMessage)),
-            _=>msg.audio_message=Some(proto::AudioMessage{ptt:Some(kind=="voice"),mimetype:Some(mime),..audio}),
+            _=>msg.audio_message=Some(proto::AudioMessage{ptt:Some(kind=="voice"),view_once:once.then_some(true),mimetype:Some(mime),..audio}),
         }
-        if once {msg=proto::Message{view_once_message_v2:Some(proto::FutureProofMessage{message:Some(Box::new(msg))}),..Default::default()};}
+        if once {
+            let wrapper=Some(proto::FutureProofMessage{message:Some(Box::new(msg))});
+            msg=if kind=="voice" {
+                proto::Message{view_once_message_v2_extension:wrapper,..Default::default()}
+            } else {
+                proto::Message{view_once_message_v2:wrapper,..Default::default()}
+            };
+        }
         Ok::<_,String>(Some(msg))
     };
     if story {
@@ -3732,3 +3739,4 @@ fn video_metadata_does_not_expose_once(){
 
 mod blocks;
 pub(crate) use blocks::blocklist;
+pub(crate) use group::registration;

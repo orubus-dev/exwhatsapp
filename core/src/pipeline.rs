@@ -171,15 +171,37 @@ fn unwrap_message(m: &proto::Message, depth: usize, once: &mut bool) -> proto::M
 pub(crate) fn protected_attachment(m:&proto::Message)->Option<(String,Vec<u8>,Vec<u8>,i64)>{
     let mut once=false;
     let inner=unwrap_message(m,0,&mut once);
-    let (path,key,hash,context)=match (inner.image_message,inner.video_message) {
-        (Some(p),None) if once || p.view_once.unwrap_or(false)=>
+    let (path,key,hash,context)=match (inner.image_message,inner.video_message,inner.audio_message) {
+        (Some(p),None,None) if once || p.view_once.unwrap_or(false)=>
             (p.direct_path?,p.media_key?,p.file_sha256?,p.context_info),
-        (None,Some(v)) if once || v.view_once.unwrap_or(false)=>
+        (None,Some(v),None) if once || v.view_once.unwrap_or(false)=>
             (v.direct_path?,v.media_key?,v.file_sha256?,v.context_info),
+        (None,None,Some(a)) if a.ptt == Some(true) && (once || a.view_once.unwrap_or(false)) =>
+            (a.direct_path?,a.media_key?,a.file_sha256?,a.context_info),
         _=>return None,
     };
     let timer=context.and_then(|v|v.expiration).filter(|v|*v>0).unwrap_or(1209600);
     Some((path,key,hash,i64::from(timer.min(1209600))*1000))
+}
+
+#[test]
+fn protected_ptt_has_no_reusable_history_payload() {
+    use prost::Message;
+    let mut voice = proto::Message { audio_message: Some(proto::AudioMessage {
+        ptt: Some(true), direct_path: Some("/note".into()), media_key: Some(vec![3;32]),
+        file_sha256: Some(vec![4;32]), ..Default::default()
+    }), ..Default::default() };
+    assert!(protected_attachment(&voice).is_none());
+    voice.audio_message.as_mut().unwrap().view_once = Some(true);
+    let wrapped = proto::Message { view_once_message_v2_extension: Some(proto::FutureProofMessage {
+        message: Some(Box::new(voice.clone())) }), ..Default::default() };
+    for message in [voice,wrapped] {
+        let decoded = proto::Message::decode(message.encode_to_vec().as_slice()).unwrap();
+        let row = extract_message(&decoded);
+        assert!(row.view_once && row.body.is_empty());
+        assert_eq!(row.meta, serde_json::json!({"protectedKind":"ptt"}));
+        assert_eq!(protected_attachment(&decoded).unwrap().0, "/note");
+    }
 }
 
 #[test]
@@ -249,7 +271,8 @@ fn status_thumbnail_is_bounded_and_private() {
 fn status_reply_card(m:&proto::Message)->Option<serde_json::Value>{
     if m.view_once_message.is_some() || m.view_once_message_v2.is_some() || m.view_once_message_v2_extension.is_some() || m.ephemeral_message.is_some()
         || m.image_message.as_ref().and_then(|i|i.view_once)==Some(true)
-        || m.video_message.as_ref().and_then(|v|v.view_once)==Some(true) {return None}
+        || m.video_message.as_ref().and_then(|v|v.view_once)==Some(true)
+        || m.audio_message.as_ref().and_then(|v|v.view_once)==Some(true) {return None}
     let (kind,caption,thumb)=if let Some(i)=&m.image_message {
         ("image",i.caption.as_deref(),i.jpeg_thumbnail.as_deref())
     } else if let Some(v)=&m.video_message {
@@ -285,7 +308,8 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     let mut view_once = false;
     let m = unwrap_message(m, 0, &mut view_once);
     view_once |= m.image_message.as_ref().and_then(|v|v.view_once).unwrap_or(false)
-        || m.video_message.as_ref().and_then(|v|v.view_once).unwrap_or(false);
+        || m.video_message.as_ref().and_then(|v|v.view_once).unwrap_or(false)
+        || m.audio_message.as_ref().and_then(|v|v.view_once).unwrap_or(false);
     let mut e = Extracted {
         view_once,
         body: String::new(),
@@ -300,7 +324,8 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     if view_once {
         e.kind = "view_once".into();
         e.meta["protectedKind"] = serde_json::json!(if m.video_message.is_some() {"video"}
-            else if m.image_message.is_some() {"image"} else {"unsupported"});
+            else if m.image_message.is_some() {"image"}
+            else if m.audio_message.as_ref().and_then(|a|a.ptt)==Some(true) {"ptt"} else {"unsupported"});
         return e;
     }
     let context=m.extended_text_message.as_ref().and_then(|v|v.context_info.as_deref())

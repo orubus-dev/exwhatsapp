@@ -470,6 +470,8 @@ pub struct AudioMessage {
     pub media_key_ts: Option<i64>,
     #[prost(message, optional, tag = "17")]
     pub context_info: Option<Box<ContextInfo>>,
+    #[prost(bool, optional, tag = "21")]
+    pub view_once: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
