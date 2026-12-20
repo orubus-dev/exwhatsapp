@@ -2234,9 +2234,18 @@ async fn send_upload(shared:&Arc<Shared>,to:&str,source:impl std::io::Read+Send+
             file_length:audio.file_length,mimetype:Some(mime),..Default::default()
         }};}
         match kind{
-            "image"=>msg.image_message=Some(proto::ImageMessage{caption:Some(caption),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(ImageMessage)}),
+            "image"=>msg.image_message=Some(proto::ImageMessage{width:video.width,height:video.height,jpeg_thumbnail:video.preview,caption:Some(caption),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(ImageMessage)}),
             "video"=>msg.video_message=Some(proto::VideoMessage{width:video.width,height:video.height,jpeg_thumbnail:video.preview,caption:Some(caption),seconds:Some(seconds),view_once:Some(once),media_key_ts:audio.media_key_ts,..file!(VideoMessage)}),
-            "document"=>msg.document_message=Some(proto::DocumentMessage{file_name:Some(name),..file!(DocumentMessage)}),
+            "document"=>{
+                let caption=(!caption.trim().is_empty()).then_some(caption);
+                let wrapped=caption.is_some();
+                msg.document_message=Some(proto::DocumentMessage{file_name:Some(name),jpeg_thumbnail:video.preview,caption,..file!(DocumentMessage)});
+                if wrapped {
+                    msg=proto::Message{document_with_caption_message:Some(proto::FutureProofMessage{
+                        message:Some(Box::new(msg))
+                    }),..Default::default()};
+                }
+            },
             "sticker"=>msg.sticker_message=Some(file!(StickerMessage)),
             _=>msg.audio_message=Some(proto::AudioMessage{ptt:Some(kind=="voice"),view_once:once.then_some(true),mimetype:Some(mime),..audio}),
         }

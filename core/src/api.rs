@@ -254,9 +254,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             let kind=meta["protectedKind"].as_str().unwrap_or("image");
             if !matches!(kind,"image"|"video"|"ptt"){return Err("Unsupported media".into());}
             let bytes=crate::pipeline::download_media(&path,&key,kind).await.map_err(|_|"Download failed")?;
-            let valid=if kind=="video"{bytes.get(4..8)==Some(b"ftyp")}
-                else if kind=="ptt"{bytes.starts_with(b"OggS") && bytes.windows(8).take(128).any(|w|w==b"OpusHead")}
-                else{bytes.starts_with(&[255,216,255]) || bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(8..12)==Some(b"WEBP")};
+            let valid=protected_format(kind,&bytes);
             if !valid || crate::crypto::sha256(&bytes).as_slice()!=digest.as_slice(){
                 return Err("Invalid photo".into());
             }
@@ -601,5 +599,40 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
         }
 
         _other => Err("Unknown".into()),
+    }
+}
+
+
+// Additional containers supported by Android's ImageDecoder and Media3.
+// This only classifies the attachment. Integrity checks, ticket scope and
+// single-use consumption stay mandatory before bytes leave the engine.
+fn protected_format(kind: &str, bytes: &[u8]) -> bool {
+    let iso = bytes.get(4..8) == Some(b"ftyp") && bytes.len() >= 12;
+    let image_brand = iso && matches!(&bytes[8..12],
+        b"heic" | b"heix" | b"mif1" | b"msf1" | b"avif" | b"avis");
+    match kind {
+        "image" => image_brand || bytes.starts_with(&[255,216,255]) ||
+            bytes.starts_with(b"\x89PNG\r\n\x1a\n") ||
+            (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")),
+        "video" => (iso && !image_brand) ||
+            (bytes.starts_with(b"\x1a\x45\xdf\xa3") && bytes.windows(4).take(128).any(|w|w==b"webm")),
+        "ptt" => bytes.starts_with(b"OggS") && bytes.windows(8).take(128).any(|w|w==b"OpusHead"),
+        _ => false,
+    }
+}
+
+#[test]
+fn single_use_container_matches_expected_kind() {
+    let heif = b"\x00\x00\x00\x18ftypheic";
+    let mp4 = b"\x00\x00\x00\x18ftypisom";
+    let webm = b"\x1a\x45\xdf\xa3webm";
+    assert!(protected_format("image",heif) && !protected_format("video",heif));
+    assert!(protected_format("video",mp4) && !protected_format("image",mp4));
+    assert!(protected_format("video",webm) && !protected_format("ptt",webm));
+    assert!(protected_format("ptt",b"OggS........OpusHead"));
+    assert!(!protected_format("image",b"garbage!WEBP"));
+    for kind in ["video", "image", "ptt", "document"] {
+        assert!(!protected_format(kind,b""));
+        assert!(!protected_format(kind,b"....ftyp"));
     }
 }

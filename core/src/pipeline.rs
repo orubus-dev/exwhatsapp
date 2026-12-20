@@ -157,6 +157,7 @@ fn unwrap_message(m: &proto::Message, depth: usize, once: &mut bool) -> proto::M
         m.view_once_message_v2_extension.as_ref(),
         m.ephemeral_message.as_ref(),
         m.edited_message.as_ref(),
+        m.document_with_caption_message.as_ref(),
     ]
     .into_iter()
     .flatten()
@@ -421,9 +422,15 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     }
     if let Some(d) = &m.document_message {
         e.kind = "document".into();
-        e.body = d.title.clone().unwrap_or_default();
+        let caption=d.caption.as_deref().filter(|s| !s.trim().is_empty());
+        let name=d.file_name.as_deref().filter(|s| !s.trim().is_empty())
+            .or(d.title.as_deref()).unwrap_or_default();
+        e.body = caption.unwrap_or(name).to_owned();
+        if let Some(text)=caption { e.meta["caption"]=json!(text); }
+        if let Some(pages)=d.page_count.filter(|v|*v>0) {e.meta["pages"]=json!(pages);}
+        preview_meta(&mut e,d.jpeg_thumbnail.as_ref(),None,None);
         e.meta["mimetype"] = json!(d.mimetype.clone().unwrap_or_default());
-        e.meta["fileName"] = json!(d.file_name.clone().unwrap_or_default());
+        e.meta["fileName"] = json!(name);
         e.meta["fileLength"] = json!(d.file_length.unwrap_or(0));
         e.meta["mediaKey"] = json!(b64(&d.media_key.clone().unwrap_or_default()));
         e.meta["directPath"] = json!(d.direct_path.clone().unwrap_or_default());
@@ -664,4 +671,27 @@ fn attachment_replies_retain_only_the_quote_reference(){
     photo.view_once=Some(true);
     let once=proto::Message{image_message:Some(photo),..Default::default()};
     assert!(extract_message(&once).meta["quoted"].is_null());
+}
+
+#[test]
+fn captioned_document_keeps_name_preview_and_timer() {
+    use prost::Message as _;
+    let inner=proto::Message{ document_message:Some(proto::DocumentMessage{
+        file_name:Some("notes.pdf".into()),caption:Some("Final copy".into()),
+        page_count:Some(4),file_length:Some(921),mimetype:Some("application/pdf".into()),
+        jpeg_thumbnail:Some(vec![255,216,255,42]),
+        context_info:Some(Box::new(proto::ContextInfo{expiration:Some(86400),..Default::default()})),
+        ..Default::default()
+    }), ..Default::default() };
+    let wire=proto::Message{document_with_caption_message:Some(proto::FutureProofMessage{
+        message:Some(Box::new(inner))
+    }),..Default::default()}.encode_to_vec();
+    let decoded=proto::Message::decode(wire.as_slice()).unwrap();
+    let extracted=extract_message(&decoded);
+    assert_eq!(extracted.kind,"document");
+    assert_eq!(extracted.body,"Final copy");
+    assert_eq!(extracted.meta["fileName"],"notes.pdf");
+    assert_eq!(extracted.meta["pages"],4);
+    assert_eq!(extracted.meta["expiration"],86400);
+    assert!(extracted.meta["thumbnail"].is_string());
 }

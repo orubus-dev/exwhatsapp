@@ -444,6 +444,8 @@ pub struct DocumentMessage {
     pub jpeg_thumbnail: Option<Vec<u8>>,
     #[prost(message, optional, tag = "17")]
     pub context_info: Option<Box<ContextInfo>>,
+    #[prost(string, optional, tag = "20")]
+    pub caption: Option<String>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -646,6 +648,8 @@ pub struct Message {
     pub ephemeral_message: Option<FutureProofMessage>,
     #[prost(message, optional, tag = "46")]
     pub reaction_message: Option<ReactionMessage>,
+    #[prost(message, optional, tag = "53")]
+    pub document_with_caption_message: Option<FutureProofMessage>,
     #[prost(message, optional, tag = "55")]
     pub view_once_message_v2: Option<FutureProofMessage>,
     #[prost(message, optional, tag = "59")]

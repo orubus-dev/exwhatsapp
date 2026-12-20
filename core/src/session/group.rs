@@ -1033,7 +1033,7 @@ pub(super) fn valid_audience(list: &[String]) -> bool {
         && list.iter().collect::<BTreeSet<_>>().len() == list.len()
 }
 fn media_type(message:&proto::Message)->Option<&'static str>{
-    let m=message.view_once_message_v2.as_ref().or(message.view_once_message_v2_extension.as_ref()).and_then(|w|w.message.as_deref()).unwrap_or(message);
+    let m=message.view_once_message_v2.as_ref().or(message.view_once_message_v2_extension.as_ref()).or(message.document_with_caption_message.as_ref()).and_then(|w|w.message.as_deref()).unwrap_or(message);
     if m.image_message.is_some(){Some("image")}
     else if m.video_message.is_some(){Some("video")}
     else if m.document_message.is_some(){Some("document")}
@@ -1100,6 +1100,10 @@ fn apply_timer(m:&mut proto::Message,expiration:u32){
     timed!(image_message);
     timed!(video_message);
     timed!(document_message);
+    if let Some(doc)=m.document_with_caption_message.as_mut().and_then(|w|w.message.as_deref_mut())
+        .and_then(|inner|inner.document_message.as_mut()){
+        doc.context_info.get_or_insert_with(Default::default).expiration=Some(expiration);
+    }
     timed!(audio_message);
     timed!(sticker_message);
 }
