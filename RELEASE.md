@@ -1,3 +1,15 @@
+# exwa 0.3.25 — Aurora Lab
+
+- **Recovery** — Refresh from Diagnostics to reconnect the active account and redraw the app. This keeps local conversations, preferences, media and account links intact. Review reports before sharing them.
+- **Conversations** — Return to the reading position, see the unread boundary and choose when to display Edited labels. In a group, type @ and select a known participant to mention them.
+- **Status** — Expand long captions above the reply field, review reactions and views, or select retained text posts for export, forwarding and local removal.
+- **Media** — Mirror photos and video, redo an edit or use the highlighter. Newly delivered supported view-once videos use a single-use viewer. Leaving it ends playback.
+- **Stickers** — Hold a saved sticker to forward it, manage favorites, select several or remove the saved copy. Removal leaves messages intact.
+- **Personalization** — Choose among 14 additional fonts in Appearance and set a separate message font.
+- **Orubus** — Local history and recent prompt context are separate, opt-in settings. Clearing local history does not remove remote copies.
+
+This is a development build. See [the verification ledger](AURORA.md) for limitations, including live calls and provider integrations.
+
 # exwa 0.3.24.5 — Prism
 
 ## Status

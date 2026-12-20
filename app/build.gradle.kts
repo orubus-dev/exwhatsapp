@@ -13,8 +13,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "app.orubus.exwa.HistoryChecks"
         targetSdk = 35
-        versionCode = 63
-        versionName = "0.3.24.5"
+        versionCode = 64
+        versionName = "0.3.25"
         manifestPlaceholders["appLabel"] = "exwa"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -61,7 +61,7 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
         debug {
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = if (providers.gradleProperty("isolatedChecks").isPresent) ".checks64" else ".debug"
             manifestPlaceholders["appLabel"] = "exwa Lab"
             versionNameSuffix = "-debug"
         }

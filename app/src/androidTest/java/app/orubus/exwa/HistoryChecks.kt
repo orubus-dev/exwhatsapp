@@ -597,6 +597,12 @@ class HistoryChecks : Instrumentation() {
                             val second=pack.resolve("new").apply{mkdirs()}
                             repeat(3){StickerPack.importFile(second,incoming)}
                             check(StickerPack.index(second).size==1)
+                            val digest64=StickerPack.id(sticker)
+                            StickerPack.removeLocal(second,digest64)
+                            StickerPack.importFile(second,incoming)
+                            check(StickerPack.index(second).isEmpty() && incoming.isFile && StickerPack.removed(second,digest64))
+                            check(StickerPack.save(second,sticker) && !StickerPack.removed(second,digest64))
+                            out.putString("stickerRemoval","passed")
                             val msg=app.orubus.exwa.data.Message("1","12@lid",false,1,"","sticker",meta="{}")
                             fun allowed(item:app.orubus.exwa.data.Message,hidden:String="[]")=
                                 app.orubus.exwa.ui.screens.maySaveSticker(item,app.orubus.exwa.data.ExwaPrefs.Options(),hidden)
@@ -628,6 +634,48 @@ class HistoryChecks : Instrumentation() {
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }
             }
+            val fixtures=HistoryReader(targetContext,file)
+            check(fixtures.cachedCalls().isEmpty())
+            check(fixtures.chats(firstScreen=true).size<=10)
+            out.putString("startup64","passed")
+            val retained=Message("aa","status@broadcast",false,800L,"retained","status",deleted=true)
+            check(retainedText(listOf(retained,retained.copy(id="b",ts=710L,body="prior")),900L)=="prior\n\nretained")
+            for(bad in listOf(retained.copy(viewOnce=true),retained.copy(deleted=false),retained.copy(chatId=chat))){
+                check(runCatching{retainedText(listOf(bad),900L)}.isFailure)
+            }
+            check(runCatching{retainedText(listOf(retained),86400800L)}.isFailure)
+            out.putString("retainedScope","passed")
+            val source64=android.graphics.Bitmap.createBitmap(4,2,android.graphics.Bitmap.Config.ARGB_8888)
+            source64.setPixel(0,0,android.graphics.Color.RED)
+            val flipped=applyPhoto(source64,UploadEdit(mirror=true))
+            check(flipped.getPixel(3,0)==android.graphics.Color.RED)
+            source64.recycle();flipped.recycle()
+            out.putString("mirror","passed")
+            val fonts64=app.orubus.exwa.ui.theme.families.values.filter{it!=0}
+            check(fonts64.size>=10 && fonts64.all{targetContext.resources.getFont(it)!=null})
+            out.putString("bundledFonts","passed")
+            val reader64=HistoryReader(targetContext,file)
+            check(reader64.firstUnread(chat)==null)
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE).use{ db->
+                db.execSQL("UPDATE chats SET unread=7 WHERE jid=?",arrayOf(chat))
+                db.execSQL("UPDATE messages SET status='sent' WHERE cast(id as int)>=185")
+                check(reader64.firstUnread(chat)=="198")
+                db.execSQL("UPDATE messages SET status='read'")
+                db.execSQL("UPDATE chats SET unread=0")
+            }
+            out.putString("unreadSuffix","passed")
+            val custom=ExwaPrefs.Options("""{"|showEdits":"false","12@lid|showEdits":"true"}""")
+            check(custom.showEdits("12@lid") && !custom.showEdits("23@lid") && ExwaPrefs.Options().showEdits("12@lid"))
+            out.putString("editedLabels","passed")
+            check(mentionQuery("Hello @ada")=="ada" && mentionQuery("mail@abc")==null)
+            val (wire64,ids64)=encodeMentions("Hello @Ada B and @Ada B!",mapOf("Ada B" to "12345@lid","Ada" to "86@lid"))
+            check(wire64=="Hello @12345 and @12345!" && ids64==listOf("12345@lid"))
+            val marked64=app.orubus.exwa.data.Message("m","1@g.us",false,1,wire64,meta="""{"mentions":["12345@lid"]}""")
+            val rich64=mentionText(marked64,mapOf("12345@lid" to "Ada B")){}
+            check(rich64.text=="Hello @Ada B and @Ada B!" && rich64.getLinkAnnotations(0,rich64.length).size==2)
+            check(mentionText(marked64,emptyMap()){}.text=="Hello @Participant and @Participant!")
+            check(mentionText(marked64.copy(meta="{}"),emptyMap()){}.text==wire64)
+            out.putString("groupMentions","passed")
             val base=targetContext.packageName
             check(Accounts.slotOf(base,base)==1)
             for(i in 2..3) {
@@ -1298,6 +1346,28 @@ class HistoryChecks : Instrumentation() {
         val out = Bundle()
         try {
             if (!counts) runBlocking {
+                if(targetContext.packageName.endsWith(".checks64")){
+                    val memory64=app.orubus.exwa.features.FeatureStore(targetContext)
+                    try{
+                        memory64.saveGuestHistory("fixtureA",List(64){(it%2==0) to "Turn $it"})
+                        check(memory64.guestHistory("fixtureB").isEmpty())
+                        val restored64=memory64.guestHistory("fixtureA").map{Turn(it.first,it.second)}
+                        check(restored64.size==60 && restored64.first().text=="Turn 4")
+                        check(guestPrompt("Question",restored64,false)=="Question")
+                        check("Turn 63" in guestPrompt("Question",restored64,true))
+                        check("Turn 50" !in guestPrompt("Question",restored64,true))
+                        check(guestPrompt("x".repeat(4000),restored64,true).length==4000)
+                    }finally{memory64.forgetGuestHistory()}
+                    check(memory64.guestHistory("fixtureA").isEmpty())
+                    out.putString("guestHistory","passed")
+                    val settings=ExwaPrefs(targetContext)
+                    val sentinel=targetContext.filesDir.resolve("refresh-sentinel")
+                    sentinel.writeText("retained")
+                    settings.saveOption("refreshCheck","present")
+                    check(refreshSession(targetContext,false))
+                    check(sentinel.readText()=="retained" && settings.options.first().get("refreshCheck")=="present")
+                    out.putString("safeRefresh","passed")
+                }
                 synthetic(out)
                 if(android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.HARDWARE.startsWith("ranchu")){
                     peerCheck(targetContext,false)
