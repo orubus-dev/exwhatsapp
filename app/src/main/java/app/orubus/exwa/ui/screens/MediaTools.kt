@@ -123,7 +123,7 @@ internal fun PendingContent(job:Outbox.Job,ink:Color){
 // This bounds speculative network traffic only. Tapping always uses the file-backed transfer.
 internal const val AUTO_PREVIEW_BYTES=8L*1024*1024
 internal fun chatThumbnail(m:Message,meta:JSONObject):ByteArray? {
-    if(m.deleted || m.viewOnce || m.kind !in setOf("image","video"))return null
+    if(m.deleted || m.viewOnce || m.kind !in setOf("image","video","document"))return null
     val encoded=meta.optString("thumbnail").takeIf{it.length in 1..45000}?:return null
     return runCatching{android.util.Base64.decode(encoded,android.util.Base64.DEFAULT)}.getOrNull()
         ?.takeIf{it.size in 4..32768 && it[0]==(-1).toByte() && it[1]==(-40).toByte()}
@@ -135,7 +135,7 @@ internal fun mayFetchPreview(m:Message,meta:JSONObject):Boolean =
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null,present:((Message,File)->Unit)?=null,heightLimit:Int?=null) {
+internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null,present:((Message,File)->Unit)?=null,heightLimit:Int?=null,ink:Color=MaterialTheme.colorScheme.onSurface) {
     if(!eligibleMedia(m))return
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -186,15 +186,11 @@ internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null
     val action=when{failed->"Retry";doc->"Open document";video->"Play video";else->"View photo"}
     val tap=Modifier.combinedClickable(onClickLabel=action,onClick={openItem()},onLongClick=hold)
     if(doc){
-        Row(Modifier.fillMaxWidth().then(tap).padding(8.dp),verticalAlignment=Alignment.CenterVertically){
-            Icon(Icons.Filled.InsertDriveFile,"Document",Modifier.size(36.dp))
-            Column(Modifier.weight(1f).padding(horizontal=8.dp)){
-                Text(title,maxLines=2,overflow=TextOverflow.Ellipsis)
-                Text(listOf(mediaSuffix(m).uppercase(),fileSize).filter{it.isNotBlank()}.joinToString(" · "),fontSize=12.sp)
-            }
-            if(loading && opened)CircularProgressIndicator(Modifier.size(24.dp))
-            else Icon(if(failed)Icons.Filled.Refresh else Icons.Filled.ChevronRight,action)
-        }
+        val pages=meta.optInt("pages")
+        val details=listOf(mediaSuffix(m).uppercase(),fileSize,when{pages==1->"1 page";pages>1->"$pages pages";else->""})
+            .filter{it.isNotBlank()}.joinToString(" · ")
+        DocumentTile(title,details,f.takeUnless{restricted},mediaSuffix(m),thumbnail.takeUnless{restricted},
+            loading && opened,failed,action,tap,ink)
     }else{
         val w=meta.optInt("width")
         val h=meta.optInt("height")
@@ -258,10 +254,8 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
         }
     }
     if(doc){
-        AlertDialog(onDismissRequest={close()},title={Text(title,maxLines=3,overflow=TextOverflow.Ellipsis)},
-            text={Text(listOf(meta.optString("mimetype"),fileSize).filter{it.isNotBlank()}.joinToString(" · "))},
-            confirmButton={if(options.on("export",default=true))TextButton(onClick={save.launch("exwa."+mediaSuffix(m))}){Text("Download")}},
-            dismissButton={TextButton(onClick={close()}){Text("Close")}})
+        val ext=mediaSuffix(m)
+        DocumentViewer(m,f,options,title,ext.uppercase()+" · "+fileSize,{save.launch("exwa."+ext)},close)
         return
     }
     var forward by remember{mutableStateOf(false)}
@@ -459,7 +453,7 @@ internal fun clipProblem(code:Int)=when(code){
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(ClipProblem)->Unit){
+internal fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(ClipProblem)->Unit){
     val ctx=LocalContext.current
     val player=remember(file){
         try{ExoPlayer.Builder(ctx).build()}catch(_:RuntimeException){null}

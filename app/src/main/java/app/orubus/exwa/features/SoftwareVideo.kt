@@ -13,7 +13,7 @@ import kotlinx.coroutines.*
 internal suspend fun softwareVideo(ctx:Context,uri:Uri,dest:File,w:Int,h:Int,bitrate:Int,
                                    trimStart:Long=0,trimEnd:Long=0,mute:Boolean=false,turns:Int=0,
                                    cut:android.graphics.RectF=android.graphics.RectF(0f,0f,1f,1f),
-                                   overlay:android.graphics.Bitmap?=null,progress:(Int)->Unit)=withContext(Dispatchers.IO) {
+                                   overlay:android.graphics.Bitmap?=null,mirror:Boolean=false,progress:(Int)->Unit)=withContext(Dispatchers.IO) {
     check(Build.VERSION.SDK_INT>=28)
     val v=MediaMetadataRetriever()
     var decoder:MediaCodec?=null
@@ -98,7 +98,7 @@ internal suspend fun softwareVideo(ctx:Context,uri:Uri,dest:File,w:Int,h:Int,bit
                     try{
                         if(decoded.size>0 && decoded.presentationTimeUs.coerceAtLeast(0L) in begin until stop){
                             requireNotNull(dec.getOutputImage(output)).use {image->
-                                planarFrame(image,yuv,w,h,rotation+turns*90,bounds)
+                                planarFrame(image,yuv,w,h,rotation+turns*90,bounds,mirror && turns%2==0,mirror && turns%2!=0)
                                 if(alpha!=null && paint!=null){
                                     val pixels=w*h
                                     for(j in yuv.indices){
@@ -170,7 +170,7 @@ internal fun toYuv(rgb:IntArray,out:ByteArray,w:Int,h:Int) {
 }
 
 // YUV_420_888 exposes planar and interleaved chroma through separate strides.
-private fun planarFrame(image:Image,out:ByteArray,w:Int,h:Int,rotation:Int,bounds:android.graphics.RectF){
+private fun planarFrame(image:Image,out:ByteArray,w:Int,h:Int,rotation:Int,bounds:android.graphics.RectF,flipX:Boolean,flipY:Boolean){
     require(image.format==android.graphics.ImageFormat.YUV_420_888)
     val base=image.cropRect
     val crop=android.graphics.Rect(base.left+(base.width()*bounds.left).toInt(),base.top+(base.height()*bounds.top).toInt(),
@@ -188,7 +188,11 @@ private fun planarFrame(image:Image,out:ByteArray,w:Int,h:Int,rotation:Int,bound
         val step=plane.pixelStride
         val row=plane.rowStride
         val origin=bytes.position()+crop.top/div*row+crop.left/div*step
-        for(y in 0 until rows) for(x in 0 until cols){
+        // Mirror in upright crop space, before the editor quarter-turns and overlay.
+        // A 90/270 degree turn maps the horizontal flip to the output Y axis.
+        for(rowIndex in 0 until rows) for(colIndex in 0 until cols){
+            val x=if(flipX)cols-1-colIndex else colIndex
+            val y=if(flipY)rows-1-rowIndex else rowIndex
             val sx=when(angle){
                 90->y*sw/rows
                 180->sw-1-x*sw/cols

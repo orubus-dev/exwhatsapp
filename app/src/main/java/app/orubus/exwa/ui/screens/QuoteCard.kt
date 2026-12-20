@@ -98,7 +98,7 @@ internal fun QuoteCard(source:Message?,name:String,ink:Color,modifier:Modifier=M
         }
         if(local!=null)value=local
     }
-    val icon=if(status)Icons.Filled.DataUsage else if(!allowed)null else when(q?.kind){
+    val icon=if(status && !poster && q?.kind!="audio")Icons.Filled.DataUsage else if(!allowed)null else when(q?.kind){
         "image"->Icons.Filled.Photo
         "video"->Icons.Filled.Videocam
         "audio"->Icons.Filled.MusicNote
@@ -120,7 +120,12 @@ internal fun QuoteCard(source:Message?,name:String,ink:Color,modifier:Modifier=M
             Text(name,color=accent,fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold,
                 maxLines=1,overflow=TextOverflow.Ellipsis)
             Row(verticalAlignment=Alignment.CenterVertically){
-                if(icon!=null)Icon(icon,null,Modifier.padding(end=4.dp).size(16.dp),tint=ink.copy(.74f))
+                if(icon!=null)Icon(icon,if(status)when(q?.kind){
+                    "video"->"Video status"
+                    "image"->"Photo status"
+                    "audio"->"Voice status"
+                    else->"Status"
+                }else null,Modifier.padding(end=4.dp).size(16.dp),tint=ink.copy(.74f))
                 val summary=when{
                     status && q==null->"Status no longer available"
                     status && allowed && q?.body?.isNotBlank()==true->q.body.trim().replace('\n',' ')

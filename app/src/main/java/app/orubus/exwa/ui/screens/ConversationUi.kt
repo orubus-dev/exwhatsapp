@@ -8,6 +8,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -129,36 +131,45 @@ internal fun NewConversation(chats:List<Chat>, options:ExwaPrefs.Options,close:(
     val ctx=LocalContext.current
     var protected by remember {mutableStateOf<Set<String>?>(null)}
     var people by remember { mutableStateOf<List<HistoryReader.Contact>>(emptyList()) }
-    var query by remember {mutableStateOf("")}
+    var query by rememberSaveable {mutableStateOf("")}
     var loaded by remember {mutableStateOf(false)}
-    LaunchedEffect(Unit){
+    var refresh by remember {mutableIntStateOf(0)}
+    val prefs=remember(ctx){ExwaPrefs(ctx.applicationContext)}
+    LaunchedEffect(options,refresh){
+        loaded=false
+        val vault=prefs.vaultChats.first()
+        val links=prefs.localMatches.first()+prefs.phoneAliases.first()
+        protected=options.privateAuthors(vault,links)
         people=runCatching{
-            val vault=org.json.JSONArray(ExwaPrefs(ctx).vaultChats.first())
-            val hidden=(0 until vault.length()).mapTo(hashSetOf()){vault.optString(it)}
-            val contacts=HistoryReader(ctx).contacts()
-            protected=hidden.mapTo(hashSetOf()){HistoryReader.base(it)}
-            contacts.filterNot{HistoryReader.base(it.jid) in protected.orEmpty()}
+            HistoryReader(ctx).contacts().filterNot{HistoryReader.base(it.jid) in protected.orEmpty()}
         }.getOrDefault(emptyList())
         loaded=true
     }
-    val entries=remember(people,chats,query,options) {
+    fun available(id:String)=protected!=null && HistoryReader.base(id) !in protected.orEmpty() && !options.concealed(id)
+    val entries=remember(people,chats,query,options,protected) {
+        val term=query.trim()
+        val digits=query.filter(Char::isDigit)
         (chats.map { Triple(it.id,it.name,it.phone.orEmpty()) }+
-            people.map {Triple(it.jid,it.name,it.number)}).distinctBy{it.third.ifBlank{it.first}}.filter {
-                !options.concealed(it.first) && (it.second.contains(query.trim(),true) ||
-                    (query.any(Char::isDigit) && it.third.contains(query.filter(Char::isDigit))))
-            }.sortedBy {it.second.lowercase()}
+            people.map {Triple(it.jid,it.name,it.number)}).filter {
+                available(it.first) && (it.second.contains(term,true) ||
+                    (digits.isNotEmpty() && it.third.filter(Char::isDigit).contains(digits)))
+            }.distinctBy{it.first}.distinctBy{it.third.ifBlank{it.first}}.sortedBy {it.second.lowercase()}
     }
-    var creating by remember{mutableStateOf(false)}
+    var creating by rememberSaveable{mutableStateOf(false)}
+    fun destination(number:String,alias:String?):String? {
+        val id=number+"@s.whatsapp.net"
+        val resolved=people.firstOrNull{it.number.filter(Char::isDigit)==number}?.jid
+        val known=chats.firstOrNull{!it.isGroup && (it.id==id || it.id==alias || it.phone?.filter(Char::isDigit)==number)}?.id ?: resolved
+        val identities=listOfNotNull(id,known,alias?.takeIf{it.isNotEmpty()})
+        if(!identities.all{available(it)})return null
+        return known ?: id.takeIf{alias!=null}
+    }
     if(creating){
         NewContact(query,{creating=false}) { number,verifiedAlias ->
             creating=false
-            val id=number+"@s.whatsapp.net"
-            val resolved=people.firstOrNull{it.number.filter(Char::isDigit)==number}?.jid
-            val known=chats.firstOrNull{it.id==id || it.phone?.filter(Char::isDigit)==number}?.id ?: resolved
-            val destination=known ?: id.takeIf{verifiedAlias!=null}
-            val identities=listOfNotNull(id,known,verifiedAlias?.takeIf{it.isNotEmpty()})
-            if(destination!=null && protected!=null && identities.none {HistoryReader.base(it) in protected.orEmpty() || options.concealed(it)})open(destination)
-            else query="+"+number
+            val target=destination(number,verifiedAlias)
+            if(target!=null)open(target)
+            else {query="+"+number;refresh++}
         }
         return
     }
@@ -180,11 +191,33 @@ internal fun NewConversation(chats:List<Chat>, options:ExwaPrefs.Options,close:(
                         Text("New contact")
                     }
                 }
-                if(allowDirect) item{
-                    TextButton(onClick={open(requireNotNull(jid))}){
-                        Text("Start chat with +$number")
+                if(allowDirect) item(key="new:$number"){
+                    val numberToCheck=requireNotNull(number)
+                    val scope=rememberCoroutineScope()
+                    var checking by remember{mutableStateOf(false)}
+                    var unconfirmed by remember{mutableStateOf(false)}
+                    val openChecked by rememberUpdatedState<(String)->Unit>{alias->
+                        val target=destination(numberToCheck,alias)
+                        if(target==null)unconfirmed=true else open(target)
                     }
-                    Text("Registration is checked when sending.",fontSize=13.sp,color=LocalPal.current.textDim)
+                    TextButton(enabled=!checking,onClick={
+                        checking=true
+                        unconfirmed=false
+                        scope.launch{
+                            try{
+                                val verified=checkSingleContact(numberToCheck)
+                                if(internationalNumber(query)==numberToCheck){
+                                    if(verified==null)unconfirmed=true else openChecked(verified)
+                                }
+                            }finally{checking=false}
+                        }
+                    }){
+                        Icon(Icons.Default.ChatBubbleOutline,null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(if(checking)"Checking…" else "Check and open +$numberToCheck")
+                    }
+                    if(unconfirmed)Text("Couldn’t confirm this conversation. Check the number or retry when online.",
+                        fontSize=13.sp,color=LocalPal.current.textDim)
                 }
                 if(!allowDirect && entries.isEmpty())item {if(!loaded)LoadingRows("Contacts",3) else Text("No matching contacts",Modifier.padding(16.dp))}
                 items(entries,key={it.first}) {entry->
@@ -238,7 +271,7 @@ internal fun SwipeChat(open:Boolean, setOpen:(Boolean)->Unit, chat:Chat, pin:()-
 
 @Composable
 internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, options:ExwaPrefs.Options,
-                         authors:Map<String,String>,edit:()->Unit,library:(String)->Unit,back:()->Unit) {
+                         authors:Map<String,String>,edit:()->Unit,library:(String)->Unit,back:()->Unit,openMember:(String)->Unit) {
     val p=LocalPal.current
     SettingsWindow(back) {
         Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal=14.dp),
@@ -251,17 +284,17 @@ internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, op
             if(chat?.isGroup==true){
                 var showing by remember {mutableStateOf(false)}
                 var lookup by remember {mutableStateOf("")}
-                val people=authors.filterKeys{!options.concealed(it)}.values.sortedBy{it.lowercase()}
+                val people=authors.filterKeys{!options.concealed(it) && memberAddress(it)}.toList().sortedBy{it.second.lowercase()}
                 TextButton(onClick={showing=!showing}){Text("Senders in synced history · "+people.size)}
                 if(showing) {
                     Text("This list includes past senders and may omit current members.",fontSize=13.sp,color=p.textDim)
                     OutlinedTextField(lookup,{lookup=it.take(90)},Modifier.fillMaxWidth(),singleLine=true,
                         label={Text("Find a sender")})
-                    val matches=people.filter{it.contains(lookup.trim(),true)}
+                    val matches=people.filter{it.second.contains(lookup.trim(),true)}
                     if(matches.isEmpty())Text("No matching senders",Modifier.padding(12.dp))
                     else LazyColumn(Modifier.fillMaxWidth().heightIn(max=272.dp)){
-                        items(matches){label->
-                            Row(Modifier.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                        items(matches){(id,label)->
+                            Row(Modifier.fillMaxWidth().clickable{openMember(id)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
                                 Avatar(label,34.dp,label.hashCode())
                                 Text(label,Modifier.padding(start=10.dp))
                             }
@@ -272,7 +305,7 @@ internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, op
             if(calls)CallActions(chat)
             Spacer(Modifier.height(20.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.surfaceHi)){
-                for ((key,title) in listOf("gallery" to "Media","pins" to "Pinned","collect" to "Collections")) {
+                for ((key,title) in listOf("gallery" to "Media","documents" to "Documents","pins" to "Pinned","collect" to "Collections")) {
                     if(options.on(key,default=true)) Row(Modifier.fillMaxWidth().clickable{library(title)}.padding(16.dp)){
                         Text(title,Modifier.weight(1f))
                         Icon(Icons.Filled.ChevronRight,null)

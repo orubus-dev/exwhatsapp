@@ -159,9 +159,11 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
         paused=false
         locked=false
         amplitudes=emptyList()
-        recorder?.release()
-        recorder = null
-        file?.delete()
+        val active=recorder
+        recorder=null
+        runCatching{active?.release()}
+        target=null
+        runCatching{file?.delete()}
         file = null
         duration = 0
         error = ""
@@ -197,6 +199,12 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
             mic.setAudioEncodingBitRate(32000)
             mic.setOutputFile(temp)
             mic.setMaxDuration(300000)
+            mic.setOnErrorListener{failed,_,_->
+                if(failed===recorder){
+                    discard()
+                    onError("The microphone was interrupted. Record the note again.")
+                }
+            }
             mic.prepare()
             mic.start()
             started = SystemClock.elapsedRealtime()
@@ -230,7 +238,8 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
     }
     fun begin() {
         if(ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)start()
-        else permission.launch(Manifest.permission.RECORD_AUDIO)
+        else runCatching{permission.launch(Manifest.permission.RECORD_AUDIO)}
+            .onFailure{onError("Couldn’t request microphone access. Try again.")}
     }
     var askDiscard by remember(file){mutableStateOf(false)}
     androidx.activity.compose.BackHandler(enabled=file!=null){
@@ -299,7 +308,11 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
                     IconButton(onClick={
                         runCatching {
                             if(paused){recorder?.resume();started+=SystemClock.elapsedRealtime()-pausedAt}
-                            else{recorder?.pause();pausedAt=SystemClock.elapsedRealtime()}
+                            else{
+                                recorder?.pause()
+                                pausedAt=SystemClock.elapsedRealtime()
+                                duration=(pausedAt-started).coerceIn(0L,300000L).toInt()
+                            }
                             paused=!paused
                         }.onFailure{finish()}
                     }){ Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"Resume" else "Pause") }

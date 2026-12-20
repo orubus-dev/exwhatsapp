@@ -152,7 +152,7 @@ internal fun MusicLibrary(current:TrackPick?,duration:Long,photo:Boolean,close:(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ArtLibrary(close:()->Unit,insert:(Decal)->Unit,tool:(String)->Unit){
+internal fun ArtLibrary(close:()->Unit,insert:(Decal)->Unit,allowMusic:Boolean=true,tool:(String)->Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val options by remember{ExwaPrefs(ctx)}.options.collectAsState(initial=null)
@@ -168,7 +168,7 @@ internal fun ArtLibrary(close:()->Unit,insert:(Decal)->Unit,tool:(String)->Unit)
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->uri?.let{photo(it)}}
     val emojis="😀 😂 🥹 😍 😭 🤣 🫶 🥰 😘 ✨ 💚 ❤️ 👑 🧡 🔥 💫 🌅 🥳 🤍 😎 💯 🥲 🥺 😅 🤩 👀 🦋 💕 🤗 👍".split(" ")
     val now=remember{System.currentTimeMillis()}
-    val tools=listOf("Add yours",clockText(now),"🕒","Location","Photo","Music","Question","Reaction")
+    val tools=listOf("Add yours",clockText(now),"🕒","Location","Photo","Music","Question","Reaction").filter{allowMusic || it!="Music"}
     ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
         Column(Modifier.fillMaxHeight(.89f).padding(horizontal=12.dp).imePadding()){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center){

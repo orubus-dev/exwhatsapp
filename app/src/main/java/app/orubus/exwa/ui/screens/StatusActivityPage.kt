@@ -65,11 +65,17 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
         }catch(e:CancellationException){throw e}
         catch(_:Exception){error=true}
     }
+    val liveIds by rememberUpdatedState(remember(posts){posts.mapTo(hashSetOf()){it.id}})
+    val replyIds by rememberUpdatedState(remember(rows){rows.orEmpty().values.flatten().flatMap{it.replies}.mapTo(hashSetOf()){it.id}})
     LaunchedEffect(Unit){
         launch{while(isActive){delay(25000);update++}}
         CoreBus.events.collect{ev->
             when(ev.optString("event")){
-                "status.activity","message.update","history.progress"->update++
+                "status.activity","history.progress","socket.opened"->update++
+                "message.update"->{
+                    val id=ev.optJSONObject("data")?.optString("id") ?:return@collect
+                    if(id in liveIds || id in replyIds)update++
+                }
                 "message.new"->if(ev.optJSONObject("data")?.toString()?.contains("quoted")==true)update++
             }
         }
@@ -150,7 +156,7 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
                         val preview=storyCover(m,refresh)
                         val people=rows?.get(m.id).orEmpty()
                         val count=people.count{it.seen>0}
-                        val reacted=people.any{it.reaction.isNotBlank()}
+                        val reacted=people.any{it.reaction.startsWith("❤") || it.reaction.startsWith("💚")}
                         val countText=if(rows==null || error || count==0 && people.isNotEmpty())"–" else count.toString()
                         Box(Modifier.size(if(chosen)selectedWidth else width,if(chosen)selectedHeight else height)
                             .clip(RoundedCornerShape(8.dp)).background(storyColor(m))
@@ -219,7 +225,10 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
                         Row(Modifier.fillMaxWidth().heightIn(min=if(ios)44.dp else 68.dp).padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
                             Column(Modifier.weight(1f)){
                                 Text(name,color=pal.text,fontSize=if(!ios)16.sp else if(scaled)13.sp else 15.sp,fontWeight=if(ios)FontWeight.Normal else FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                if(reply!=null)Text(reply.preview,color=if(ios)pal.textDim else pal.text,fontSize=if(ios)13.sp else 15.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                if(reply!=null){
+                                    Text(reply.preview,color=if(ios)pal.textDim else pal.text,fontSize=if(ios)13.sp else 15.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    if(!ios && time>0)Text(clockText(time),color=pal.textDim,fontSize=12.sp)
+                                }
                                 else if(!ios && !likeOnly)Text(android.text.format.DateUtils.getRelativeTimeSpanString(time,System.currentTimeMillis(),60000L).toString(),
                                     color=pal.textDim,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                             }
@@ -253,7 +262,7 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
                     if(filter=="Replies" && replies.isEmpty() && active.isNotEmpty())heading(0,"reply","replies")
                     if(filter!="Views"){
                     if(replies.isNotEmpty())heading(replies.size,"reply","replies")
-                    items(replies,key={"reply:"+it.second.id}){(person,reply)->personRow(person,reply,false)}
+                    items(replies,key={"reply:"+it.first.peer+":"+it.second.id}){(person,reply)->personRow(person,reply,false)}
                     }
                     if(filter=="Replies")return@LazyColumn
                     if(viewers.isNotEmpty() && (!ios || replies.isNotEmpty() || reactions.isNotEmpty()))item{

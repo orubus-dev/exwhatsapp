@@ -37,7 +37,7 @@ internal class DirectPeer(
     private var egl:EglBase?=null
     private val context get()=requireNotNull(egl).eglBaseContext
     private val sinks=mutableMapOf<SurfaceViewRenderer,VideoTrack>()
-    private var capturing=false
+    @Volatile private var capturing=false
 
     // Dialog disposal and the peer's DisposableEffect have independent lifetimes.
     // Drain sinks before disposing JNI tracks or releasing their shared EGL context.
@@ -168,8 +168,8 @@ internal class DirectPeer(
                 val target=cameras.deviceNames.firstOrNull { cameras.isFrontFacing(it) } ?: cameras.deviceNames.first()
                 val capture=requireNotNull(cameras.createCapturer(target,object:CameraVideoCapturer.CameraEventsHandler{
                     override fun onCameraError(s:String){observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)}
-                    override fun onCameraDisconnected(){observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)}
-                    override fun onCameraFreezed(s:String){observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)}
+                    override fun onCameraDisconnected(){if(capturing)observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)}
+                    override fun onCameraFreezed(s:String){if(capturing)observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)}
                     override fun onCameraOpening(s:String){}
                     override fun onFirstFrameAvailable(){}
                     override fun onCameraClosed(){}

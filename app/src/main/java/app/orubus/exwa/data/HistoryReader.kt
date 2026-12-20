@@ -394,16 +394,21 @@ class HistoryReader(private val context: Context, private val file: File = Accou
     }
 
     internal suspend fun directLog():List<Message> = read { db ->
-        val result=mutableListOf<Message>()
-        db.rawQuery("""SELECT id,chat_id,from_me,ts,body FROM messages WHERE deleted=0 AND view_once=0
-            AND kind='text' AND body LIKE ? ORDER BY ts DESC LIMIT 150""",arrayOf(CallWire.PREFIX+"%")).use {c->
+        val signals=mutableListOf<app.orubus.exwa.call.CallRecord>()
+        db.rawQuery("""SELECT m.id,m.chat_id,m.from_me,m.ts,m.body,p.v FROM messages m
+            LEFT JOIN prefs p ON p.k='number:'||m.chat_id
+            WHERE m.deleted=0 AND m.view_once=0 AND m.kind='text' AND m.body LIKE ?
+            ORDER BY m.ts DESC,m.rowid DESC LIMIT 450""",arrayOf(CallWire.PREFIX+"%")).use {c->
             while(c.moveToNext()) {
+                val chat=c.getString(1)
+                if(!CallWire.direct(chat))continue
                 val signal=CallWire.decode(c.getString(4)) ?: continue
-                if(signal.kind=="offer" && CallWire.direct(c.getString(1)))result+=Message(c.getString(0),c.getString(1),
-                    c.getInt(2)!=0,c.getLong(3),if(signal.video)"exwa video" else "exwa voice","call")
+                val canonical=c.getString(5)?.takeIf{chat.endsWith("@lid") && number(it)!=null} ?:chat
+                signals+=app.orubus.exwa.call.CallRecord(c.getString(0),chat,canonical,c.getInt(2)!=0,
+                    c.getLong(3),signal.kind,signal.id,signal.video)
             }
         }
-        result
+        app.orubus.exwa.call.callHistory(signals,System.currentTimeMillis()).take(150)
     }
 
     data class Anchor(val timestamp: Long, val row: Long)
@@ -436,7 +441,20 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         if(story.kind!="status" || story.deleted || story.viewOnce || now-story.ts !in 0 until 86400000L ||
             reply.ts-story.ts !in -60000L until 86400000L)return null
         if(reply.fromMe){
-            if(story.fromMe || base(story.sender)!=base(reply.chatId))return null
+            if(story.fromMe)return null
+            val author=base(story.sender)
+            val destination=base(reply.chatId)
+            if(!CallWire.direct(author))return null
+            if(author!=destination){
+                // Only the server's explicit link can join a LID and phone.
+                // Never substitute a manually matched address-book contact.
+                val linked=read { db ->
+                    val pair=mutableMapOf<String,String>()
+                    db.fetch("number:",setOf(author,destination).filter{it.endsWith("@lid")}.toSet(),pair)
+                    pair[author]==destination || pair[destination]==author
+                }
+                if(!linked)return null
+            }
         }else if(!story.fromMe)return null
         return story
     }
@@ -472,7 +490,24 @@ class HistoryReader(private val context: Context, private val file: File = Accou
                 add(id,Interaction(base(thread),thread,replied=answer.time,replies=listOf(answer)))
             }
         }
-        for((id,post) in live)for(line in post.reactions.lineSequence()){
+        // Reactions can arrive as updates to a direct thread. Re-read current
+        // reactions for these posts so a stale carousel cannot mask an unlike.
+        val current=mutableMapOf<String,String>()
+        for(batch in live.keys.chunked(150)){
+            val ids=batch.joinToString(","){"?"}
+            db.rawQuery("""SELECT id,reactions,deleted,view_once FROM messages
+                WHERE chat_id='status@broadcast' AND from_me=1 AND kind='status' AND id IN ($ids)""",
+                batch.toTypedArray()).use{c->
+                while(c.moveToNext()){
+                    val id=c.getString(0)
+                    if(c.getInt(2)!=0 || c.getInt(3)!=0){
+                        events.remove(id)
+                        current[id]=""
+                    }else current[id]=c.getString(1).orEmpty()
+                }
+            }
+        }
+        for((id,post) in live)for(line in (current[id] ?:post.reactions).lineSequence()){
             val emoji=line.substringAfterLast(':',"").take(16)
             if(emoji.isNotBlank()){
                 val who=base(line.substringBeforeLast(':'))
@@ -486,9 +521,11 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             rows.groupBy{links[it.peer]?:it.peer}.mapNotNull{(id,items)->
                 if(privatePeer(id) || items.any{privatePeer(it.peer)})return@mapNotNull null
                 val recent=items.maxBy{it.replied}
-                Interaction(id,recent.thread,items.map{it.seen}.filter{it>0L}.minOrNull()?:0L,recent.replied,
+                val hidePreview=options.on("previews",id) || items.any{options.on("previews",it.peer)}
+                Interaction(id,base(recent.thread),items.map{it.seen}.filter{it>0L}.minOrNull()?:0L,recent.replied,
                     items.firstOrNull{it.reaction.isNotEmpty()}?.reaction.orEmpty(),
-                    items.flatMap{it.replies}.distinctBy{it.id}.sortedByDescending{it.time})
+                    items.flatMap{it.replies}.distinctBy{it.id}.sortedByDescending{it.time}
+                        .map{if(hidePreview)it.copy(preview="Reply") else it})
             }.sortedByDescending{maxOf(it.replied,it.seen)}
         }
     }
@@ -517,6 +554,38 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             arrayOf(chat)).use { if(it.moveToLast()) UnreadBoundary(it.getString(0), it.count) else null }
     }
 
+    // Start at an indexed bookmark instead of replaying every page between it
+    // and the latest conversation. rowid is the tie breaker for equal timestamps.
+    internal data class ReadingPage(val start:Anchor,val messages:List<Message>,val next:Anchor?)
+    internal suspend fun readingPage(chat:String,saved:String?,unread:String?,after:Anchor?=null):ReadingPage?=read{db->
+        fun find(id:String?,bookmark:Boolean):Anchor?{
+            if(id.isNullOrEmpty())return null
+            val live=if(bookmark)" AND deleted=0" else ""
+            return db.rawQuery("SELECT ts,rowid FROM messages WHERE chat_id=? AND id=? AND $VISIBLE$live LIMIT 1",
+                arrayOf(chat,id)).use {c-> if(c.moveToFirst())Anchor(c.getLong(0),c.getLong(1)) else null}
+        }
+        val start=after ?: find(saved,true) ?: find(unread,false) ?:return@read null
+        val compare=if(after==null)">=" else ">"
+        val args=arrayOf(chat,start.timestamp.toString(),start.timestamp.toString(),start.row.toString())
+        val query="""SELECT id,chat_id,from_me,ts,body,kind,deleted,view_once,status,meta,sender,edited,reactions,rowid,
+            (SELECT v FROM prefs WHERE k='contact:'||sender)
+            FROM messages WHERE chat_id=? AND ts>=? AND (ts>? OR rowid $compare ?) AND $VISIBLE
+            ORDER BY ts,rowid LIMIT ${PAGE+1}"""
+        val rows=mutableListOf<Message>()
+        var next:Anchor?=null
+        db.rawQuery(query,args).use {c->
+            while(rows.size<PAGE && c.moveToNext()){
+                rows+=c.historyMessage()
+                if(rows.size==PAGE && !c.isLast)next=Anchor(c.getLong(3),c.getLong(13))
+            }
+        }
+        ReadingPage(start,rows,next)
+    }
+
+    private fun android.database.Cursor.historyMessage()=Message(getString(0),getString(1),getInt(2)!=0,getLong(3),
+        CallWire.display(getString(4)),getString(5),getInt(6)!=0,getInt(7)!=0,getString(8),getString(9),
+        getString(10),getInt(11)!=0,getString(12),getString(14).orEmpty())
+
     suspend fun page(chat: String, before: Anchor? = null): Page = read { db ->
         val condition = if (before == null) "" else "AND (ts < ? OR (ts = ? AND rowid < ?))"
         val args = if (before == null) arrayOf(chat) else arrayOf(chat, before.timestamp.toString(),before.timestamp.toString(),before.row.toString())
@@ -528,9 +597,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         db.rawQuery(sql,args).use { c ->
             while (c.moveToNext()) {
                 if (items.size == PAGE) break
-                items += Message(c.getString(0),c.getString(1),c.getInt(2)!=0,c.getLong(3),CallWire.display(c.getString(4)),
-                    c.getString(5),c.getInt(6)!=0,c.getInt(7)!=0,c.getString(8),c.getString(9),
-                    c.getString(10),c.getInt(11)!=0,c.getString(12),c.getString(14).orEmpty())
+                items += c.historyMessage()
                 if (items.size == PAGE && !c.isLast) anchor = Anchor(c.getLong(3),c.getLong(13))
             }
         }
@@ -579,6 +646,32 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         }
         list.distinctBy{m->runCatching{org.json.JSONObject(m.meta).optString("digest")}.getOrNull()
             ?.takeIf{it.length==64}?:m.meta}
+    }
+
+    internal data class DocumentRow(val message:Message,val row:Long)
+    internal suspend fun documents(chat:String,term:String,older:DocumentRow?=null):List<DocumentRow> = read{db->
+        require(chat.isNotBlank() && chat!="status@broadcast")
+        val needle=term.take(90).trim()
+        val args=mutableListOf(chat)
+        val seek=if(older!=null){
+            args+=older.message.ts.toString()
+            args+=older.message.ts.toString()
+            args+=older.row.toString()
+            " AND (ts<? OR (ts=? AND rowid<?))"
+        }else ""
+        val result=ArrayList<DocumentRow>(40)
+        db.rawQuery("""SELECT rowid,id,from_me,ts,body,meta FROM messages
+            WHERE chat_id=? AND kind='document' AND deleted=0 AND view_once=0 $seek
+            ORDER BY ts DESC,rowid DESC""",args.toTypedArray()).use{cursor->
+            while(result.size<40 && cursor.moveToNext()){
+                val meta=cursor.getString(5).orEmpty()
+                val body=cursor.getString(4).orEmpty()
+                if(needle.isNotEmpty() && !body.contains(needle,true) &&
+                    runCatching{org.json.JSONObject(meta).optString("fileName").contains(needle,true)}.getOrDefault(false)==false)continue
+                result.add(DocumentRow(Message(cursor.getString(1),chat,cursor.getInt(2)!=0,cursor.getLong(3),body,"document",meta=meta),cursor.getLong(0)))
+            }
+        }
+        result
     }
 
     suspend fun library(chat:String,mode:String,o:ExwaPrefs.Options):List<Message> = read { db ->

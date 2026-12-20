@@ -393,11 +393,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     }
     val selectedMembers=remember(chatId){mutableStateMapOf<String,String>()}
     val participants=remember(names,authors,memberNames,hiddenAuthors,aliases,o){
-        if(hiddenAuthors==null || !chatId.endsWith("@g.us"))emptyMap() else authors.filterKeys{id->
-            val linked=aliases[id]
-            memberAddress(id) && id !in hiddenAuthors && !o.concealed(id) &&
-                (linked==null || linked !in hiddenAuthors && !o.concealed(linked))
-        }.mapValues{(id,name)->name.substringAfter("  ~").trim().ifEmpty{"Participant"}}
+        if(hiddenAuthors==null || !chatId.endsWith("@g.us"))emptyMap()
+        else groupMentionNames(authors,memberNames,aliases,hiddenAuthors){o.concealed(it)}
     }
     viewingMedia?.let{(opened,file)->
         val row=indexed[opened.id]
@@ -409,10 +406,12 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         remember(authors,hiddenAuthors){
             if(hiddenAuthors==null)emptyMap() else authors.filterKeys{it !in hiddenAuthors}
         },
-        {info=false;rename=true},{info=false;library=it},{info=false})
+        {info=false;rename=true},{info=false;library=it},{info=false},{info=false;openMember(it)})
     var pack by remember{mutableStateOf(false)}
     var forwarding by remember{mutableStateOf<Message?>(null)}
     forwarding?.let{msg->ForwardMessage(msg){forwarding=null}}
+    var multiForward by remember(chatId){mutableStateOf(emptyList<Message>())}
+    if(multiForward.isNotEmpty())ForwardMessages(multiForward){multiForward=emptyList()}
     androidx.activity.compose.BackHandler(enabled=pack){pack=false}
     if(attachments || camera) Attachments(chatId, pasted, camera, "", {attachments=false;camera=false;pasted=null},
         if(polls && input.isBlank() && editing==null && !sending) ({draftPoll=true}) else null)
@@ -489,11 +488,38 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         }
     }
 
+    var nextReadingPage by remember(chatId){mutableStateOf<HistoryReader.Anchor?>(null)}
+    var recentIds by remember(chatId){mutableStateOf<Set<String>>(emptySet())}
+    var pageError by remember(chatId){mutableStateOf(false)}
+    suspend fun seekReading(saved:String?,first:String?,after:HistoryReader.Anchor?=null):String?{
+        mutex.lock()
+        try {
+            if(after!=null && nextReadingPage!=after)return null
+            val part=history.readingPage(chatId,saved,first,after) ?:return null
+            val target=part.messages.firstOrNull()?.id
+            if(after==null){
+                if(target==null || messages.any{it.id==target})return target
+                recentIds=messages.mapTo(hashSetOf()){it.id}
+                older=part.start
+            }
+            val cut=messages.indexOfFirst{it.id in recentIds}.takeIf{it>=0} ?:messages.size
+            val existing=messages.mapTo(hashSetOf()){it.id}
+            val extra=part.messages.takeWhile{it.id !in recentIds}.filterNot{it.id in existing}
+            messages=messages.take(cut)+extra+messages.drop(cut)
+            nextReadingPage=if(part.messages.any{it.id in recentIds})null else part.next
+            if(nextReadingPage==null)recentIds=emptySet()
+            pageError=false
+            return target
+        }catch(_:android.database.sqlite.SQLiteException){
+            pageError=after!=null
+            return null
+        }finally{mutex.unlock()}
+    }
     var positioned by remember(chatId){mutableStateOf(false)}
     var unreadBoundary by remember(chatId){mutableStateOf<app.orubus.exwa.data.HistoryReader.UnreadBoundary?>(null)}
     val positions=remember(ctx){ctx.getSharedPreferences(app.orubus.exwa.Accounts.scoped("reading_positions"),0)}
     VisibleReads(chatId,prefs,listState,indexed,positioned && !finding && !tools && !info && !attachments &&
-        viewingMedia==null && !pack && selected==null && library.isEmpty() && forwarding==null && !rename)
+        viewingMedia==null && !pack && selected==null && library.isEmpty() && forwarding==null && multiForward.isEmpty() && !rename)
     LaunchedEffect(chatId) {
         launch { loadPage(false) }
         CoreBus.events.collect { ev ->
@@ -579,7 +605,10 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             val payload=stageSingleUseCard(ctx,bitmap)
                             app.orubus.exwa.data.Uploads.queue(ctx.applicationContext,chatId,payload)
                         }
-                        if(input==draft){input="";selectedMembers.clear()}
+                        if (input == draft) {
+                            input = ""
+                            selectedMembers.clear()
+                        }
                         privateCard=null
                         runCatching{refreshJobs();listState.scrollToItem(0)}
                     } catch(e:kotlinx.coroutines.CancellationException){throw e}
@@ -665,6 +694,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     TextButton(onClick={timer=true}){Text("Disappearing messages")}
                     if(polls)TextButton(enabled=input.isBlank() && editing==null && !sending,onClick={draftPoll=true}){Text("New poll")}
                     if(o.on("gallery",default=true)) TextButton(onClick={library="Media"}){Text("Media")}
+                    TextButton(onClick={library="Documents"}){Text("Documents")}
                     if(o.on("pins",default=true)) TextButton(onClick={library="Pinned"}){Text("Pinned")}
                     if(o.on("collect",default=true)) TextButton(onClick={library="Collections"}){Text("Collections")}
                     if(o.on("quick",default=true)) TextButton(onClick={
@@ -687,13 +717,14 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             if(basket.isNotEmpty()) Row(Modifier.fillMaxWidth().background(cp.header)) {
                 TextButton(onClick={basket=emptySet()}){Text("Cancel")}
                 TextButton(onClick={
-                    val picked=messages.filter{it.id in basket && !it.deleted && !it.viewOnce}
-                    forwarding=picked.firstOrNull()?.copy(body=picked.joinToString("\n\n"){it.body})
+                    val picked=messages.filter{it.id in basket && canForward(it)}.sortedBy{it.ts}
+                    if(picked.size==basket.size)multiForward=picked else ctx.notice("Selection changed. Select the messages again.")
                     basket=emptySet()
                 }){Text("Forward")}
-                TextButton(onClick={
+                if(messages.none{it.id in basket && it.kind!="text"})TextButton(onClick={
                     shareText(ctx,messages.filter {it.id in basket && !it.deleted && !it.viewOnce}.joinToString("\n\n"){it.body})
                 }){ Text("Share selected ("+basket.size+")") }
+                else Text(basket.size.toString()+" selected",Modifier.align(Alignment.CenterVertically),color=cp.text)
             }
             // ---- messages ----------------------------------------------------
             val outgoing=remember(jobs,saving){
@@ -714,20 +745,35 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     val first=boundary?.id
                     val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){positions.getString(chatId,null)}
                     val savedId=saved?.substringAfter(':',"")?.takeIf{it.isNotBlank()}
-                    val target=savedId ?: first
+                    val target=when{
+                        savedId!=null && messages.any{it.id==savedId && !it.deleted}->savedId
+                        savedId==null && first!=null && messages.any{it.id==first}->first
+                        savedId!=null || first!=null->seekReading(savedId,first) ?:first
+                        else->null
+                    }
                     if(target!=null) {
-                        var pages=0
-                        while(messages.none{it.id==target} && older!=null && pages++<25 && !failed) loadPage(true)
                         androidx.compose.runtime.withFrameNanos {}
                         val index=latestTimeline.indexOfFirst{it.id==target}
                         val fallback=latestTimeline.indexOfFirst{it.id==first}
                         if(index>=0 || fallback>=0){
-                            val offset=if(index>=0 && savedId!=null) saved?.substringBefore(':')?.toIntOrNull() ?: 0
+                            val offset=if(index>=0 && savedId==target) saved?.substringBefore(':')?.toIntOrNull() ?: 0
                                 else -listState.layoutInfo.viewportSize.height*2/3
                             listState.scrollToItem(1+(if(index>=0)index else fallback),offset)
                         }
                     }
                     positioned=true
+                }
+            }
+            val nextPage=nextReadingPage
+            val gapIndex=remember(timeline,recentIds){
+                if(recentIds.isEmpty())-1 else timeline.indexOfLast{it.id in recentIds}
+            }
+            if(positioned && nextPage!=null && !pageError){
+                LaunchedEffect(nextPage,gapIndex){
+                    if(gapIndex>=0)snapshotFlow{listState.layoutInfo.visibleItemsInfo.any{
+                        kotlin.math.abs(it.index-(gapIndex+1))<=16
+                    }}.first{it}
+                    seekReading(null,null,nextPage)
                 }
             }
             if(positioned) {
@@ -876,10 +922,16 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     val end=!sameRun(msg,next)
                     // One layout node keeps the date above its bubble in the reversed list.
                     Column(Modifier.fillMaxWidth()) {
+                        if(nextPage!=null && index==gapIndex){
+                            if(pageError)TextButton(onClick={pageError=false}){Text("Couldn’t load messages · Retry")}
+                            else Text("Loading messages…",Modifier.padding(12.dp),color=cp.textDim)
+                        }
                         if(showDate) Box(Modifier.fillMaxWidth().padding(vertical=9.dp),contentAlignment=Alignment.Center){
                             Text(dayStamp(msg.ts),Modifier.clip(RoundedCornerShape(10.dp)).background(cp.header)
                                 .padding(horizontal=10.dp,vertical=4.dp),color=cp.text,fontSize=12.sp,fontWeight=FontWeight.Medium)
-                        } else if(start) Spacer(Modifier.height(4.dp))
+                        } else if(start) {
+                            Spacer(Modifier.height(4.dp))
+                        }
                         val unread=unreadBoundary
                         if(unread!=null && msg.id==unread.id){
                             // Extend through the list gutters without widening the message hit target.
@@ -991,6 +1043,12 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             if(recording && !tightTyping)replyTo?.let { q ->
                 QuoteCard(q,if(q.fromMe)"You" else names.label(q),cp.text,
                     Modifier.fillMaxWidth().background(cp.header).padding(horizontal=12.dp,vertical=4.dp))
+            }
+            if(!recording && !finding && editing==null && !sending && !pack && input.isEmpty() && replyTo==null &&
+                o.on("reviewReplies",chatId) && o.on("respond",chatId) && !o.quiet(chatId) && !o.concealed(chatId)){
+                ReviewSuggestion(chatId,o.get("reviewDraft",chatId),prefs){text->
+                    if(input.isEmpty() && !sending && editing==null)input=text
+                }
             }
             // Keep the draft in state while searching, without two competing text fields.
             if(finding) Spacer(Modifier.navigationBarsPadding().imePadding())
@@ -1331,13 +1389,14 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             androidx.compose.animation.AnimatedVisibility(visible=expanded,
                                 enter=if(animateMenu)androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(185)) else androidx.compose.animation.EnterTransition.None,
                                 exit=if(animateMenu)androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(150)) else androidx.compose.animation.ExitTransition.None) { Column {
+                            if(o.on("forward",default=true) && canForward(target))MessageMenuRow(Icons.AutoMirrored.Filled.Send,
+                                if(target.id in basket)"Deselect" else "Select to forward"){
+                                basket=if(target.id in basket)basket-target.id else basket+target.id
+                                selected=null
+                            }
                             if(target.kind=="text" && target.body.isNotBlank()){
                                 for((key,label) in listOf("copy" to "Select text","local" to "Edit locally","translate" to "Translate into")){
                                     if(o.on(key,default=true)) MessageMenuRow(Icons.Filled.ContentCopy,label){action=label to target;selected=null}
-                                }
-                                if(o.on("forward",default=true)) MessageMenuRow(Icons.AutoMirrored.Filled.Send,
-                                    if(target.id in basket)"Deselect" else "Select to forward") {
-                                    basket=if(target.id in basket) basket-target.id else basket+target.id;selected=null
                                 }
                                 if(o.on("calendar",default=true)) MessageMenuRow(Icons.Filled.Check,"Add reminder"){calendar(ctx,target.body);selected=null}
                                 if(o.on("speech",default=true)) SpeakButton(target.body)
@@ -1522,10 +1581,8 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
             return@Row
         }
         if (msg.kind == "sticker" && !msg.viewOnce) {
-            var manage by remember(msg.id){mutableStateOf(false)}
-            if(manage)StickerActions(display){manage=false}
-            Column(Modifier.combinedClickable(onClick={manage=true},onDoubleClick=held,onLongClick=held),
-                horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+            StickerBubble(display,held,if(options.on("forward",default=true) && !msg.deleted)share else null){
+            Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
                 if (author != null) Text(author,
                     profile.widthIn(max=255.dp).background(cp.bubbleIn,RoundedCornerShape(10.dp))
                         .padding(horizontal=10.dp,vertical=4.dp),
@@ -1536,6 +1593,7 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                 StickerView(display)
                 if(msg.reactions.isNotBlank())Text(msg.reactions.lines().map{it.substringAfterLast(':',"")}.joinToString(" "),color=cp.text)
                 Box(Modifier.background(cp.header,CircleShape).padding(horizontal=7.dp,vertical=2.dp)){Stamp(msg,cp.text,cp)}
+            }
             }
             return@Row
         }
@@ -1643,15 +1701,16 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                             else Avatar(if(mine)"+" else author?:msg.senderName.ifBlank{"+"},43.dp,imageUrl=if(mine)ownPhoto else null)
                         })
 
-                    } else if(msg.kind in setOf("image","video","document") && !display.deleted && !msg.viewOnce && options.on("gallery",default=true)) {
+                    } else if(!display.deleted && !msg.viewOnce && (msg.kind=="document" || (msg.kind in setOf("image","video") && options.on("gallery",default=true)))) {
                         Box{
-                            MediaItem(display,options,held,present,tileLimit)
+                            MediaItem(display,options,held,present,tileLimit,if(mine)onOut else cp.text)
                             if(mediaBubble && msg.body.isBlank())Box(Modifier.align(Alignment.BottomEnd)
                                 .padding(5.dp).background(mediaControlSurface(true),CircleShape).padding(horizontal=6.dp,vertical=2.dp)){
                                 Stamp(msg,Color.White,cp,onMedia=true)
                             }
                         }
-                        if(msg.kind!="document" && msg.body.isNotBlank()) Text(msg.body,Modifier.padding(start=7.dp,end=7.dp,top=5.dp),color=if(mine) onOut else cp.text,fontSize=size,lineHeight=(size.value+5).sp)
+                        val caption=if(msg.kind=="document")remember(display.meta){runCatching{JSONObject(display.meta).optString("caption")}.getOrDefault("")}else msg.body
+                        if(caption.isNotBlank()) Text(mentionText(msg.copy(body=caption),participants,openMember),Modifier.padding(start=7.dp,end=7.dp,top=5.dp),color=if(mine) onOut else cp.text,fontSize=size,lineHeight=(size.value+5).sp)
                     }else if(msg.viewOnce && !display.deleted){
                         val opened=remember(msg.meta){runCatching{JSONObject(msg.meta).optBoolean("opened")}.getOrDefault(false)}
                         Row(Modifier.combinedClickable(enabled=!mine && !opened,onClick=photo,onLongClick=held)

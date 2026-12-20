@@ -26,6 +26,12 @@ import kotlinx.coroutines.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clipToBounds
 
 // Decode upright from RAM without writing the user's one-use media to a cache.
 internal fun decodeProtectedPhoto(bytes:ByteArray):android.graphics.Bitmap {
@@ -47,77 +53,151 @@ internal fun decodeProtectedPhoto(bytes:ByteArray):android.graphics.Bitmap {
     opts.inSampleSize=1
     while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>bound)opts.inSampleSize*=2
     opts.inJustDecodeBounds=false
-    return requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts))
+    val bitmap=requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts))
+    val orientation=runCatching {
+        bytes.inputStream().use {
+            android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1)
+        }
+    }.getOrDefault(1)
+    val transform=android.graphics.Matrix()
+    when(orientation){
+        2->transform.setScale(-1f,1f)
+        3->transform.setRotate(180f)
+        4->transform.setScale(1f,-1f)
+        5->{transform.setRotate(90f);transform.postScale(-1f,1f)}
+        6->transform.setRotate(90f)
+        7->{transform.setRotate(-90f);transform.postScale(-1f,1f)}
+        8->transform.setRotate(-90f)
+        else->return bitmap
+    }
+    return android.graphics.Bitmap.createBitmap(bitmap,0,0,bitmap.width,bitmap.height,transform,true)
+        .also{if(it!==bitmap)bitmap.recycle()}
 }
 
 @Composable
 internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
-    if(photo.fromMe || photo.deleted || !photo.viewOnce)return
+    if(photo.fromMe || photo.deleted || !photo.viewOnce ||
+        runCatching{JSONObject(photo.meta).optBoolean("opened")}.getOrDefault(false)){
+        LaunchedEffect(photo.chatId,photo.id){close()}
+        return
+    }
     var image by remember(photo.id){mutableStateOf<android.graphics.Bitmap?>(null)}
     var clip by remember(photo.id){mutableStateOf<ByteArray?>(null)}
     var audio by remember(photo.id){mutableStateOf(false)}
-    DisposableEffect(photo.id){onDispose{clip?.fill(0)}}
+    var discarded by remember(photo.id){mutableStateOf(false)}
+    var playback by remember(photo.id){mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null)}
+    fun discard(){
+        discarded=true
+        runCatching{playback?.pause()}
+        clip?.fill(0)
+        clip=null
+        image=null
+    }
+    fun exit(){discard();close()}
+    DisposableEffect(photo.id){onDispose{discard()}}
     var failure by remember(photo.id){mutableStateOf("")}
     var retryable by remember(photo.id){mutableStateOf(false)}
     var attempt by remember(photo.id){mutableIntStateOf(0)}
     val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE,owner){close()}
-    MediaWindow(close){
-        Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding(),contentAlignment=Alignment.Center){
-            LaunchedEffect(photo.id,attempt){
-                try{
-                    if(runCatching{JSONObject(photo.meta).optString("protectedKind")}.getOrNull()=="unsupported"){
-                        failure="This type of view-once attachment isn’t supported on this device."
-                        return@LaunchedEffect
-                    }
-                    val answer=CoreBus.request("photo.open",JSONObject().put("chatId",photo.chatId).put("id",photo.id))
-                    if(!answer.optBoolean("ok")){
-                        retryable=answer.optString("error")=="Download failed"
-                        failure=when(answer.optString("error")){
-                            "Photo unavailable"->"This attachment has expired, was opened, or wasn’t delivered to this device."
-                            "Unsupported media","Invalid photo"->"This attachment is damaged or unsupported."
-                            else->"Couldn’t load the attachment. Check your connection and try again."
-                        }
-                        return@LaunchedEffect
-                    }
-                    opened()
-                    val result=answer.getJSONObject("result")
-                    if(result.optString("kind") in listOf("video","ptt")){
-                        audio=result.optString("kind")=="ptt"
-                        val bytes=withContext(Dispatchers.Default){android.util.Base64.decode(result.getString("photo"),android.util.Base64.DEFAULT)}
-                        clip=bytes
-                        return@LaunchedEffect
-                    }
-                    image=withContext(Dispatchers.Default){
-                        val bytes=android.util.Base64.decode(answer.getJSONObject("result").getString("photo"),android.util.Base64.DEFAULT)
-                        try{
-                            decodeProtectedPhoto(bytes)
-                        }finally{bytes.fill(0)}
-                    }
-                }catch(e:CancellationException){throw e}
-                catch(_:Exception){failure="Couldn’t open this attachment."}
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE,owner){exit()}
+    // Keep redemption outside MediaWindow. Recreating the window while
+    // handling an inset or theme change must not redeem the ticket twice.
+    LaunchedEffect(photo.chatId,photo.id,attempt){
+        var decoded:ByteArray?=null
+        var consumed=false
+        try {
+            if(runCatching{JSONObject(photo.meta).optString("protectedKind")}.getOrNull()=="unsupported"){
+                failure="This type of view-once attachment isn’t supported on this device."
+                return@LaunchedEffect
             }
+            val answer=CoreBus.request("photo.open",JSONObject().put("chatId",photo.chatId).put("id",photo.id))
+            if(!answer.optBoolean("ok")){
+                retryable=answer.optString("error")=="Download failed"
+                failure=when(answer.optString("error")){
+                    "Photo unavailable"->"This attachment has expired, was opened, or wasn’t delivered to this device."
+                    "Unsupported media","Invalid photo"->"This attachment is damaged or unsupported."
+                    else->"Couldn’t load the attachment. Check your connection."
+                }
+                return@LaunchedEffect
+            }
+            consumed=true
+            opened()
+            if(discarded)return@LaunchedEffect
+            val result=answer.getJSONObject("result")
+            val kind=result.optString("kind","image")
+            require(kind in setOf("video","ptt","image"))
+            val bitmap=withContext(Dispatchers.Default){
+                val bytes=android.util.Base64.decode(result.getString("photo"),android.util.Base64.DEFAULT)
+                decoded=bytes
+                if(kind=="image")decodeProtectedPhoto(bytes) else null
+            }
+            if(!discarded){
+                if(bitmap!=null)image=bitmap
+                else {audio=kind=="ptt";clip=decoded;decoded=null}
+            }
+        }catch(e:CancellationException){
+            // An IPC timeout or socket restart cancels only the request. Let a
+            // genuine composition cancellation propagate normally.
+            currentCoroutineContext().ensureActive()
+            failure="The connection was interrupted. The attachment may have been opened."
+            retryable=!consumed
+        }catch(_:OutOfMemoryError){
+            failure="There isn’t enough memory to display this attachment."
+        }catch(_:Exception){
+            failure=if(consumed)"This device couldn’t display this attachment." else "Couldn’t load the attachment. Check your connection."
+            retryable=!consumed
+        }finally{decoded?.fill(0)}
+    }
+    if(discarded)return
+    MediaWindow({exit()}){
+        Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding(),contentAlignment=Alignment.Center){
             val bitmap=image
             when{
-                clip!=null->ProtectedStream(requireNotNull(clip),audio,close){failure="This attachment could not be played.";clip?.fill(0);clip=null}
-                bitmap!=null->Image(bitmap.asImageBitmap(),"View once photo",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                clip!=null->ProtectedStream(requireNotNull(clip),audio,{exit()},{playback=it}){
+                    failure="This attachment could not be played.";clip?.fill(0);clip=null
+                }
+                bitmap!=null->ProtectedPicture(bitmap)
                 failure.isNotEmpty()->Column(horizontalAlignment=Alignment.CenterHorizontally){
                     Text(failure,Modifier.padding(30.dp),color=Color.White,textAlign=TextAlign.Center)
                     if(retryable)Button(onClick={failure="";retryable=false;attempt++}){Text("Retry download")}
                 }
                 else->CircularProgressIndicator(color=Color.White)
             }
-            IconButton(onClick=close,modifier=Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(.55f),CircleShape)){
+            IconButton(onClick={exit()},modifier=Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(.55f),CircleShape)){
                 Icon(Icons.Filled.Close,"Close",tint=Color.White)
             }
         }
     }
 }
 
+@Composable
+private fun ProtectedPicture(bitmap:android.graphics.Bitmap){
+    var zoom by remember(bitmap){mutableFloatStateOf(1f)}
+    var offset by remember(bitmap){mutableStateOf(Offset.Zero)}
+    Box(Modifier.fillMaxSize().clipToBounds().pointerInput(bitmap){
+        detectTapGestures(onDoubleTap={
+            zoom=if(zoom>1f)1f else 2.5f
+            offset=Offset.Zero
+        })
+    }.pointerInput(bitmap){
+        detectTransformGestures { _,pan,factor,_ ->
+            zoom=(zoom*factor).coerceIn(1f,4f)
+            val width=size.width*(zoom-1f)/2
+            val height=size.height*(zoom-1f)/2
+            offset=Offset((offset.x+pan.x).coerceIn(-width,width),(offset.y+pan.y).coerceIn(-height,height))
+        }
+    }){
+        Image(bitmap.asImageBitmap(),"View once photo",Modifier.fillMaxSize().graphicsLayer {
+            scaleX=zoom;scaleY=zoom;translationX=offset.x;translationY=offset.y
+        },contentScale=ContentScale.Fit)
+    }
+}
+
 // Keep the single-use stream in memory. No seek bar, replay, downloads or disk cache.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun ProtectedStream(bytes:ByteArray,audio:Boolean,close:()->Unit,error:()->Unit){
+private fun ProtectedStream(bytes:ByteArray,audio:Boolean,close:()->Unit,
+    changed:(androidx.media3.exoplayer.ExoPlayer?)->Unit,error:()->Unit){
     val context=LocalContext.current
     val exit by rememberUpdatedState(close)
     val failed by rememberUpdatedState(error)
@@ -126,6 +206,7 @@ private fun ProtectedStream(bytes:ByteArray,audio:Boolean,close:()->Unit,error:(
         val p=runCatching{androidx.media3.exoplayer.ExoPlayer.Builder(context).build()}.getOrNull()
         if(p==null)failed() else {
             player=p
+            changed(p)
             runCatching {
                 p.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true)
                 p.setHandleAudioBecomingNoisy(true)
@@ -143,9 +224,20 @@ private fun ProtectedStream(bytes:ByteArray,audio:Boolean,close:()->Unit,error:(
                 p.play()
             }.onFailure{failed()}
         }
-        onDispose{player=null;p?.release();bytes.fill(0)}
+        onDispose{
+            player=null
+            changed(null)
+            runCatching{p?.release()}
+            bytes.fill(0)
+        }
     }
-    if(audio){
+    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+        if(!audio)androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
+            androidx.media3.ui.PlayerView(ctx).apply{
+                useController=false
+                (videoSurfaceView as? android.view.SurfaceView)?.setSecure(true)
+            }
+        },update={it.player=player},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
         var time by remember(bytes){mutableLongStateOf(0L)}
         var duration by remember(bytes){mutableLongStateOf(0L)}
         var playing by remember(bytes){mutableStateOf(false)}
@@ -158,21 +250,24 @@ private fun ProtectedStream(bytes:ByteArray,audio:Boolean,close:()->Unit,error:(
                 delay(150)
             }
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal=40.dp),
+        Column(Modifier.fillMaxWidth().align(if(audio)Alignment.Center else Alignment.BottomCenter)
+            .background(if(audio)Color.Transparent else Color.Black.copy(.55f)).padding(horizontal=32.dp,vertical=16.dp),
             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(18.dp)){
-            Icon(Icons.Filled.LooksOne,null,tint=Color.White,modifier=Modifier.size(50.dp))
-            Text("Listen once",color=Color.White,fontSize=22.sp)
+            if(audio){
+                Icon(Icons.Filled.LooksOne,null,tint=Color.White,modifier=Modifier.size(50.dp))
+                Text("Listen once",color=Color.White,fontSize=22.sp)
+            }
             if(duration>0)LinearProgressIndicator(progress={ (time.toFloat()/duration).coerceIn(0f,1f) },
                 modifier=Modifier.fillMaxWidth()) else LinearProgressIndicator()
-            Text("%d:%02d".format(time/60000,(time/1000)%60),color=Color.White)
-            FilledIconButton(onClick={player?.let{if(it.playWhenReady)it.pause() else it.play()}}){
+            Text("%d:%02d".format(time/60000,(time/1000)%60)+
+                if(duration>0)" / %d:%02d".format(duration/60000,(duration/1000)%60) else "",color=Color.White)
+            FilledIconButton(onClick={player?.let{
+                if(it.playbackState!=androidx.media3.common.Player.STATE_ENDED){
+                    if(it.playWhenReady)it.pause() else it.play()
+                }
+            }}){
                 Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,if(playing)"Pause" else "Resume")
             }
         }
-    }else androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
-        androidx.media3.ui.PlayerView(ctx).apply{
-            useController=false
-            (videoSurfaceView as? android.view.SurfaceView)?.setSecure(true)
-        }
-    },update={it.player=player},modifier=Modifier.fillMaxSize())
+    }
 }

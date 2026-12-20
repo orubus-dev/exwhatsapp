@@ -7,6 +7,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.orubus.exwa.call.CallWire
 import app.orubus.exwa.data.CoreBus
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
@@ -37,12 +38,18 @@ internal fun contactActivity(chat:String,enabled:Boolean):String {
     LaunchedEffect(chat,lifecycle){
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             label=""
+            val subscribe=Channel<Unit>(Channel.CONFLATED)
             var expiry:Job?=null
             var timeout:Job?=null
             launch(start=CoroutineStart.UNDISPATCHED) {
                 CoreBus.events.collect {event->
+                    val type=event.optString("event")
+                    if(type=="socket.opened"){
+                        subscribe.trySend(Unit)
+                        return@collect
+                    }
                     val data=event.optJSONObject("data") ?:return@collect
-                    when(event.optString("event")){
+                    when(type){
                         "presence.contact"->{
                             val text=sharedActivity(data,chat,System.currentTimeMillis()) ?: return@collect
                             label=text
@@ -59,14 +66,22 @@ internal fun contactActivity(chat:String,enabled:Boolean):String {
                             }
                             timeout=launch{delay(7000);transient=""}
                         }
-                        "connection.state"->if(data.optString("state")!="open"){label="";transient=""}
+                        "connection.state"->if(data.optString("state")=="open"){
+                            subscribe.trySend(Unit)
+                        }else{
+                            expiry?.cancel()
+                            timeout?.cancel()
+                            label=""
+                            transient=""
+                        }
                     }
                 }
             }
             try {
                 while(isActive) {
                     val result=runCatching {CoreBus.request("presence.watch",JSONObject().put("chatId",chat))}
-                    delay(if(result.getOrNull()?.optBoolean("ok")==true)60000 else 15000)
+                    val wait=if(result.getOrNull()?.optBoolean("ok")==true)60000L else 15000L
+                    withTimeoutOrNull(wait){subscribe.receive()}
                 }
             } finally {label="";transient=""}
         }

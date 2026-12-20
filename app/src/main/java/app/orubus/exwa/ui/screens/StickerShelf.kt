@@ -6,6 +6,12 @@ import android.content.Context
 import android.graphics.*
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.Color as UiColor
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
@@ -93,44 +99,6 @@ internal object StickerPack {
     }
 }
 
-@Composable
-internal fun ForwardMessage(m:Message,close:()->Unit){
-    val ctx=LocalContext.current
-    val scope=rememberCoroutineScope()
-    var busy by remember{mutableStateOf(false)}
-    if(m.viewOnce || m.deleted)return
-    if(busy)AlertDialog(onDismissRequest={},confirmButton={},text={LinearProgressIndicator()})
-    else Audience(close,app.orubus.exwa.data.HistoryReader.preview(m.kind,m.body,false,false)){ids->
-        busy=true
-        scope.launch{
-            val ok=runCatching{withContext(Dispatchers.IO){
-                val file=if(m.kind=="text")null else StickerMedia.mediaFile(ctx,m)
-                for(id in ids)if(file==null){
-                    require(m.body.isNotBlank())
-                    Outbox.enqueue(ctx,"messages.send",JSONObject().put("to",id).put("text",m.body))
-                }else {
-                    val meta=JSONObject(m.meta)
-                    val kind=if(m.kind=="ptt")"voice" else m.kind
-                    val mime=meta.optString("mimetype").ifBlank{when(kind){
-                        "image"->"image/jpeg";"video"->"video/mp4";"voice","audio"->"audio/ogg";"sticker"->"image/webp";else->"application/octet-stream"
-                    }}
-                    val payload=JSONObject().put("kind",kind).put("mime",mime).put("name",meta.optString("fileName","Attachment"))
-                        .put("seconds",meta.optInt("seconds")).put("text",m.body)
-                    val staged=Uploads.fresh(ctx,payload)
-                    try{
-                        file.inputStream().use{input->staged.outputStream().use{input.copyTo(it,65536)}}
-                        if(kind=="video")app.orubus.exwa.data.VideoUpload.prepare(ctx,staged,payload,true)
-                        Uploads.checkRoom(staged,staged.length())
-                        Uploads.queue(ctx,id,payload)
-                    }catch(e:Exception){staged.delete();throw e}
-                }
-            }}.isSuccess
-            ctx.notice(if(ok)"Added to outbox" else "Couldn’t forward everything. Check the outbox.")
-            close()
-        }
-    }
-}
-
 // API 29 software decoders can return a uniform green buffer when scaling.
 // Retry at a second sync point. Never decode an unbounded full-size frame.
 internal fun codecPlaceholder(b:Bitmap):Boolean {
@@ -187,15 +155,28 @@ internal fun videoStill(data:ByteArray):Bitmap?{
         finally{reader.release()}
 }
 
-@Suppress("DEPRECATION")
-internal fun makeSticker(bytes:ByteArray,video:Boolean,rotate:Int,mirror:Boolean):ByteArray{
-    val bitmap=if(video)requireNotNull(videoStill(bytes)) else {
-        val options=BitmapFactory.Options().apply{inJustDecodeBounds=true;inSampleSize=1}
-        BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
-        while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>1024)options.inSampleSize*=2
-        options.inJustDecodeBounds=false
-        requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,options))
+private fun stickerSource(bytes:ByteArray):Bitmap {
+    if(android.os.Build.VERSION.SDK_INT>=28){
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))){decoder,info,_->
+            decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+            val longest=maxOf(info.size.width,info.size.height)
+            if(longest>1024)decoder.setTargetSize(maxOf(1,info.size.width*1024/longest),maxOf(1,info.size.height*1024/longest))
+        }
     }
+    val options=BitmapFactory.Options().apply{inJustDecodeBounds=true;inSampleSize=1}
+    BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
+    while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>1024)options.inSampleSize*=2
+    options.inJustDecodeBounds=false
+    return requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,options))
+}
+
+internal fun makeSticker(bytes:ByteArray,video:Boolean,rotate:Int,mirror:Boolean):ByteArray{
+    val bitmap=if(video)requireNotNull(videoStill(bytes)) else stickerSource(bytes)
+    return try{encodeSticker(bitmap,rotate,mirror)}finally{bitmap.recycle()}
+}
+
+@Suppress("DEPRECATION")
+private fun encodeSticker(bitmap:Bitmap,rotate:Int=0,mirror:Boolean=false):ByteArray{
     val dest=Bitmap.createBitmap(512,512,Bitmap.Config.ARGB_8888)
     try{
         val canvas=Canvas(dest)
@@ -205,26 +186,69 @@ internal fun makeSticker(bytes:ByteArray,video:Boolean,rotate:Int,mirror:Boolean
         canvas.scale(if(mirror)-k else k,k)
         canvas.drawBitmap(bitmap,-bitmap.width/2f,-bitmap.height/2f,Paint(Paint.FILTER_BITMAP_FLAG))
         return ByteArrayOutputStream().use{check(dest.compress(Bitmap.CompressFormat.WEBP,84,it));it.toByteArray()}
-    }finally{bitmap.recycle();dest.recycle()}
+    }finally{dest.recycle()}
 }
 
 @Composable
 internal fun StickerEditor(m:Message,initial:ByteArray?=null,close:()->Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
-    var rotation by remember{mutableIntStateOf(0)}
-    var mirror by remember{mutableStateOf(false)}
+    var edit by remember(m.id){mutableStateOf(UploadEdit())}
+    var immersive by remember(m.id){mutableStateOf(false)}
+    var preview by remember(m.id){mutableStateOf<ByteArray?>(null)}
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf(false)}
     val data by produceState<ByteArray?>(null,m.id){value=runCatching{initial ?: if(m.kind=="video")withContext(Dispatchers.IO){
         val still=requireNotNull(videoStill(StickerMedia.mediaFile(ctx,m)))
         try{ByteArrayOutputStream().use{check(still.compress(Bitmap.CompressFormat.PNG,100,it));it.toByteArray()}}finally{still.recycle()}
     }else StickerMedia.mediaBytes(ctx,m)}.onFailure{error=true}.getOrNull()}
-    val preview by produceState<ByteArray?>(null,data,rotation,mirror){
-        value=null
-        data?.let{bytes->value=withContext(Dispatchers.Default){runCatching{
-            if(m.kind=="sticker" && rotation==0 && !mirror)bytes else makeSticker(bytes,false,rotation,mirror)
-        }.getOrNull()};error=value==null}
+    val frame by produceState<Bitmap?>(null,data){
+        val bytes=data?:return@produceState
+        value=withContext(Dispatchers.Default){runCatching{stickerSource(bytes)}.getOrNull()}
+        if(value==null)error=true
+    }
+    if(preview==null){
+        val input=frame
+        val original=data
+        Dialog(onDismissRequest={if(!busy)close()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+            Column(Modifier.fillMaxSize().background(UiColor.Black).safeDrawingPadding().imePadding()){
+                Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
+                    when{
+                        error->Text("Sticker unavailable",color=UiColor.White)
+                        input==null->CircularProgressIndicator(color=UiColor.White)
+                        else->UploadStudio(android.net.Uri.EMPTY,false,edit,{edit=it},{immersive=it},stickerSource=input)
+                    }
+                    if(busy)Box(Modifier.fillMaxSize().background(UiColor.Black.copy(.65f)).clickable{},contentAlignment=Alignment.Center){
+                        CircularProgressIndicator(color=UiColor.White)
+                    }
+                }
+                if(!immersive)Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
+                    TextButton(enabled=!busy,onClick=close){Text("Cancel",color=UiColor.White)}
+                    Text(when(m.kind){
+                        "video"->"First frame"
+                        "sticker"->if(edit.changed)"Still sticker" else "Sticker"
+                        else->"New sticker"
+                    },Modifier.weight(1f),color=UiColor.White,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    Button(enabled=!busy && input!=null && original!=null,onClick={
+                        if(input==null || original==null || busy)return@Button
+                        val draft=edit
+                        busy=true
+                        scope.launch{
+                            try{
+                                // Keep animated WebP data intact unless the user edits a still frame.
+                                preview=if(m.kind=="sticker" && !draft.changed)original else withContext(Dispatchers.Default){
+                                    val rendered=applyPhoto(input,draft)
+                                    try{encodeSticker(rendered)}finally{rendered.recycle()}
+                                }
+                            }catch(e:CancellationException){throw e}
+                            catch(_:Exception){ctx.notice("Couldn’t preview the sticker. Your edits are still here.")}
+                            finally{busy=false}
+                        }
+                    }){Text("Preview")}
+                }
+            }
+        }
+        return
     }
     val saved by key(preview) { produceState<Boolean?>(null){
         val image=preview?:return@produceState
@@ -244,15 +268,10 @@ internal fun StickerEditor(m:Message,initial:ByteArray?=null,close:()->Unit){
             finally{busy=false}
         }
     }
-    AlertDialog(onDismissRequest=close,title={Text(if(saved==true)"In My stickers" else if(m.kind=="video")"Sticker from first frame" else "Save sticker")},text={
-        Column(horizontalAlignment=Alignment.CenterHorizontally){
-            if(error)Text("Sticker unavailable") else if(preview==null)LinearProgressIndicator()
-            else coil.compose.AsyncImage(preview,"Sticker preview",Modifier.size(192.dp))
+    AlertDialog(onDismissRequest={if(!busy)preview=null},title={Text(if(saved==true)"In My stickers" else if(m.kind=="video")"Sticker from first frame" else "Save sticker")},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally){
+            coil.compose.AsyncImage(preview,"Sticker preview",Modifier.size(192.dp))
             TextButton(enabled=preview!=null && !busy,onClick={export.launch("sticker-"+System.currentTimeMillis()+".webp")}){Text("Save to device")}
-            Row{
-                TextButton(onClick={rotation=(rotation+90)%360}){Text("Rotate")}
-                TextButton(onClick={mirror=!mirror}){Text("Mirror")}
-            }
         }
     },confirmButton={TextButton(enabled=preview!=null && saved==false && !busy,onClick={
         val image=preview?:return@TextButton
@@ -262,5 +281,5 @@ internal fun StickerEditor(m:Message,initial:ByteArray?=null,close:()->Unit){
             ctx.notice(when(added){true->"Saved to My stickers";false->"Already saved";null->"Can’t save sticker"})
             if(added!=null)close() else busy=false
         }
-    }){Text(if(saved==true)"Already saved" else "Add to pack")}},dismissButton={TextButton(onClick=close){Text("Cancel")}})
+    }){Text(if(saved==true)"Already saved" else "Add to pack")}},dismissButton={TextButton(enabled=!busy,onClick={preview=null}){Text("Edit")}})
 }

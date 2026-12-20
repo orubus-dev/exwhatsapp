@@ -184,7 +184,9 @@ object NotificationEngine {
                         if(rtc!=null) {
                             CallInbox.record(ctx,data,rtc)
                             post(ctx,"rtc-"+rtc.id,if(alertName.isNotBlank())alertName else if(video)"Incoming exwa video call" else "Incoming exwa voice call",
-                                "Tap to answer in exwa","calls")
+                                if(video)"Incoming EXWA video call" else "Incoming EXWA voice call","calls",
+                                icon=R.drawable.ic_exwa_chat,incoming=rtc.id,allowDecline=!prefs.appLock.first(),
+                                expires=data.optLong("ts")+75000L)
                             return
                         }
                         post(ctx,id,if(alertName.isNotBlank())alertName else if (video) "Incoming video call" else "Incoming voice call",
@@ -212,19 +214,24 @@ object NotificationEngine {
                     // automation evaluation (notify/log actions run here)
                     runCatching {
                         val st = app.orubus.exwa.features.FeatureStore(ctx)
-                        val hits = st.evaluate(st.workflows(), chatId, body)
-                        hits.forEach { (wf, _) ->
+                        val policy=app.orubus.exwa.features.WorkflowPolicy
+                        if(options.quiet(chatId))return
+                        val hits = st.evaluate(st.workflows(), chatId, body,kind)
+                        val label=hits.mapNotNull{policy.classification(it.first.action)}.firstOrNull().orEmpty()
+                        if(label!=options.get("matchedCategory",chatId))prefs.saveOption("matchedCategory",label,chatId)
+                        for ((wf, _) in hits){
                             val ok = when (wf.action) {
                                 "notify" -> {
                                     post(
-                                        ctx, id = "wf-${System.currentTimeMillis()}",
+                                        ctx, id = "wf-"+wf.id,
                                         title = "Workflow · ${wf.name}",
-                                        text = body.take(80).ifBlank { "triggered" },
+                                        text = "A new message matched this rule",
                                         channel = CH_SYSTEM
                                     )
                                     true
                                 }
-                                else -> wf.action=="log"
+                                "log" -> true
+                                else -> policy.classification(wf.action)==label
                             }
                             st.logRun(wf.name, ok, wf.action)
                         }
@@ -288,27 +295,36 @@ object NotificationEngine {
         text: String,
         channel: String,
         ongoing: Boolean = false,
-        icon:Int=R.mipmap.ic_launcher
+        icon:Int=R.mipmap.ic_launcher,
+        incoming:String?=null,
+        allowDecline:Boolean=false,
+        expires:Long=0L
     ) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         val call = channel == "calls"
+        val open=PendingIntent.getActivity(ctx,id.hashCode(),Intent(ctx,Accounts.activity()),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification: Notification = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(icon)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setTimeoutAfter(if (call) 45000L else 0L)
+            .setTimeoutAfter(if(incoming!=null)(expires-System.currentTimeMillis()).coerceIn(1L,75000L)
+                else if (call) 45000L else 0L)
             .setCategory(if (call) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
             .setContentTitle(title)
             .setSubText("Account "+Accounts.slot)
             .setContentText(text)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    ctx, id.hashCode(),
-                    Intent(ctx, Accounts.activity()),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-            )
+            .setContentIntent(open)
+            .apply {
+                if(incoming!=null) {
+                    setPriority(NotificationCompat.PRIORITY_HIGH)
+                    setOnlyAlertOnce(true)
+                    addAction(R.drawable.ic_exwa_chat,"Review call",open)
+                    if(allowDecline)addAction(NotificationCompat.Action.Builder(R.drawable.ic_exwa_chat,
+                        "Decline",CallActionsReceiver.decline(ctx,incoming)).setAuthenticationRequired(true).build())
+                }
+            }
             .build()
         runCatching { nm.notify(Accounts.scoped(id), 2, notification) }
     }

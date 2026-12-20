@@ -158,7 +158,14 @@ class ExwaSocket(val port: Int, internal val ipcKey: String) {
             throw IllegalStateException("core socket rejected request")
         }
         return try {
-            withTimeout(if (method in setOf("messages.voice","messages.media","status.post")) 3900000L else 60000L) { deferred.await() }
+            val timeout=when(method){
+                "messages.voice","messages.media","status.post"->3900000L
+                // The one-use ticket is consumed before the engine serializes the
+                // result. Allow for large media on slower devices without retrying.
+                "photo.open"->120000L
+                else->60000L
+            }
+            withTimeout(timeout) { deferred.await() }
         } finally {
             pending.remove(id)
         }

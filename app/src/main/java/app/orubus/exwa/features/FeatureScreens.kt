@@ -979,90 +979,12 @@ fun DuplicatesScreen(onBack: () -> Unit) {
 
 @Composable
 fun AutomationScreen(store: FeatureStore, prefs: ExwaPrefs, onBack: () -> Unit) {
-    val workflows = remember { mutableStateOf(store.workflows()) }
     val logs = remember { mutableStateOf(store.logs()) }
     val focusUntil by prefs.focusUntil.collectAsStateWithLifecycle(initialValue = 0L)
-    var name by remember { mutableStateOf("") }
-    var trigger by remember { mutableIntStateOf(0) }
-    var condition by remember { mutableStateOf("") }
-    var action by remember { mutableIntStateOf(0) }
-    val triggers = listOf("message", "keyword", "contact", "schedule")
-    val actions = listOf("notify", "log")
-
     FeatureScreen("Automations", onBack) {
         SchedulePanel { logs.value = store.logs() }
-        Text("Message triggers", fontWeight = FontWeight.Bold)
+        RuleEditor(store,prefs)
         spModifier()
-        Text(
-            "Log events or notify on a match. Set up automatic replies in the conversation’s Chat details.",
-            fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp
-        )
-        spModifier()
-        workflows.value.forEach { wf ->
-            FeatureRow(
-                wf.name,
-                "${wf.trigger} · ${wf.condition.ifBlank { "any" }} → ${wf.action}" + if (wf.enabled) "" else " · paused",
-                onClick = {
-                    store.saveWorkflows(workflows.value.map { if (it.id == wf.id) it.copy(enabled = !it.enabled) else it })
-                    workflows.value = store.workflows()
-                },
-                trailing = {
-                    Text(if (wf.enabled) "on" else "off", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
-                }
-            )
-            spModifier()
-        }
-
-        Text("New workflow", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onBackground)
-        spModifier()
-        FeatureInput(name, { name = it }, "name")
-        spModifier()
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            triggers.forEachIndexed { i, t ->
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (trigger == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { trigger = i }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) { Text(t, fontSize = 12.5.sp, color = if (trigger == i) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
-            }
-        }
-        spModifier()
-        FeatureInput(condition, { condition = it }, when (triggers[trigger]) {
-            "keyword" -> "message contains…"
-            "contact" -> "chat id contains…"
-            "schedule" -> "window 22-7"
-            else -> "(no condition)"
-        })
-        spModifier()
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            actions.forEachIndexed { i, t ->
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (action == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { action = i }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) { Text(t, fontSize = 12.5.sp, color = if (action == i) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
-            }
-        }
-        spModifier()
-        PrimaryButton("Add workflow") {
-            if (name.isNotBlank()) {
-                store.saveWorkflows(
-                    workflows.value + FeatureStore.Workflow(
-                        "W-${System.currentTimeMillis()}", name.trim(),
-                        triggers[trigger], condition.trim(), actions[action],
-                        condition.trim(), enabled = true
-                    )
-                )
-                workflows.value = store.workflows()
-                name = ""; condition = ""
-            }
-        }
-        spModifier(); Spacer(Modifier.height(12.dp))
-
         // focus session
         val inFocus = focusUntil > System.currentTimeMillis()
         FeatureRow("Focus session", if (inFocus) "until ${FeatureStore.fmtTime(focusUntil)} — notifications are held" else "60 minutes of notification silence") {

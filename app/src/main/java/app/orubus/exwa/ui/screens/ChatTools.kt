@@ -268,18 +268,23 @@ private fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,section:
         var word by androidx.compose.runtime.saveable.rememberSaveable(chat){mutableStateOf(o.get("keyword",chat))}
         var answer by remember {mutableStateOf(o.get("response",chat))}
         var ai by remember {mutableStateOf(o.on("autoAi",chat,false))}
+        var review by remember(chat){mutableStateOf(o.on("reviewReplies",chat,o.get("keyword",chat).isBlank()))}
         if(section!=3)return
         Section("Business replies")
         OutlinedTextField(word,{word=it.take(64)},Modifier.fillMaxWidth().padding(bottom=10.dp),singleLine=true,label={Text("Exact keyword")})
         OutlinedTextField(answer,{answer=it.take(500)},Modifier.fillMaxWidth().padding(bottom=12.dp),label={Text("Reply template")})
         GlassRow("Orubus rewrite","Orubus receives this template. AI can make mistakes. No incoming text is uploaded.",ai){ai=it}
-        Text("Saving activates automatic replies in this conversation. Only new exact matches qualify, once every ten minutes. Ghost mode and private reads pause replies.")
+        GlassRow("Review before sending","Show one suggestion in this chat for up to 24 hours. You choose whether to send it.",review){review=it}
+        Text(if(review)"Exact matches produce a draft. Nothing sends automatically."
+            else "Saving enables automatic replies for exact matches, at most once every ten minutes. Ghost mode and private reads pause replies.")
         val valid=word.trim().length>=2 && answer.isNotBlank() && !answer.trim().equals(word.trim(),true) && (!ai || word.none{it.isDigit()})
         TextButton(enabled=valid,onClick={scope.launch{
             if(ai && (!prefs.aiEnabled.first() || !prefs.aiReplies.first())){ctx.notice("Authorize this account in Settings → AI account access first.");return@launch}
             prefs.option("respond",false,chat)
             prefs.option("keyword",word.trim(),chat)
             prefs.option("response",answer.trim(),chat)
+            prefs.saveOption("reviewDraft","",chat)
+            prefs.saveOption("reviewReplies",review.toString(),chat)
             prefs.option("autoAi",ai,chat)
             prefs.option("respond",true,chat)
             ctx.notice("Reply rule enabled")
@@ -348,6 +353,7 @@ internal fun calendar(ctx:Context,text:String) {
 
 @Composable
 internal fun Library(chat:String,mode:String,history:HistoryReader,o:ExwaPrefs.Options,names:ConversationAuthors,close:()->Unit) {
+    if(mode=="Documents"){DocumentLibrary(chat,history,o,close);return}
     var rows by remember {mutableStateOf<List<Message>?>(null)}
     var failure by remember {mutableStateOf(false)}
     LaunchedEffect(chat,mode,o) {
@@ -373,7 +379,7 @@ internal fun Library(chat:String,mode:String,history:HistoryReader,o:ExwaPrefs.O
                     }
                     else -> {
                         if(m.kind=="image" || m.kind=="video" || m.kind=="document") MediaItem(m.copy(senderName=names.label(m)),o)
-                        SelectionContainer {Text(m.body.ifBlank {HistoryReader.preview(m.kind,"",false,false)})}
+                        if(m.kind!="document")SelectionContainer {Text(m.body.ifBlank {HistoryReader.preview(m.kind,"",false,false)})}
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical=10.dp))

@@ -93,6 +93,15 @@ internal data class CallWire(val kind:String,val id:String,val video:Boolean,val
 // The service stores only a pointer into this account's message table. It
 // never shares SDP through a notification, Android intent or broadcast.
 internal object CallInbox {
+    // UI and notification actions compete for the same invitation. Only one
+    // may answer or decline, even if the app is returning from a permission prompt.
+    private val claims=linkedSetOf<String>()
+    @Synchronized fun claimed(id:String)=id in claims
+    @Synchronized fun claim(id:String):Boolean{
+        if(!claims.add(id))return false
+        if(claims.size>64)claims.remove(claims.first())
+        return true
+    }
     private fun file(ctx:Context)=Accounts.files(ctx).resolve("call-inbox")
     fun record(ctx:Context,d:JSONObject,s:CallWire) {
         val file=AtomicFile(file(ctx))

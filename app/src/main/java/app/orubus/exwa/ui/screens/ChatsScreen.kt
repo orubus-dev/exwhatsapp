@@ -463,7 +463,8 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                             tight=compactHeight && keyboardOpen,
                             canExpand = !concealed,
                             chat = if(concealed)chat.copy(previewReceipt="") else chat,
-                            marker = queue[chat.id]?.takeUnless{concealed},
+                            marker = (queue[chat.id] ?: options.get("matchedCategory",chat.id).takeIf{it.isNotBlank() && chat.unread>0})
+                                ?.takeUnless{concealed || options.on("previews",chat.id)},
                             draft = drafts[chat.id]?.takeUnless { concealed },
                             flags = fl,
                             accent = accent,

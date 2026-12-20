@@ -35,8 +35,9 @@ internal data class UploadEdit(val cut:Cut=Cut(),val turns:Int=0,val ink:List<Li
     fun ratio(src:Float)=(src*cut.width/cut.height).let{if(turns%2==0)it else 1f/it}
 }
 
-internal val faceNames=listOf("sans-serif","serif","cursive","sans-serif-medium","serif","sans-serif-black","monospace","sans-serif-condensed")
-internal fun face(i:Int)=Typeface.create(faceNames[i],if(i>=4)Typeface.BOLD else Typeface.NORMAL)
+internal val faceNames=listOf("sans-serif","serif","cursive","sans-serif-medium","serif","sans-serif-black","monospace","sans-serif-condensed","sans-serif-light","casual")
+internal val faceTitles=listOf("Sans","Serif","Script","Medium","Bold serif","Heavy","Mono","Condensed","Light","Casual")
+internal fun face(i:Int)=Typeface.create(faceNames[i],if(i in 4..7)Typeface.BOLD else Typeface.NORMAL)
 
 // Sample the same upright crop for both the preview and the published photo.
 // Bound working memory independently of the original camera resolution.
@@ -58,7 +59,8 @@ internal fun brushSample(input:Bitmap,edit:UploadEdit):Bitmap {
     return Bitmap.createScaledBitmap(mid,w,h,true).also{mid.recycle()}
 }
 
-internal fun paintEdits(c:Canvas,edit:UploadEdit,w:Int,h:Int,sample:Bitmap?=null){
+internal fun paintEdits(c:Canvas,edit:UploadEdit,w:Int,h:Int,sample:Bitmap?=null,
+    layouts:List<DecalLayout> = edit.layers.map(::DecalLayout)){
     val unit=min(w,h).toFloat()
     val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     for(line in edit.ink){
@@ -82,37 +84,7 @@ internal fun paintEdits(c:Canvas,edit:UploadEdit,w:Int,h:Int,sample:Bitmap?=null
             c.drawPath(path,p)
         }
     }
-    p.shader=null
-    p.isFilterBitmap=true
-    p.style=Paint.Style.FILL
-    for(d in edit.layers){
-        c.save()
-        c.translate(w*d.x,h*d.y);c.rotate(d.angle);c.scale(d.scale,d.scale)
-        val img=d.sticker
-        p.color=Color.WHITE
-        if(img!=null){
-            val factor=.35f*unit/max(img.width,img.height)
-            val dx=img.width*factor/2;val dy=img.height*factor/2
-            c.drawBitmap(img,null,RectF(-dx,-dy,dx,dy),p)
-        }else{
-            p.typeface=face(d.font);p.textSize=unit*.063f
-            val lines=d.text.lines()
-            val full=lines.maxOfOrNull{p.measureText(it)}?:0f
-            if(full>w*.9f)p.textSize*=w*.9f/full
-            val width=lines.maxOfOrNull{p.measureText(it)}?:0f
-            val step=p.fontSpacing
-            val height=step*lines.size
-            val pad=step*.18f
-            if(d.backing!=0){
-                p.color=if(d.backing==1)Color.BLACK else Color.WHITE
-                c.drawRoundRect(RectF(-width/2-pad,-height/2-pad,width/2+pad,height/2+pad),pad,pad,p)
-            }
-            p.color=d.color
-            p.textAlign=when(d.align){0->Paint.Align.LEFT;2->Paint.Align.RIGHT;else->Paint.Align.CENTER}
-            lines.forEachIndexed{i,line->c.drawText(line,(d.align-1)*width/2,i*step-height/2-p.ascent(),p)}
-        }
-        c.restore()
-    }
+    edit.layers.forEachIndexed { index, layer -> layouts[index].draw(c,layer,w,h) }
 }
 
 internal fun readPhoto(ctx:Context,uri:Uri,limit:Int):Bitmap{
@@ -216,7 +188,7 @@ internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEd
             val out=if(edit.track==null)dest else tempExport(ctx,".mp4").also{softFile=it}
             withTimeout(900000){
                 if(video)app.orubus.exwa.features.softwareVideo(ctx,uri,out,w,h,1800000,edit.start,edit.end,edit.muted,edit.turns,
-                    with(edit.cut){RectF(left,top,right,bottom)},overlay){}
+                    with(edit.cut){RectF(left,top,right,bottom)},overlay,mirror=edit.mirror){}
                 else{
                     val bitmap=requireNotNull(BitmapFactory.decodeFile(requireNotNull(still).path))
                     try{app.orubus.exwa.features.stillMovie(bitmap,out,w,h,duration)}finally{bitmap.recycle()}

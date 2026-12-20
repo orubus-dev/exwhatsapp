@@ -37,7 +37,16 @@ internal fun mediaSuffix(m:Message):String {
             "image/png" -> "png"
             "video/mp4" -> "mp4"
             "audio/mpeg" -> "mp3"
-            else -> "bin"
+            "audio/wav", "audio/x-wav" -> "wav"
+            "audio/mp4" -> "m4a"
+            "audio/ogg" -> "ogg"
+            "application/json" -> "json"
+            "text/markdown" -> "md"
+            "image/gif" -> "gif"
+            "image/webp" -> "webp"
+            else -> runCatching {JSONObject(m.meta).optString("fileName").substringAfterLast('.', "").lowercase()}
+                .getOrNull()?.takeIf{it in setOf("pdf","txt","csv","tsv","docx","xlsx","pptx","odt","ods","odp",
+                    "xml","md","json","zip","log","jpg","jpeg","webp","gif","png","mp4","mp3","wav","ogg","m4a","doc","xls","ppt")} ?: "bin"
         }
         else -> error("Unsupported attachment")
     }

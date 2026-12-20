@@ -78,6 +78,15 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
         }
     }
 
+    // Reclassify unanswered offers even when the peer never sends an end.
+    val ringing=calls.filter{it.meta.contains("\"callResult\":\"ringing\"")}.minOfOrNull{it.ts}
+    LaunchedEffect(ringing){
+        if(ringing!=null){
+            kotlinx.coroutines.delay((ringing+75000L-System.currentTimeMillis()).coerceIn(1L,90000L))
+            retry++
+        }
+    }
+
     val excluded=remember(vault){runCatching{
         val array=org.json.JSONArray(requireNotNull(vault))
         (0 until array.length()).mapTo(hashSetOf()){app.orubus.exwa.data.HistoryReader.base(array.optString(it))}
@@ -144,6 +153,8 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
                                 Text(
                                     (when {
                                         missed -> "missed"
+                                        call.meta.contains("declined")->if(call.fromMe)"declined by recipient" else "declined"
+                                        call.meta.contains("unanswered")->"no answer"
                                         call.fromMe -> "outgoing"
                                         else -> "incoming"
                                     }) + (if(call.body in listOf("exwa video","exwa voice")) " · "+call.body else "") + " · " + TimeFmt.short(call.ts),

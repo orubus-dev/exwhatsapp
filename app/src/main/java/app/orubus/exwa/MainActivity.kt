@@ -114,6 +114,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.flowOn
 import app.orubus.exwa.data.Chat
 import app.orubus.exwa.data.HistoryReader
 import androidx.lifecycle.lifecycleScope
@@ -479,6 +480,11 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     var chats by remember { mutableStateOf<List<Chat>?>(null) }
     var unavailable by remember { mutableStateOf(false) }
     var loadedFull by remember{mutableStateOf(false)}
+    LaunchedEffect(prefs) {
+        current = prefs.uiTab.first().takeIf { it in 0..4 } ?: 0
+        restoredTab = true
+    }
+    var cacheChecked by remember(history){mutableStateOf(false)}
     // A dedicated job survives preference emissions, tab changes and sync storms.
     LaunchedEffect(history){
         try{
@@ -486,10 +492,16 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             if(!loadedFull && first.isNotEmpty())chats=first
         }catch(_:android.database.sqlite.SQLiteException){
             // The full refresh below retries while the engine initializes a new store.
-        }
+        }finally{cacheChecked=true}
     }
-    val matches by prefs.localMatches.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val aliases by prefs.phoneAliases.collectAsStateWithLifecycle(initialValue = emptyMap())
+    // Wait for both account maps before resolving the whole address book.
+    // Placeholder maps used to start and discard multiple large SQLite scans.
+    val naming by remember(prefs){
+        kotlinx.coroutines.flow.combine(prefs.phoneAliases,prefs.localMatches){a,m->a to m}
+            .flowOn(Dispatchers.Default)
+    }.collectAsStateWithLifecycle(initialValue=null)
+    val aliases=naming?.first.orEmpty()
+    val matches=naming?.second.orEmpty()
     val chatListState = androidx.compose.foundation.lazy.rememberLazyListState()
     var chatFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var chatQuery by remember { mutableStateOf("") }
@@ -497,18 +509,25 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { history.refreshNames();refreshTick++ }
     // One read serves the dock, list, group browser and chat titles. Collapse
     // bursts of history events and run the reads outside the render thread.
-    LaunchedEffect(aliases, matches, refreshTick) {
+    LaunchedEffect(cacheChecked, naming, refreshTick) {
+        if(!cacheChecked || naming==null)return@LaunchedEffect
         val refreshEvents = setOf("socket.opened", "message.new", "message.update", "message.status",
             "chats.updated", "history.progress")
         CoreBus.events.filter { it.optString("event") in refreshEvents }
             .onStart { emit(JSONObject()) }.conflate().collect {
-                try {
-                    val snapshot=history.chats(aliases, matches)
-                    loadedFull=true
-                    chats=snapshot
-                    unavailable = false
-                } catch (e: android.database.sqlite.SQLiteException) {
-                    unavailable = true
+                var retries=0
+                while(true){
+                    try {
+                        val snapshot=history.chats(aliases, matches)
+                        loadedFull=true
+                        chats=snapshot
+                        unavailable=false
+                        break
+                    }catch(_:android.database.sqlite.SQLiteException){
+                        if(loadedFull || retries>=3){unavailable=true;break}
+                        delay(120L shl retries)
+                        retries++
+                    }
                 }
                 delay(160)
             }
@@ -517,9 +536,10 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     val vault by prefs.vaultChats.collectAsStateWithLifecycle(initialValue = null)
     val globalWallpaper by prefs.wallpaper.collectAsStateWithLifecycle(initialValue="Default")
     val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
-    if(options==null || vault==null){
+    if(options==null || vault==null || naming==null || !restoredTab){
         Box(Modifier.fillMaxSize().statusBarsPadding()){
-            app.orubus.exwa.ui.screens.LoadingRows("Chats",9)
+            val destination=when(current){1->"Status";2->"Groups";3->"Calls";4->"Settings";else->"Chats"}
+            app.orubus.exwa.ui.screens.LoadingRows(destination,9)
         }
         return
     }
@@ -578,10 +598,6 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     }
     val memberNames = remember(rows) { rows.associate { it.id to it.name } }
     val unread = remember(rows) { rows.filter { !it.archived && it.hasContent }.sumOf { it.unread } }
-    LaunchedEffect(prefs) {
-        current = prefs.uiTab.first().takeIf { it in 0..4 } ?: 0
-        restoredTab = true
-    }
 
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
     val glass = uiMode == "glass" && LocalLiquidMode.current

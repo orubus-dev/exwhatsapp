@@ -212,6 +212,8 @@ fun Modifier.exwaLiquidGlass(
                     drawContent()
                     return@onDrawWithContent
                 }
+                val strength=if(motion)pulse.value.coerceIn(0f,1f) else 0f
+                val location=lastTouch ?: center
                 val pc = coords.value
                 val rc = state.rootCoordinates
                 var drawn = false
@@ -224,9 +226,15 @@ fun Modifier.exwaLiquidGlass(
                         panelLayer.record(
                             this, layoutDirection, IntSize(w + 2 * pad, h + 2 * pad)
                         ) {
-                            translate(pad - pos.x, pad - pos.y) {
-                                scale(1f / sc, 1f / sc, pivot = Offset.Zero) {
-                                    drawLayer(state.layer)
+                            // Magnify only the sampled image under the finger.
+                            // The glyphs, focus bounds and hit targets stay fixed.
+                            val zoom = 1f + .042f * strength
+                            val pivot = location + Offset(pad.toFloat(), pad.toFloat())
+                            scale(zoom, zoom, pivot = pivot) {
+                                translate(pad - pos.x, pad - pos.y) {
+                                    scale(1f / sc, 1f / sc, pivot = Offset.Zero) {
+                                        drawLayer(state.layer)
+                                    }
                                 }
                             }
                         }
@@ -237,15 +245,13 @@ fun Modifier.exwaLiquidGlass(
                     }
                 }
                 if (!drawn || lens == null) {
-                    drawPath(path, if (dark) Color.Black.copy(alpha = .58f) else Color.White.copy(alpha = .68f))
+                    drawPath(path, if (dark) Color(0xff1c2836).copy(alpha = .58f) else Color.White.copy(alpha = .68f))
                 }
                 // Keep a restrained glass rim; a bright full-strength
                 // outline reads as a horizontal light streak on the dock.
-                val strength=pulse.value.coerceIn(0f,1f)
-                if(motion && strength>.001f){
-                    val location=lastTouch ?: center
+                if(strength>.001f){
                     val shine=androidx.compose.ui.graphics.Brush.radialGradient(
-                        listOf(Color.White.copy(.19f*strength),Color.Transparent),
+                        listOf(Color.White.copy(.12f*strength),Color.Transparent),
                         center=location,radius=max(size.minDimension*.86f,42.dp.toPx()))
                     drawPath(path,shine)
                     drawPath(path,shine,style=Stroke(width=2.dp.toPx()))
@@ -399,9 +405,16 @@ float4 main(float2 fragCoord) {
     // range that would put the sampled image in conflict with the glyphs.
     // No painted container or constant overlay is stacked on the lens.
     if (uDark > 0.5) {
-        col.rgb /= 1.0 + 2.7 * max(lum - 0.22, 0.0);
+        // A dark photograph still keeps its colors. Over a nearly black
+        // canvas the top of the lens catches a cool reflected skylight.
+        float shade = 1.0 - smoothstep(0.0, 0.32, max(lum, 0.0));
+        float rise = 1.0 - clamp(p.y / max(uPanelSize.y, 1.0), 0.0, 1.0);
+        col.rgb /= 1.0 + 3.1 * max(lum - 0.20, 0.0);
+        col.rgb += float3(0.065, 0.077, 0.101) * shade * (0.76 + 0.64 * rise);
     } else {
-        col.rgb = float3(1.0) - (float3(1.0) - col.rgb) / (1.0 + 2.7 * max(0.78 - lum, 0.0));
+        col.rgb = float3(1.0) - (float3(1.0) - col.rgb) / (1.0 + 3.1 * max(0.80 - lum, 0.0));
+        float paper = smoothstep(0.78, 1.0, lum);
+        col.rgb -= float3(0.045, 0.037, 0.022) * paper;
     }
 
     // ---- directional highlight (Kyant0) — light from the top-left, Plus ----
@@ -410,6 +423,8 @@ float4 main(float2 fragCoord) {
     // Fade to zero before the SDF normal changes direction in the center.
     float rim = 1.0 - smoothstep(0.0, min(0.55 * rh, 18.0), max(n_in, 0.0));
     float hl = dh * dh * rim * uSpec;
+    // A thin counter-reflection defines edges on light wallpapers.
+    col.rgb -= float3((1.0 - uDark) * rim * (0.10 - 0.05 * dh));
     col.rgb += float3(hl * 0.21);
 
     // bright hairline just inside the rim — the glass thickness cue

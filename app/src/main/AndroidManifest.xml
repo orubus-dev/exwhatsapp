@@ -96,6 +96,9 @@
             android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|fontScale" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Exwa.Starting"/>
         <activity android:name=".SecondPlayer" android:exported="false" android:process=":account2"
             android:supportsPictureInPicture="true" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"/>
+        <receiver android:name=".call.CallActionsReceiver" android:exported="false" />
+        <receiver android:name=".call.SecondCallActions" android:process=":account2" android:exported="false" />
+        <receiver android:name=".call.ThirdCallActions" android:process=":account3" android:exported="false" />
         <service android:name=".call.ActiveCallService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="microphone"/>
         <service android:name=".call.ActiveCallService2" android:exported="false" android:stopWithTask="true" android:process=":account2" android:foregroundServiceType="microphone"/>
         <service android:name=".call.ActiveCallService3" android:exported="false" android:stopWithTask="true" android:process=":account3" android:foregroundServiceType="microphone"/>

@@ -109,7 +109,7 @@ internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:Hi
                 if(ptr!=null && ptr.optBoolean("ring") && current==null) {
                     val chat=ptr.optString("chat")
                     val offer=runCatching{history.incoming(chat,ptr.getString("id"))}.getOrNull()
-                    if(offer!=null && offer.id !in ended && offer.kind=="offer" && offer.id==ptr.optString("call") &&
+                    if(offer!=null && offer.id !in ended && !CallInbox.claimed(offer.id) && offer.kind=="offer" && offer.id==ptr.optString("call") &&
                         !latest.concealed(chat) && !latest.on("muteCalls",chat) && current==null) {
                         current=Invitation(chat,names.firstOrNull{it.id==chat}?.name ?: HistoryReader.title(chat,""),
                             offer.id,offer.video,offer,ptr.optLong("time")+75000)
@@ -138,7 +138,7 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
     val ctx=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val audio=remember{ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager}
-    val oldMode=remember{audio.mode}
+    val oldMode=remember{runCatching{audio.mode}.getOrDefault(AudioManager.MODE_NORMAL)}
     val oldRoute=remember { if(android.os.Build.VERSION.SDK_INT>=31)runCatching{audio.communicationDevice}.getOrNull() else null }
     var bluetooth by remember {mutableStateOf(false)}
     fun route(bt:Boolean,loud:Boolean):Boolean = runCatching {
@@ -154,8 +154,9 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
             device!=null && audio.setCommunicationDevice(device)
         } else if(!bt) {audio.isSpeakerphoneOn=loud;true} else false
     }.getOrDefault(false)
-    val oldSpeaker=remember{audio.isSpeakerphoneOn}
+    val oldSpeaker=remember{runCatching{audio.isSpeakerphoneOn}.getOrDefault(false)}
     var speaker by remember {mutableStateOf(item.video)}
+    var headset by remember {mutableStateOf(false)}
     var muted by remember {mutableStateOf(false)}
     var camera by remember {mutableStateOf(true)}
     var accepted by remember {mutableStateOf(false)}
@@ -191,12 +192,46 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
     }
     val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){result->
         asking=false
-        if(result[Manifest.permission.RECORD_AUDIO]==true && (!item.video || result[Manifest.permission.CAMERA]==true))
-            accepted=true
-        else ctx.notice("Allow microphone access"+if(item.video)" and camera access to call." else " to call.")
+        if(lifetime.released)return@rememberLauncherForActivityResult
+        if(result[Manifest.permission.RECORD_AUDIO]==true && (!item.video || result[Manifest.permission.CAMERA]==true)){
+            if(item.incoming==null || CallInbox.claim(item.id))accepted=true
+            else close(null,null)
+        }else ctx.notice("Allow microphone access"+if(item.video)" and camera access to call." else " to call.")
     }
-    fun hangup()=close(if(sent)"end" else if(item.incoming!=null)"decline" else null,null)
+    fun hangup()=close(when{
+        sent->"end"
+        item.incoming!=null && (accepted || CallInbox.claim(item.id))->"decline"
+        else->null
+    },null)
+    LaunchedEffect(accepted) {
+        if(item.incoming!=null && !accepted){
+            while(isActive && !lifetime.released && !CallInbox.claimed(item.id))delay(350)
+            if(!accepted && !lifetime.released)close(null,null)
+        }
+    }
     var focusHeld by remember {mutableStateOf(false)}
+    // Android switches devices asynchronously and can override our request
+    // when a headset disconnects. Always display the actual route.
+    if(android.os.Build.VERSION.SDK_INT>=31 && focusHeld){
+        DisposableEffect(audio){
+            val listener=AudioManager.OnCommunicationDeviceChangedListener { device ->
+                if(!lifetime.released){
+                    val type=device?.type
+                    bluetooth=type==android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        type==android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                    headset=type==android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        type==android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        type==android.media.AudioDeviceInfo.TYPE_USB_HEADSET
+                    speaker=type==android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+            }
+            val registered=runCatching{
+                audio.addOnCommunicationDeviceChangedListener(ctx.mainExecutor,listener)
+                true
+            }.getOrDefault(false)
+            onDispose{if(registered)runCatching{audio.removeOnCommunicationDeviceChangedListener(listener)}}
+        }
+    }
     val focus=remember {
         android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(android.media.AudioAttributes.Builder()
@@ -232,7 +267,9 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
                 runCatching{ audio.abandonAudioFocusRequest(focus) }
                 runCatching {
                     if(android.os.Build.VERSION.SDK_INT>=31) {
-                        if(oldRoute==null || !audio.setCommunicationDevice(oldRoute))audio.clearCommunicationDevice()
+                        // Release only our communication route. Re-selecting
+                        // the previous device would leave a stale routing claim.
+                        audio.clearCommunicationDevice()
                     } else audio.isSpeakerphoneOn=oldSpeaker
                 }
                 runCatching{audio.mode=oldMode}
@@ -287,7 +324,7 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
                     close(if(item.incoming!=null)"decline" else null,"Couldn’t open permission settings. Please try again.")
                 }
             }){Text(if(item.incoming==null)"Call in exwa" else "Answer")}},
-            dismissButton={TextButton(onClick={close(if(item.incoming==null)null else "decline",null)}){
+            dismissButton={TextButton(onClick={hangup()}){
                 Text(if(item.incoming==null)"Cancel" else "Decline")}})
         return
     }
@@ -305,6 +342,10 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
             audio.mode=AudioManager.MODE_IN_COMMUNICATION
             if(oldRoute?.type in listOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,android.media.AudioDeviceInfo.TYPE_BLE_HEADSET)){
                 bluetooth=true
+                speaker=false
+            } else if(oldRoute?.type in listOf(android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,android.media.AudioDeviceInfo.TYPE_USB_HEADSET)){
+                headset=true
                 speaker=false
             } else if(speaker) speaker=route(false,true)
             if(!ActiveCallService.start(ctx,item.id){hangup()})
@@ -335,6 +376,8 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Text(item.name,style=MaterialTheme.typography.headlineSmall,maxLines=2)
                 Text(if(interrupted)"Audio interrupted · Microphone muted" else if(connected)"%02d:%02d".format(elapsed/60,elapsed%60) else phase)
+                if(bluetooth || headset)Text(if(bluetooth)"Bluetooth audio" else "Headset audio",
+                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                     if(remote==null)Icon(if(item.video)Icons.Filled.Videocam else Icons.Filled.Phone,null,Modifier.size(74.dp))
                     remote?.let{Feed(peer,it,false,Modifier.fillMaxSize())}

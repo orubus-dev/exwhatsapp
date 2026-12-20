@@ -42,6 +42,7 @@ import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -93,12 +94,13 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     var replying by remember {mutableStateOf(false)}
     var draft by remember {mutableStateOf("")}
     var saving by remember {mutableStateOf(false)}
+    var liking by remember(m.id){mutableStateOf(false)}
     val captionScroll=rememberScrollState()
     LaunchedEffect(captionScroll){
         snapshotFlow{captionScroll.isScrollInProgress}.collect{if(it)paused=true}
     }
     var portraitOpen by remember{mutableStateOf(false)}
-    val playing=playStory(ready,foreground,holding,paused,menu||exporting||error||replying||portraitOpen)
+    val playing=playStory(ready,foreground,holding,paused,menu||exporting||error||replying||portraitOpen||liking||saving)
     LaunchedEffect(attempt) {
         if(!media)return@LaunchedEffect
         error=false
@@ -151,7 +153,6 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     }
     val peer=m.ownerKey()
     val canReply=!m.fromMe && !m.deleted && app.orubus.exwa.call.CallWire.direct(peer)
-    var liking by remember(m.id){mutableStateOf(false)}
     var liked by remember(m.id,m.reactions){mutableStateOf(!m.fromMe && m.reactions.contains("❤"))}
     fun like(){
         if(liking || !canReply)return
@@ -159,12 +160,15 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
         liking=true
         scope.launch{
             try{
+                check(System.currentTimeMillis()-m.ts in 0L until 86400000L)
                 val result=CoreBus.request("messages.react",JSONObject().put("chatId",peer).put("id",m.id)
                     .put("emoji",if(desired)"❤️" else ""))
                 check(result.optBoolean("ok"))
                 liked=desired
-            }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(_:Exception){ctx.notice("Like not confirmed. Try again.")}
+            }catch(e:kotlinx.coroutines.CancellationException){
+                if(!kotlinx.coroutines.currentCoroutineContext().isActive)throw e
+                ctx.notice("Like not confirmed. Check the connection and try again.")
+            }catch(_:Exception){ctx.notice("Like not confirmed. Try again.")}
             finally{liking=false}
         }
     }

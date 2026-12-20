@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.*
@@ -22,9 +25,16 @@ internal fun LoadingRows(label:String,rows:Int=7) {
     val stories=label=="Status"
     val groups=label=="Groups"
     val lines=rows.coerceIn(1,16)
-    val rowDp=if(stories)104 else if(groups)80 else if(label=="Contacts")60 else 72
-    Canvas(Modifier.fillMaxWidth().height((if(stories)rowDp else lines*rowDp).dp)
-        .semantics {contentDescription="Loading $label"}) {
+    val ios=LocalIos.current
+    val scale=androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f,2f)-1f
+    val tileWidth=100f+28f*scale
+    val tileHeight=(if(ios)182f else 160f)+40f*scale
+    val rowDp=when(label){"Groups"->80;"Contacts","Recipients","Settings"->60;else->72}
+    val rtl=androidx.compose.ui.platform.LocalLayoutDirection.current==LayoutDirection.Rtl
+    Canvas(Modifier.fillMaxWidth().height((if(stories)tileHeight else lines*rowDp.toFloat()).dp)
+        .clipToBounds().then(if(rtl)Modifier.graphicsLayer(scaleX=-1f) else Modifier)
+        .semantics {contentDescription="Loading $label";progressBarRangeInfo=ProgressBarRangeInfo.Indeterminate}) {
+        if(size.width<=1f || size.height<=1f)return@Canvas
         val x=(phase?.value?:.35f)*size.width
         val light=Brush.linearGradient(listOf(color.copy(.08f),color.copy(.21f),color.copy(.08f)),
             Offset(x-size.width*.36f,0f),Offset(x+size.width*.36f,0f))
@@ -34,17 +44,23 @@ internal fun LoadingRows(label:String,rows:Int=7) {
         }
         val w=size.width/d
         if(stories){
-            repeat((w/78).toInt()+1){i->
-                val left=12f+i*78f
-                drawCircle(light,29*d,Offset((left+29)*d,37*d))
-                bar(left+1,77f,56f,10f)
+            repeat((w/(tileWidth+8f)).toInt()+1){i->
+                val left=16f+i*(tileWidth+8f)
+                val own=ios && i==0
+                val x0=left+(if(own)tileWidth/2 else if(ios)25f else 29f)
+                val cy=if(own)49f else if(ios)31f else 28f
+                drawRoundRect(color.copy(.055f),Offset(left*d,0f),Size(tileWidth*d,tileHeight*d),
+                    CornerRadius((if(ios)13f else 17f)*d))
+                drawCircle(light,(if(ios)23f else 20f)*d,Offset(x0*d,cy*d))
+                if(i==0)drawCircle(light,9*d,Offset((x0+16f)*d,(cy+16f)*d))
+                bar(left+10f,tileHeight-23f,tileWidth-20f,11f)
             }
         }else repeat(lines){i->
             val y=(rowDp*i).toFloat()
             val right=w-14
             when(label){
                 "Messages"->{
-                    val width=w*listOf(.54f,.67f,.39f,.72f)[i%4]
+                    val width=w*when(i%4){0->.54f;1->.67f;2->.39f;else->.72f}
                     bar(if(i%3==1)right-width else 12f,y+6,width,if(i%3==1)56f else 40f,18f)
                 }
                 else->{

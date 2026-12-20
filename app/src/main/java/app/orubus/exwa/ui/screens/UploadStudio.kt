@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.*
@@ -47,8 +49,9 @@ private fun Tool(icon:ImageVector,label:String,active:Boolean=false,click:()->Un
 
 @Composable
 internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEdit)->Unit,
-    immersive:(Boolean)->Unit={},back:(()->Unit)?=null,more:(@Composable ()->Unit)?=null){
+    immersive:(Boolean)->Unit={},back:(()->Unit)?=null,stickerSource:Bitmap?=null,more:(@Composable ()->Unit)?=null){
     val ctx=LocalContext.current
+    val stickerMode=stickerSource!=null
     val history=remember{mutableStateListOf<UploadEdit>()}
     var marker by remember{mutableStateOf(false)}
     var brush by remember(uri){mutableStateOf(PhotoBrush.Ink)}
@@ -59,13 +62,19 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
     var style by remember{mutableStateOf(Decal())}
     var writing by remember{mutableStateOf("")}
     var selected by remember{mutableIntStateOf(-1)}
+    var moving by remember{mutableStateOf(false)}
+    val undoneStrokes=remember{mutableStateListOf<LineInk>()}
     var width by remember{mutableFloatStateOf(.014f)}
     var color by remember{mutableIntStateOf(android.graphics.Color.WHITE)}
     var playing by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf(false)}
     val player=remember{if(video)ExoPlayer.Builder(ctx).build() else null}
-    val audio=remember{ExoPlayer.Builder(ctx).build()}
-    val frames by produceState<Frames?>(null,uri){
+    val audio=remember{if(stickerMode)null else ExoPlayer.Builder(ctx).build()}
+    val frames by produceState<Frames?>(null,uri,stickerSource){
+        if(stickerSource!=null){
+            value=Frames(stickerSource.width.toFloat()/stickerSource.height,0,0,listOf(stickerSource))
+            return@produceState
+        }
         try{
             val bytes=withContext(Dispatchers.IO){runCatching{ctx.contentResolver.openAssetFileDescriptor(uri,"r")?.use{it.length}}.getOrNull()?:-1}
             if(!video){
@@ -104,10 +113,10 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
             })
             prepare()
         }
-        onDispose{player?.release();audio.release()}
+        onDispose{player?.release();audio?.release()}
     }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE){
-        playing=false;player?.pause();audio.pause()
+        playing=false;player?.pause();audio?.pause()
     }
     val data=frames
     val duration=if(video)data?.ms?:0L else edit.photoMs
@@ -116,7 +125,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
     LaunchedEffect(edit.muted){player?.volume=if(edit.muted)0f else 1f}
     LaunchedEffect(playing,edit.start,stop,edit.track){
         if(!playing){
-            player?.pause();audio.pause()
+            player?.pause();audio?.pause()
             if(position !in edit.start until stop){position=edit.start;player?.seekTo(edit.start)}
             return@LaunchedEffect
         }
@@ -124,7 +133,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
         if(position>=stop-80 || position<edit.start)position=edit.start
         player?.seekTo(position)
         player?.play()
-        edit.track?.let{
+        if(audio!=null)edit.track?.let{
             audio.setMediaItem(androidx.media3.common.MediaItem.Builder().setUri(it.uri)
                 .setClippingConfiguration(androidx.media3.common.MediaItem.ClippingConfiguration.Builder().setStartPositionMs(it.offset).build()).build(),
                 (position-edit.start)%(it.length-it.offset).coerceAtLeast(1L))
@@ -142,10 +151,11 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
         }
     }
     fun save(e:UploadEdit){redo.clear();if(history.size>=18)history.removeAt(0);if(history.lastOrNull()!=e)history.add(e)}
-    fun commit(e:UploadEdit){save(latest);update(e)}
+    fun commit(e:UploadEdit){if(e!=latest){save(latest);update(e)}}
     fun enter(tool:String){
         playing=false;before=latest;mode=tool
-        if(tool!="adjust")selected=-1
+        selected=-1
+        if(tool=="ink")undoneStrokes.clear()
         immersive(tool in listOf("text","ink","crop"))
     }
     fun leave(){
@@ -167,7 +177,10 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
             if(writing.isNotBlank()){
                 val d=style.copy(text=writing.trim(),color=color)
                 val layers=if(selected in edit.layers.indices)edit.layers.toMutableList().apply{set(selected,d)} else edit.layers+d
+                val index=if(selected in edit.layers.indices)selected else edit.layers.size
                 commit(edit.copy(layers=layers))
+                leave();selected=index
+                return
             }
         }else if(before!=edit)save(before)
         leave()
@@ -177,7 +190,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
         commit(edit.copy(track=song,photoMs=ms,muted=if(song!=null && edit.track==null)true else edit.muted))
         position=edit.start;leave()
     }
-    if(mode=="art")ArtLibrary(::leave,::insert){t->
+    if(mode=="art")ArtLibrary(::leave,::insert,allowMusic=!stickerMode){t->
         if(t=="Music")enter("music") else text(when(t){"Location"->"📍 ";"Question"->"❓ ";"Reaction"->"💚 ";else->"📷 Add yours  "})
     }
     val trim=mode=="crop"
@@ -214,9 +227,12 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                         val sample=remember(data,obscured,edit.cut,edit.turns,edit.mirror){
                             if(!video && obscured)brushSample(data.shots.first(),edit) else null
                         }
+                        val rendered=if(typing && selected>=0)edit.copy(layers=edit.layers.filterIndexed{i,_->i!=selected}) else edit
+                        val layouts=rendered.layers.map { d ->
+                            remember(d.text,d.sticker,d.color,d.backing,d.align,d.font){DecalLayout(d)}
+                        }
                         Canvas(Modifier.fillMaxSize()){
-                            val rendered=if(typing && selected>=0)edit.copy(layers=edit.layers.filterIndexed{i,_->i!=selected}) else edit
-                            paintEdits(drawContext.canvas.nativeCanvas,rendered,size.width.roundToInt(),size.height.roundToInt(),sample)
+                            paintEdits(drawContext.canvas.nativeCanvas,rendered,size.width.roundToInt(),size.height.roundToInt(),sample,layouts)
                         }
                         if(draw)Box(Modifier.fillMaxSize().pointerInput(width,color,marker,brush){
                             awaitEachGesture{
@@ -227,40 +243,23 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                                     pts+=at.x/size.width to at.y/size.height
                                     update(old.copy(ink=old.ink+LineInk(pts.toList(),if(marker)(color and 0xffffff) or 0x66000000 else color,when{brush!=PhotoBrush.Ink->width*5f;marker->width*2.2f;else->width},brush)))
                                 }
-                                start.consume();line(start.position)
+                                undoneStrokes.clear();start.consume();line(start.position)
                                 drag(start.id){it.consume();line(it.position)}
                             }
                         })
                         if(mode.isEmpty()){
-                            val tap=Modifier.pointerInput(edit.layers,video,edit.track,playing,selected){
-                                detectTapGestures{pt->
-                                    val found=latest.layers.indices.reversed().firstOrNull{i->
-                                        val d=latest.layers[i]
-                                        hypot(pt.x-size.width*d.x,pt.y-size.height*d.y)<min(size.width,size.height)*.22f*d.scale.coerceAtLeast(.65f)
-                                    }
-                                    if(found!=null){selected=found;playing=false}
-                                    else if(selected>=0)selected=-1
-                                    else if(video || latest.track!=null)playing=!playing
+                            LayerControls(edit,layouts,selected,onTap={found->
+                                when{
+                                    found>=0 && selected==found && edit.layers[found].sticker==null -> text(which=found)
+                                    found>=0 -> {selected=found;playing=false}
+                                    selected>=0 -> selected=-1
+                                    video || latest.track!=null -> playing=!playing
                                 }
-                            }
-                            Box(Modifier.fillMaxSize().then(tap).pointerInput(edit.layers.size){
-                                var active=-1
-                                detectTransformGestures{center,pan,scale,rotation->
-                                    val list=latest.layers
-                                    if(list.isEmpty())return@detectTransformGestures
-                                    if(active !in list.indices || selected<0 || active!=selected){
-                                        active=list.indices.minBy{hypot(center.x-list[it].x*size.width,center.y-list[it].y*size.height)}
-                                        save(latest)
-                                    }
-                                    selected=active;playing=false
-                                    val d=list[active]
-                                    val viewport=size
-                                    update(latest.copy(layers=list.toMutableList().apply{
-                                        set(active,d.copy(x=(d.x+pan.x/viewport.width).coerceIn(0f,1f),y=(d.y+pan.y/viewport.height).coerceIn(0f,1f),
-                                            angle=d.angle+rotation,scale=(d.scale*scale).coerceIn(.25f,6f)))
-                                    }))
-                                }
-                            })
+                            },onBegin={index,original->
+                                save(original)
+                                selected=index
+                                playing=false
+                            },update=update,onMoving={moving=it})
                         }
                     }
                 }
@@ -272,7 +271,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                 }
         }
         if(typing)Box(Modifier.fillMaxSize().background(Color.Black.copy(.54f)))
-        Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal=6.dp,vertical=6.dp)){
+        if(!moving)Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal=6.dp,vertical=6.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 if(typing || draw || trim){
                     Tool(Icons.Default.Check,"Apply",true,::confirm)
@@ -287,7 +286,12 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                         }
                     }
                     if(trim)Tool(Icons.Default.Refresh,"Reset crop"){update(edit.copy(cut=Cut(),turns=0,mirror=false))}
-                    if(draw && edit.ink.size>before.ink.size)Tool(Icons.Default.Undo,"Undo stroke"){update(edit.copy(ink=edit.ink.dropLast(1)))}
+                    if(draw && edit.ink.size>before.ink.size)Tool(Icons.Default.Undo,"Undo stroke"){
+                        undoneStrokes.add(edit.ink.last());update(edit.copy(ink=edit.ink.dropLast(1)))
+                    }
+                    if(draw && undoneStrokes.isNotEmpty())Tool(Icons.Default.Redo,"Redo stroke"){
+                        update(edit.copy(ink=edit.ink+undoneStrokes.removeAt(undoneStrokes.lastIndex)))
+                    }
                     Tool(Icons.Default.Close,"Cancel tool",click=::cancel)
                 }else{
                     if(back!=null)Tool(Icons.Default.Close,"Back",click=back)
@@ -295,7 +299,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                     if(redo.isNotEmpty())Tool(Icons.Default.Redo,"Redo"){history.add(edit);update(redo.removeAt(redo.lastIndex));selected=-1}
                     Spacer(Modifier.weight(1f))
                     Row(Modifier.weight(12f,false).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
-                        Tool(Icons.Default.MusicNote,"Music",edit.track!=null){enter("music")}
+                        if(!stickerMode)Tool(Icons.Default.MusicNote,"Music",edit.track!=null){enter("music")}
                         Tool(Icons.Default.CropRotate,"Crop and rotate"){enter("crop")}
                         Tool(Icons.Default.StickyNote2,"Stickers"){enter("art")}
                         Tool(Icons.Default.TextFields,"Add text"){text()}
@@ -304,7 +308,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                     }
                 }
             }
-            if(video && data!=null && !trim && !typing && !draw && data.ms>0){
+            if(video && data!=null && !trim && !typing && !draw && selected<0 && data.ms>0){
                 TrimStrip(data,edit,position,{save(edit);playing=false}){l,r,seek->
                     update(latest.copy(start=l,end=if(r==data.ms)0 else r))
                     position=seek;player?.seekTo(seek)
@@ -326,14 +330,16 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
             LaunchedEffect(Unit){focus.requestFocus()}
             val align=listOf(TextAlign.Start,TextAlign.Center,TextAlign.End)[style.align]
             val bg=when(style.backing){1->Color.Black;2->white;else->Color.Transparent}
-            BasicTextField(writing,{writing=it.take(320)},Modifier.fillMaxWidth(.79f).background(bg,RoundedCornerShape(6.dp)).padding(6.dp)
+            BasicTextField(writing,{writing=it.take(320)},Modifier.fillMaxWidth(.79f).padding(vertical=54.dp).background(bg,RoundedCornerShape(6.dp)).padding(6.dp)
                 .focusRequester(focus),cursorBrush=SolidColor(jade),maxLines=6,
                 textStyle=TextStyle(fontSize=22.sp,color=Color(color),textAlign=align,fontFamily=FontFamily(face(style.font))),
-                decorationBox={inner->if(writing.isEmpty())Text("Add text",color=white.copy(.7f),textAlign=TextAlign.Center);inner()})
+                decorationBox={inner->if(writing.isEmpty())Text("Add text",color=Color(color).copy(.7f),textAlign=TextAlign.Center);inner()})
         }
-        Row(Modifier.align(Alignment.BottomCenter).padding(6.dp).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
+        if(!moving)Row(Modifier.align(Alignment.BottomCenter).padding(6.dp)
+            .then(if(mode.isEmpty() && selected>=0)Modifier.background(Color.Black.copy(.68f),CircleShape) else Modifier)
+            .horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
             if(typing)for(i in faceNames.indices){
-                Text("Aa",Modifier.padding(3.dp).clip(CircleShape).background(if(i==style.font)white else glass)
+                Text("Aa",Modifier.padding(3.dp).semantics{contentDescription=faceTitles[i]+" font"}.clip(CircleShape).background(if(i==style.font)white else glass)
                     .clickable{style=style.copy(font=i)}.padding(9.dp),color=if(i==style.font)Color.Black else white,fontFamily=FontFamily(face(i)),fontSize=16.sp)
             }
             if(draw){
@@ -376,6 +382,9 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                 if(d.sticker==null)Tool(Icons.Default.TextFields,"Edit selected text"){text(which=selected)}
                 Tool(Icons.Default.Remove,"Shrink"){commit(edit.copy(layers=edit.layers.toMutableList().apply{set(selected,d.copy(scale=max(.25f,d.scale*.85f)))}))}
                 Tool(Icons.Default.Add,"Enlarge"){commit(edit.copy(layers=edit.layers.toMutableList().apply{set(selected,d.copy(scale=min(6f,d.scale*1.15f)))}))}
+                Tool(Icons.Default.RotateRight,"Rotate layer 15 degrees"){
+                    commit(edit.copy(layers=edit.layers.toMutableList().apply{set(selected,d.copy(angle=(d.angle+15)%360f))}))
+                }
                 Tool(Icons.Default.Delete,"Remove layer"){commit(edit.copy(layers=edit.layers.filterIndexed{i,_->i!=selected}));selected=-1}
                 Tool(Icons.Default.Check,"Done",true){selected=-1}
             }

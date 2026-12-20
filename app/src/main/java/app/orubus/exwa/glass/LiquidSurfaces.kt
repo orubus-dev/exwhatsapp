@@ -55,12 +55,13 @@ internal fun LiquidDropdownMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
     offset: DpOffset = DpOffset.Zero,
+    modifier: Modifier = Modifier,
+    shape: Shape = if (LocalLiquidMode.current) RoundedCornerShape(20.dp) else MenuDefaults.shape,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val base = MaterialTheme.colorScheme.surfaceContainer
-    val shape = if (LocalLiquidMode.current) RoundedCornerShape(20.dp) else MenuDefaults.shape
-    DropdownMenu(expanded, onDismissRequest, modifier = Modifier.liquidLens(shape, base),
-        offset = offset, shape = shape, containerColor = liquidTint(base), content = content)
+    DropdownMenu(expanded, onDismissRequest, modifier = modifier.liquidLens(shape, containerColor),
+        offset = offset, shape = shape, containerColor = liquidTint(containerColor), content = content)
 }
 
 @Composable
@@ -75,5 +76,7 @@ internal fun LiquidModalBottomSheet(
 ) {
     ModalBottomSheet(onDismissRequest, modifier = Modifier.liquidLens(shape, containerColor),
         sheetState = sheetState, shape = shape, containerColor = liquidTint(containerColor),
-        contentColor = contentColor, dragHandle = dragHandle, content = content)
+        contentColor = contentColor, dragHandle = dragHandle, content = content,
+        scrimColor = if (LocalLiquidMode.current) MaterialTheme.colorScheme.scrim.copy(alpha = .22f)
+                     else BottomSheetDefaults.ScrimColor)
 }

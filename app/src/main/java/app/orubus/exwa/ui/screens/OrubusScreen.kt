@@ -6,7 +6,11 @@ import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
 
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.DropdownMenu as NativeMenu
+import app.orubus.exwa.glass.LocalLiquidMode
+import app.orubus.exwa.glass.glassForeground
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.CircleShape as Round
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.luminance
@@ -39,8 +43,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
-import app.orubus.exwa.glass.liquidLens
-import app.orubus.exwa.glass.liquidTint
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -397,7 +399,12 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     val canvas=orubusCanvas()
     val controls=orubusSurface()
     val ink=if(palette.dark)Color.White else Color(0xff18181a)
-    Column(Modifier.fillMaxSize().background(canvas).safeDrawingPadding().imePadding(),
+    val liquid=LocalLiquidMode.current
+    val compact=LocalConfiguration.current.screenWidthDp<360 || LocalDensity.current.fontScale>1.2f
+    val density=LocalDensity.current
+    var composerHeight by remember(density){mutableIntStateOf(with(density){64.dp.roundToPx()})}
+    var headerHeight by remember(density){mutableIntStateOf(with(density){58.dp.roundToPx()})}
+    Column(Modifier.fillMaxSize().orubusBackdrop(canvas).safeDrawingPadding().imePadding(),
         horizontalAlignment=Alignment.CenterHorizontally) {
         if(enabled && !plugin && opts?.on("aiNoticeSeen")==false){
             fun accept(){scope.launch{prefs.option("aiNoticeSeen",true)}}
@@ -406,14 +413,15 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         }
         LaunchedEffect(shareHint){if(shareHint>0){kotlinx.coroutines.delay(5000);shareHint=0}}
         val empty=history.isEmpty() && !busy
-        Box(Modifier.widthIn(max=740.dp).fillMaxWidth()){
+        Box(Modifier.widthIn(max=740.dp).fillMaxWidth().zIndex(1f).glassForeground()
+            .onSizeChanged{headerHeight=it.height}){
         Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
             Box{
-                IconButton({navigation=true},Modifier.size(46.dp).background(controls,Round)){
+                IconButton({navigation=true},Modifier.size(48.dp).orubusPanel(Round)){
                     Icon(Icons.Outlined.ShortText,"Conversation menu",Modifier.size(26.dp),tint=ink)
                 }
-                NativeMenu(navigation,{navigation=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
+                DropdownMenu(navigation,{navigation=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
                     DropdownMenuItem(text={Text("Back to EXWA")},leadingIcon={Icon(Icons.Outlined.ArrowBack,null)},
                         onClick={navigation=false;back()})
                     if(keep)DropdownMenuItem(text={Text("Conversations")},enabled=!busy,leadingIcon={Icon(Icons.Outlined.History,null)},
@@ -423,7 +431,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                     DropdownMenuItem(text={Text("AI settings")},enabled=!busy,
                         leadingIcon={Icon(Icons.Outlined.Settings,null)},onClick={navigation=false;settings=true})
                 }
-                NativeMenu(modelsOpen,{modelsOpen=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
+                DropdownMenu(modelsOpen,{modelsOpen=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
                     DuckModels.defaults.forEach{item->
                         DropdownMenuItem(text={Text(item.label)},
                             trailingIcon={if(model.id==item.id)Icon(Icons.Filled.Check,"Selected")},
@@ -431,7 +439,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                     }
                 }
             }
-            Row(Modifier.background(controls,Round),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.orubusPanel(Round),verticalAlignment=Alignment.CenterVertically){
                 if(!empty)IconButton(enabled=!busy,onClick={
                     if(!keep || draft.isNotBlank() || photo!=null || history.any{it.art!=null})confirmNew=true else newChat()
                 },modifier=Modifier.size(46.dp)){Icon(Icons.Outlined.EditNote,"New chat",Modifier.size(25.dp),tint=ink)}
@@ -439,7 +447,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                     IconButton(enabled=!busy,onClick={overflow=true},modifier=Modifier.size(46.dp)){
                         Icon(if(empty)Icons.Outlined.ChatBubbleOutline else Icons.Outlined.MoreVert,"Conversation options",tint=ink)
                     }
-                    NativeMenu(overflow,{overflow=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
+                    DropdownMenu(overflow,{overflow=false},shape=RoundedCornerShape(22.dp),containerColor=controls){
                         if(history.isNotEmpty()){
                             DropdownMenuItem(text={Text("Share chat text")},leadingIcon={Icon(Icons.Outlined.Share,null)},onClick={
                                 overflow=false
@@ -456,7 +464,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         if(shareHint>0 && history.isNotEmpty())androidx.compose.ui.window.Popup(
             alignment=Alignment.TopCenter,onDismissRequest={shareHint=0},
             properties=androidx.compose.ui.window.PopupProperties(focusable=false)){
-            Row(Modifier.statusBarsPadding().widthIn(max=700.dp).fillMaxWidth().padding(16.dp).background(controls,RoundedCornerShape(22.dp))
+            Row(Modifier.statusBarsPadding().widthIn(max=700.dp).fillMaxWidth().padding(16.dp).orubusPanel(RoundedCornerShape(22.dp))
                 .clickable{shareHint=0;activity?.shareOrubus(history.joinToString("\n\n"){(if(it.mine)"You · " else "Orubus · ")+it.text})}
                 .padding(horizontal=20.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
@@ -466,8 +474,14 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                 Icon(Icons.Outlined.Share,"Share chat text",Modifier.size(44.dp).background(ink,Round).padding(11.dp),tint=canvas)
             }
         }
-        LazyColumn(Modifier.weight(1f).widthIn(max=720.dp).fillMaxWidth(),state=list,
-            contentPadding=PaddingValues(horizontal=16.dp,vertical=14.dp),
+        // Extend only the scrolling layer. Real messages move under the
+        // controls, while their final resting positions remain readable.
+        val topBand=if(liquid)with(density){headerHeight.toDp()} else 0.dp
+        val bottomBand=if(liquid && enabled && (task==AiTask.Chat || waiting))
+            with(density){composerHeight.toDp()} else 0.dp
+        LazyColumn(Modifier.weight(1f).widthIn(max=720.dp).fillMaxWidth()
+            .then(if(liquid)Modifier.behindControls(topBand,bottomBand) else Modifier),state=list,
+            contentPadding=PaddingValues(start=16.dp,end=16.dp,top=14.dp+topBand,bottom=14.dp+bottomBand),
             verticalArrangement=Arrangement.spacedBy(20.dp)){
             item("welcome"){
                 if(history.isEmpty() && !busy && ready && (initial.isNotBlank() || !enabled))
@@ -524,8 +538,9 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             }
         }
         val shape=RoundedCornerShape(26.dp)
-        Row(Modifier.widthIn(max=660.dp).fillMaxWidth(.84f).padding(vertical=8.dp)
-            .background(controls,shape).border(1.dp,ink.copy(alpha=.1f),shape)
+        Row(Modifier.widthIn(max=660.dp).fillMaxWidth(if(compact).96f else .84f)
+            .glassForeground().onSizeChanged{composerHeight=it.height}.padding(vertical=8.dp)
+            .orubusPanel(shape).then(if(liquid)Modifier else Modifier.border(1.dp,ink.copy(alpha=.1f),shape))
             .padding(start=2.dp,end=8.dp,top=3.dp,bottom=3.dp),
             verticalAlignment=Alignment.CenterVertically) {
             if(plugin && enabled)Box{
@@ -558,7 +573,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                         AiTask.Web->"Search the web"
                         AiTask.See->"Ask about this photo"
                         else->"Ask Orubus"
-                    },color=ink.copy(.58f),fontSize=19.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    },color=ink.copy(if(liquid).76f else .58f),fontSize=if(compact)17.sp else 19.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     input()
                 }})
             val canTalk=plugin && draft.isBlank() && task==AiTask.Chat

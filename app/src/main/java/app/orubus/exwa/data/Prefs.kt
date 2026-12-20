@@ -249,6 +249,46 @@ class ExwaPrefs(private val context: Context) {
         }
     }
 
+    internal suspend fun offerReview(chat:String,id:String,answer:String,ai:Boolean):Boolean{
+        require(id.isNotBlank() && answer.length in 1..500)
+        var saved=false
+        context.dataStore.edit {data->
+            val json=org.json.JSONObject(data[K.options]?:"{}")
+            val o=Options(json.toString())
+            if(data[K.linked]!=true || !o.on("respond",chat) || !o.on("reviewReplies",chat) ||
+                o.concealed(chat) || o.quiet(chat) || o.get("lastInbound",chat)!=id ||
+                o.on("autoAi",chat)!=ai || (ai && (data[K.aiEnabled]==false || data[K.aiReplies]!=true)))return@edit
+            val pending=org.json.JSONObject().put("id",id).put("answer",answer).put("ai",ai)
+                .put("at",System.currentTimeMillis())
+            json.put("$chat|reviewDraft",pending.toString())
+            data[K.options]=json.toString()
+            saved=true
+        }
+        return saved
+    }
+
+    internal suspend fun takeReview(chat:String,raw:String,accept:Boolean):String?{
+        var result:String?=null
+        context.dataStore.edit {data->
+            val opts=Options(data[K.options]?:"{}")
+            if(raw.isEmpty() || opts.get("reviewDraft",chat)!=raw)return@edit
+            val candidate=org.json.JSONObject(raw)
+            val ai=candidate.optBoolean("ai")
+            if(accept && data[K.linked]==true && opts.on("respond",chat) && opts.on("reviewReplies",chat) &&
+                opts.get("lastInbound",chat)==candidate.optString("id") && !opts.quiet(chat) && !opts.concealed(chat) &&
+                System.currentTimeMillis()-candidate.optLong("at") in 0..86_400_000L &&
+                (!ai || (data[K.aiEnabled]!=false && data[K.aiReplies]==true))){
+                result=candidate.optString("answer").takeIf{it.length in 1..500}
+            }
+            val json=org.json.JSONObject(data[K.options]?:"{}")
+            json.remove("$chat|reviewDraft")
+            json.put("$chat|replyResult",if(result!=null)"Added to composer" else "Suggestion dismissed")
+            data[K.options]=json.toString()
+            if(ai)recordAccess(data,if(result!=null)"Moved to composer for review" else "Reply dismissed")
+        }
+        return result
+    }
+
     suspend fun stageReply(chat:String,text:String):Boolean {
         if(text.isBlank())return false
         var saved=false
@@ -328,6 +368,7 @@ class ExwaPrefs(private val context: Context) {
         context.storeFor(profile.number).edit { v ->
             check(matches(profile,v) && (!allow || v[K.aiEnabled]!=false))
             if(v[K.aiReplies]!=allow){
+                if(!allow)clearReviewSuggestions(v)
                 v[K.aiReplies]=allow
                 recordAccess(v,if(allow)"AI replies authorized" else "Permission revoked")
             }
@@ -337,6 +378,7 @@ class ExwaPrefs(private val context: Context) {
     suspend fun authorizeReplies(allow: Boolean) {
         context.dataStore.edit {
             check(!allow || (it[K.linked] == true && it[K.aiEnabled] != false))
+            if(!allow)clearReviewSuggestions(it)
             it[K.aiReplies] = allow
             recordAccess(it, if (allow) "AI replies authorized" else "Permission revoked")
         }
@@ -347,10 +389,18 @@ class ExwaPrefs(private val context: Context) {
     val aiEnabled = safeData.map { it[K.aiEnabled] ?: true }
     val wallpaper = safeData.map { it[K.wallpaper] ?: "Default" }
     val syncSummary = safeData.map { it[K.syncSummary] ?: "" }
+    private fun clearReviewSuggestions(data:MutablePreferences){
+        val json=org.json.JSONObject(data[K.options]?:"{}")
+        json.keys().asSequence().filter{it.endsWith("|reviewDraft")}.toList().forEach{key->
+            if(runCatching{org.json.JSONObject(json.getString(key)).optBoolean("ai")}.getOrDefault(true))json.remove(key)
+        }
+        data[K.options]=json.toString()
+    }
     suspend fun setAiEnabled(enabled: Boolean) {
         edit {
             it[K.aiEnabled] = enabled
             if (!enabled && it[K.aiReplies] == true) {
+                clearReviewSuggestions(it)
                 it.remove(K.aiReplies)
                 recordAccess(it,"AI disabled · permission revoked")
             }

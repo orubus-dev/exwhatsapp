@@ -217,7 +217,7 @@ class FeatureStore(context: Context) {
         RunLog(it.optString("id"), it.optString("wf"), it.optLong("at"), it.optBoolean("ok"), it.optString("detail"))
     }
 
-    fun logRun(workflow: String, ok: Boolean, detail: String) {
+    fun logRun(workflow: String, ok: Boolean, detail: String) = synchronized(logLock) {
         val list = logs().toMutableList()
         list.add(0, RunLog("L-${System.currentTimeMillis()}", workflow, System.currentTimeMillis(), ok, detail))
         saveList("runlogs", list.take(200)) {
@@ -227,23 +227,10 @@ class FeatureStore(context: Context) {
     }
 
     /** Evaluate the workflows against an incoming message; returns actions. */
-    fun evaluate(workflows: List<Workflow>, chatId: String, body: String): List<Pair<Workflow, Boolean>> {
-        val nowMin = (System.currentTimeMillis() / 60000L % 1440L).toInt()
-        return workflows.filter { it.enabled }.map { wf ->
-            val hit = when (wf.trigger) {
-                "keyword" -> body.contains(wf.condition, ignoreCase = true)
-                "contact" -> chatId.contains(wf.condition, ignoreCase = true)
-                "schedule" -> {
-                    val parts = wf.condition.split("-")
-                    val from = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
-                    val to = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 1440
-                    if (from <= to) nowMin in from until to else nowMin >= from || nowMin < to
-                }
-                "message" -> true
-                else -> false
-            }
-            wf to hit
-        }.filter { it.second }
+    fun evaluate(workflows:List<Workflow>,chatId:String,body:String,kind:String="text"):List<Pair<Workflow,Boolean>>{
+        val time=WorkflowPolicy.now()
+        return workflows.asSequence().take(48).filter{WorkflowPolicy.matches(it,chatId,body,kind,time)}
+            .map{it to true}.toList()
     }
 
     // ---------------- scheduled privacy profiles ----------------
@@ -394,6 +381,7 @@ class FeatureStore(context: Context) {
     }
 
     companion object {
+        private val logLock=Any()
         fun fmtTime(ms: Long): String =
             SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(java.util.Date(ms))
 

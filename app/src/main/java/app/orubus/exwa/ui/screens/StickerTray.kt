@@ -11,6 +11,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
@@ -52,9 +56,44 @@ private fun NewSticker(bytes:ByteArray,close:()->Unit){
     StickerEditor(Message("new","",true,0,"","image"),bytes,close)
 }
 
+// Observe the original down without consuming swipes, taps on the author or list scrolling.
+private class FingerAnchor(var point:IntOffset=IntOffset.Zero)
+private fun Modifier.stickerAnchor(anchor:FingerAnchor)=pointerInput(anchor){
+    awaitEachGesture{
+        val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+        anchor.point=IntOffset(down.position.x.toInt(),down.position.y.toInt())
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun StickerBubble(m:Message,more:()->Unit,forward:(()->Unit)?,content:@Composable ()->Unit){
+    var manage by remember(m.id){mutableStateOf(false)}
+    var menu by remember(m.id){mutableStateOf(false)}
+    val anchor=remember(m.id){FingerAnchor()}
+    Box(Modifier.stickerAnchor(anchor).combinedClickable(
+        onClick={manage=true},onDoubleClick=more,onLongClickLabel="Sticker actions",onLongClick={menu=true}
+    )){
+        content()
+        if(menu)Box(Modifier.absoluteOffset{anchor.point}){
+            StickerActions(m,messageActions=more,share=forward){menu=false}
+        }
+    }
+    if(manage)StickerActions(m){manage=false}
+}
+
+private suspend fun forgetSticker(ctx:android.content.Context,prefs:ExwaPrefs,hash:String){
+    withContext(Dispatchers.IO){
+        StickerPack.removeLocal(folder(ctx),hash)
+        prefs.saveOption("star","","sticker:"+hash)
+        prefs.saveOption("pack","","sticker:"+hash)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=false,close:()->Unit){
+internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=false,
+    messageActions:(()->Unit)?=null,share:(()->Unit)?=null,close:()->Unit){
     val ctx=LocalContext.current
     val p=LocalPal.current
     val prefs=remember{ExwaPrefs(ctx)}
@@ -62,6 +101,8 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
     val scope=rememberCoroutineScope()
     var failed by remember{mutableStateOf(false)}
     var editing by remember{mutableStateOf(false)}
+    var selecting by remember{mutableStateOf(false)}
+    var removing by remember{mutableStateOf(false)}
     var naming by remember{mutableStateOf(false)}
     var viewing by remember{mutableStateOf(false)}
     var custom by remember{mutableStateOf<ByteArray?>(null)}
@@ -69,7 +110,13 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
     val bytes by produceState<ByteArray?>(initial,m.id){
         if(initial==null)value=runCatching{StickerMedia.mediaBytes(ctx,m)}.onFailure{failed=true}.getOrNull()
     }
-    val id=remember(bytes){bytes?.let{StickerPack.id(it)}?:""}
+    val id by key(bytes){produceState(""){
+        val image=bytes?:return@produceState
+        value=withContext(Dispatchers.Default){StickerPack.id(image)}
+    }}
+    val saved by key(id){produceState(false){
+        if(id.isNotBlank())value=withContext(Dispatchers.IO){id in StickerPack.index(folder(ctx))}
+    }}
     val key="sticker:"+id
     val favorite=options?.on("star",key)==true
     val pack=options?.get("pack",key).orEmpty()
@@ -94,7 +141,7 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
         saving=true
         scope.launch{
             try{
-                withContext(Dispatchers.IO){StickerPack.save(folder(ctx),image)}
+                if(value.isNotBlank())withContext(Dispatchers.IO){StickerPack.save(folder(ctx),image)}
                 prefs.saveOption(field,value,key)
                 ctx.notice(if(value.isBlank())"Removed" else "Saved")
                 close()
@@ -103,11 +150,61 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
         }
     }
     if(editing){StickerEditor(m,bytes,close);return}
+    if(removing){
+        AlertDialog(onDismissRequest={removing=false},title={Text("Remove saved sticker?")},
+            text={Text("This removes the sticker from your library, favorites and pack on this device. Chat messages and exported copies stay intact.")},
+            confirmButton={TextButton(enabled=!saving,onClick={
+                saving=true
+                scope.launch{
+                    try{forgetSticker(ctx,prefs,id);close()}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){ctx.notice("Couldn’t remove sticker")}
+                    finally{saving=false}
+                }
+            }){Text("Remove")}},dismissButton={TextButton(onClick={removing=false}){Text("Cancel")}})
+        return
+    }
+    if(selecting){
+        ModalBottomSheet(onDismissRequest=close,containerColor=p.bg,contentColor=p.text,
+            sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
+            StickerShelf(m.chatId,{},close,browse=true,initialSelection=id)
+        }
+        return
+    }
     custom?.let{NewSticker(it,close);return}
     if(naming)AlertDialog(onDismissRequest={naming=false},title={Text("Sticker pack")},text={
         OutlinedTextField(name,{name=it.take(36)},singleLine=true,label={Text("Pack name")})
     },confirmButton={TextButton(enabled=name.isNotBlank() && name.trim()!=pack && !saving,onClick={change("pack",name.trim())}){Text("Save")}},
         dismissButton={TextButton(onClick={if(pack.isBlank())naming=false else change("pack","")}){Text(if(pack.isBlank())"Cancel" else "Remove from pack")}})
+    if(messageActions!=null){
+        if(naming)return
+        val available=id.isNotBlank() && options!=null && !saving
+        DropdownMenu(expanded=true,onDismissRequest=close){
+            if(failed)DropdownMenuItem(enabled=false,text={Text("Sticker unavailable")},onClick={})
+            else if(!available)LinearProgressIndicator(Modifier.width(176.dp))
+            DropdownMenuItem(enabled=available,text={Text("Edit")},onClick={editing=true})
+            DropdownMenuItem(enabled=available,text={Text(if(favorite)"Remove from Favorites" else "Add to Favorites")},
+                onClick={change("star",if(favorite)"" else "true")})
+            DropdownMenuItem(enabled=available,text={Text(if(pack.isBlank())"Add to sticker pack" else "Change sticker pack")},onClick={naming=true})
+            if(share!=null)DropdownMenuItem(text={Text("Forward")},onClick={close();share()})
+            DropdownMenuItem(enabled=available,text={Text("Save to device")},onClick={deviceCopy.launch("sticker-"+System.currentTimeMillis()+".webp")})
+            DropdownMenuItem(enabled=available,text={Text(if(saved)"Select multiple" else "Save and select multiple")},onClick={
+                val image=bytes?:return@DropdownMenuItem
+                saving=true
+                scope.launch{
+                    try{
+                        withContext(Dispatchers.IO){StickerPack.save(folder(ctx),image)}
+                        selecting=true
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){ctx.notice("Couldn’t open sticker collection")}
+                    finally{saving=false}
+                }
+            })
+            DropdownMenuItem(text={Text("Message actions")},onClick={close();messageActions()})
+            if(saved)DropdownMenuItem(enabled=available,text={Text("Remove saved sticker",color=MaterialTheme.colorScheme.error)},onClick={removing=true})
+        }
+        return
+    }
     ModalBottomSheet(onDismissRequest=close,containerColor=p.bg,contentColor=p.text,
         sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp)){
         if(viewing){
@@ -132,7 +229,7 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
                 "Save to device" to Icons.Default.Download)
             actions.forEachIndexed{i,(label,icon)->
                 if(i==4 && inPack)return@forEachIndexed
-                val enabled=(i==3 || i==4 || bytes!=null && options!=null) && !saving
+                val enabled=(i==3 || i==4 || id.isNotBlank() && options!=null) && !saving
                 Row(Modifier.fillMaxWidth().heightIn(min=62.dp).clickable(enabled=enabled){
                     when(i){
                         0->change("star",if(favorite)"" else "true")
@@ -155,7 +252,7 @@ private val emojiChoices=listOf("😀","😃","😄","😁","😆","😅","😂"
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialPack:String="",browse:Boolean=false){
+internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialPack:String="",browse:Boolean=false,initialSelection:String=""){
     val ctx=LocalContext.current
     val p=LocalPal.current
     val scope=rememberCoroutineScope()
@@ -176,6 +273,8 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
     var selected by remember{mutableStateOf<Pair<Message,ByteArray>?>(null)}
     val create=creator{custom=it}
     val batch=remember{mutableStateMapOf<String,File>()}
+    var seed by remember(initialSelection){mutableStateOf(initialSelection)}
+    androidx.activity.compose.BackHandler(enabled=batch.isNotEmpty() && !busy){batch.clear()}
     var remove by remember{mutableStateOf(false)}
     var forwarding by remember{mutableStateOf(false)}
     var version by remember{mutableIntStateOf(0)}
@@ -200,25 +299,41 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
         confirmButton={TextButton(onClick={
             remove=false
             batchAction{hash,_->
-                StickerPack.removeLocal(folder(ctx),hash)
-                prefs.saveOption("star","","sticker:"+hash)
-                prefs.saveOption("pack","","sticker:"+hash)
+                forgetSticker(ctx,prefs,hash)
             }
         }){Text("Remove")}},dismissButton={TextButton(onClick={remove=false}){Text("Cancel")}})
-    if(forwarding)Audience({forwarding=false},"Send "+batch.size+" sticker(s)"){ids->
-        forwarding=false
-        batchAction{hash,file->
-            for(id in ids){
-                val info=JSONObject().put("kind","sticker").put("mime","image/webp").put("text","").put("stagedHash",hash)
-                val staged=Uploads.fresh(ctx,info)
+    var packDialog by remember{mutableStateOf(false)}
+    if(packDialog){
+        var title by remember{mutableStateOf("")}
+        AlertDialog(onDismissRequest={packDialog=false},title={Text("Change sticker pack")},text={
+            Column{
+                OutlinedTextField(title,{title=it.take(36)},singleLine=true,label={Text("Pack name")})
+                if(batch.keys.any{options?.get("pack","sticker:"+it)?.isNotBlank()==true})
+                    TextButton(onClick={packDialog=false;batchAction{hash,_->prefs.saveOption("pack","","sticker:"+hash)}}){Text("Remove from pack")}
+            }
+        },confirmButton={TextButton(enabled=title.isNotBlank(),onClick={
+            val value=title.trim()
+            packDialog=false
+            batchAction{hash,_->prefs.saveOption("pack",value,"sticker:"+hash)}
+        }){Text("Save")}},dismissButton={TextButton(onClick={packDialog=false}){Text("Cancel")}})
+    }
+    var singleFile by remember{mutableStateOf<File?>(null)}
+    val deviceSave=rememberDeviceSave("image/webp"){target->
+        val file=singleFile
+        singleFile=null
+        if(file!=null && target!=null && !busy){
+            busy=true
+            scope.launch{
                 try{
-                    file.inputStream().use{input->staged.outputStream().use{input.copyTo(it,65536)}}
-                    Uploads.checkRoom(staged,staged.length())
-                    Uploads.queue(ctx,id,info)
-                }catch(e:Exception){staged.delete();throw e}
+                    withContext(Dispatchers.IO){target.write(ctx){output->file.inputStream().use{it.copyTo(output)}}}
+                    ctx.notice(target.result)
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){ctx.notice("Couldn’t save sticker")}
+                finally{busy=false}
             }
         }
     }
+    if(forwarding)ForwardStickers(batch.values.toList(),{forwarding=false},{forwarding=false;batch.clear()})
     val shown=remember{mutableMapOf<String,String>()}
     val redundant=remember{mutableStateMapOf<String,Boolean>()}
     val openGif=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
@@ -234,6 +349,10 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
         val vault=hidden?:return@LaunchedEffect
         if(custom!=null || selected!=null)return@LaunchedEffect
         files=withContext(Dispatchers.IO){StickerPack.index(folder(ctx))}
+        if(seed.isNotBlank()){
+            files[seed]?.let{batch[seed]=it}
+            seed=""
+        }
         suppressed=withContext(Dispatchers.IO){folder(ctx).listFiles().orEmpty().filter{it.extension=="removed"}.map{it.nameWithoutExtension}.toSet()}
         shown.clear()
         redundant.clear()
@@ -252,16 +371,7 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
                     val bytes=withContext(Dispatchers.IO){require(file.length()<=Runtime.getRuntime().maxMemory()/10);file.readBytes()}
                     selected=(m?:Message(file.name,to,true,0,"","sticker")) to bytes
                 }else{
-                    withContext(Dispatchers.IO){
-                        val info=JSONObject().put("mime","image/webp").put("kind","sticker").put("text","")
-                        val staged=Uploads.fresh(ctx,info)
-                        try{
-                            file.inputStream().use{input->staged.outputStream().use{input.copyTo(it,65536)}}
-                            Uploads.checkRoom(staged,staged.length())
-                            info.put("stagedHash",StickerPack.fileId(file))
-                            Uploads.queue(ctx,to,info)
-                        }catch(e:Exception){staged.delete();throw e}
-                    }
+                    withContext(Dispatchers.IO){forwardSticker(ctx,file,to)}
                     ctx.notice("Added to outbox")
                     close()
                 }
@@ -284,11 +394,21 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=25.dp,topEnd=25.dp)).background(p.bg)
         .navigationBarsPadding().then(if(search)Modifier.imePadding() else Modifier).height(if(browse)410.dp else height)){
         Box(Modifier.align(Alignment.CenterHorizontally).padding(top=8.dp,bottom=3.dp).size(32.dp,4.dp).background(p.textDim,CircleShape))
-        if(batch.isNotEmpty())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        if(batch.isNotEmpty())Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
             IconButton(enabled=!busy,onClick={batch.clear()}){Icon(Icons.Default.Close,"Cancel selection")}
-            Text(batch.size.toString(),Modifier.weight(1f),color=p.text)
-            IconButton(enabled=!busy,onClick={batchAction{hash,_->prefs.saveOption("star","true","sticker:"+hash)}}){Icon(Icons.Default.Star,"Add to Favorites")}
+            Text(batch.size.toString(),Modifier.padding(horizontal=8.dp),color=p.text)
+            val allFavorite=batch.keys.all{options?.on("star","sticker:"+it)==true}
+            IconButton(enabled=!busy,onClick={batchAction{hash,_->prefs.saveOption("star",if(allFavorite)"" else "true","sticker:"+hash)}}){
+                Icon(if(allFavorite)Icons.Default.StarBorder else Icons.Default.Star,if(allFavorite)"Remove from Favorites" else "Add to Favorites")
+            }
             IconButton(enabled=!busy,onClick={forwarding=true}){Icon(Icons.Default.Forward,"Forward selection")}
+            IconButton(enabled=!busy,onClick={packDialog=true}){Icon(Icons.Default.LibraryAdd,"Change sticker pack")}
+            if(android.os.Build.VERSION.SDK_INT>=29)IconButton(enabled=!busy,onClick={
+                batchAction{hash,file->
+                    val target=DeviceFile("sticker-"+hash.take(16)+".webp","image/webp")
+                    target.write(ctx){output->file.inputStream().use{it.copyTo(output)}}
+                }
+            }){Icon(Icons.Default.Download,"Save selection to Downloads")}
             IconButton(enabled=!busy,onClick={remove=true}){Icon(Icons.Default.Delete,"Remove from this device")}
         }else Row(Modifier.fillMaxWidth().heightIn(min=46.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick={search=!search;query="";tab=2}){Icon(if(search)Icons.Default.Close else Icons.Default.Search,"Search stickers",tint=p.text)}
@@ -327,17 +447,19 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
                 }
                 items(local.entries.toList(),key={it.key}){(hash,file)->
                     var menu by remember(hash){mutableStateOf(false)}
+                    val anchor=remember(hash){FingerAnchor()}
                     fun toggle(){
                         if(hash in batch)batch.remove(hash)
                         else if(batch.size<30)batch[hash]=file else ctx.notice("Select up to 30 stickers")
                     }
                     Box(Modifier.aspectRatio(1f)){
                         coil.compose.AsyncImage(file,if(manage)"Manage sticker" else "Saved sticker",
-                            Modifier.fillMaxSize().combinedClickable(enabled=!busy,
+                            Modifier.fillMaxSize().stickerAnchor(anchor).combinedClickable(enabled=!busy,
                                 onClick={if(batch.isNotEmpty())toggle() else pick(file,null,false)},
                                 onLongClick={if(batch.isEmpty())menu=true else toggle()}).padding(4.dp))
                         if(hash in batch)Icon(Icons.Default.CheckCircle,"Selected",Modifier.align(Alignment.TopEnd)
                             .background(p.bg,CircleShape),tint=MaterialTheme.colorScheme.primary)
+                        Box(Modifier.absoluteOffset{anchor.point}){
                         DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                             val star=options?.on("star","sticker:"+hash)==true
                             fun choose(){menu=false;batch[hash]=file}
@@ -345,9 +467,13 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
                                 choose();batchAction{k,_->prefs.saveOption("star",if(star)"" else "true","sticker:"+k)}
                             })
                             DropdownMenuItem(text={Text("Edit or change pack")},onClick={menu=false;pick(file,null,true)})
+                            DropdownMenuItem(text={Text("Save to device")},onClick={
+                                menu=false;singleFile=file;deviceSave.launch("sticker-"+hash.take(16)+".webp")
+                            })
                             DropdownMenuItem(text={Text("Forward")},onClick={choose();forwarding=true})
                             DropdownMenuItem(text={Text("Select multiple")},onClick={choose()})
                             DropdownMenuItem(text={Text("Remove from this device",color=MaterialTheme.colorScheme.error)},onClick={choose();remove=true})
+                        }
                         }
                     }
                 }

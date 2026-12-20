@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -105,7 +107,10 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                     pages.distinctBy{it.storyKey()}
                 }
                 failed=false
-            }.onFailure { if(it is kotlinx.coroutines.CancellationException)throw it else failed=true }
+            }.onFailure {
+                currentCoroutineContext().ensureActive()
+                failed=true
+            }
             loading = false
         }
         reload()
@@ -115,10 +120,14 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         }
         CoreBus.events.collect { ev ->
             when (ev.optString("event")) {
-                "message.new", "history.progress","message.update" -> {
-                    if (ev.optJSONObject("data")?.optString("chatId")=="status@broadcast" || ev.optJSONObject("data")?.optString("kind") == "status" ||
-                        ev.optString("event") == "history.progress"
-                    ) reload()
+                "socket.opened","history.progress"->reload()
+                "message.new","message.update" -> {
+                    val data=ev.optJSONObject("data") ?:return@collect
+                    val id=data.optString("id")
+                    val statusTarget=statuses.any{it.id==id}
+                    if(statusTarget && data.has("reactions") && !data.has("deleted")){
+                        statuses=statuses.map{if(it.id==id)it.copy(reactions=data.optString("reactions")) else it}
+                    }else if(statusTarget || data.optString("chatId")=="status@broadcast" || data.optString("kind")=="status")reload()
                 }
             }
         }
