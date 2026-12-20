@@ -1,6 +1,9 @@
 package app.orubus.exwa.call
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.util.AtomicFile
 import android.util.Base64
 import app.orubus.exwa.Accounts
@@ -21,6 +24,28 @@ internal data class CallWire(val kind:String,val id:String,val video:Boolean,val
     companion object {
         const val PREFIX="exwa call · Open exwa to connect\nEXWA1."
         fun direct(jid:String)=Regex("[0-9]{1,20}@(lid|s\\.whatsapp\\.net)").matches(jid)
+        // A chat addressed by phone may answer under a linked id. Accept only
+        // the exact account-local mapping received from the server, never a
+        // manually associated number, display name or phone suffix.
+        suspend fun samePeer(ctx:Context,expected:String,sender:String):Boolean {
+            if(!direct(expected) || !direct(sender))return false
+            if(expected==sender)return true
+            if(expected.endsWith("@lid")==sender.endsWith("@lid"))return false
+            val lid=if(expected.endsWith("@lid"))expected else sender
+            val phone=if(expected==lid)sender else expected
+            if(!phone.matches(Regex("[1-9][0-9]{6,14}@s\\.whatsapp\\.net")))return false
+            return withContext(Dispatchers.IO){
+                runCatching {
+                    val path=Accounts.files(ctx).resolve("exwa.db").path
+                    val flags=SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+                    SQLiteDatabase.openDatabase(path,null,flags){}.use { db ->
+                        db.rawQuery("SELECT v FROM prefs WHERE k=? LIMIT 2",arrayOf("number:"+lid)).use { c ->
+                            c.moveToFirst() && c.getString(0)==phone && !c.moveToNext()
+                        }
+                    }
+                }.getOrDefault(false)
+            }
+        }
         fun decode(text:String):CallWire?=runCatching {
             require(text.length in 50..16000 && text.startsWith(PREFIX))
             val bytes=Base64.decode(text.removePrefix(PREFIX),Base64.URL_SAFE or Base64.NO_WRAP)
@@ -85,8 +110,11 @@ internal object CallInbox {
         val p=JSONObject(f.readText())
         p.takeIf{ System.currentTimeMillis()-it.optLong("time") in -15000L..75000L }
     }.getOrNull()
+    fun silence(ctx:Context,id:String) {
+        runCatching { ctx.getSystemService(android.app.NotificationManager::class.java)?.cancel(Accounts.scoped("rtc-"+id),2) }
+    }
     fun dismiss(ctx:Context,id:String) {
-        if(load(ctx)?.optString("call")==id)file(ctx).delete()
-        ctx.getSystemService(android.app.NotificationManager::class.java)?.cancel(Accounts.scoped("rtc-"+id),2)
+        runCatching { if(load(ctx)?.optString("call")==id)file(ctx).delete() }
+        silence(ctx,id)
     }
 }

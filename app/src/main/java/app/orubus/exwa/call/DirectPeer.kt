@@ -1,6 +1,7 @@
 package app.orubus.exwa.call
 
 import android.content.Context
+import app.orubus.exwa.engine.CrashNet
 import kotlinx.coroutines.*
 import org.webrtc.*
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,7 +35,32 @@ internal class DirectPeer(
     private var cam:CameraVideoCapturer?=null
     private var helper:SurfaceTextureHelper?=null
     private var egl:EglBase?=null
-    val context get()=requireNotNull(egl).eglBaseContext
+    private val context get()=requireNotNull(egl).eglBaseContext
+    private val sinks=mutableMapOf<SurfaceViewRenderer,VideoTrack>()
+    private var capturing=false
+
+    // Dialog disposal and the peer's DisposableEffect have independent lifetimes.
+    // Drain sinks before disposing JNI tracks or releasing their shared EGL context.
+    fun attach(view:SurfaceViewRenderer,track:VideoTrack,self:Boolean):Boolean {
+        if(closed.get())return false
+        return try {
+            view.init(context,null)
+            view.setMirror(self)
+            view.setZOrderMediaOverlay(self)
+            sinks[view]=track
+            track.addSink(view)
+            true
+        } catch(e:RuntimeException) {
+            CrashNet.recordFailure("Call video surface",e)
+            if(view in sinks)detach(view) else runCatching{view.release()}
+            false
+        }
+    }
+    fun detach(view:SurfaceViewRenderer) {
+        val track=sinks.remove(view) ?: return
+        runCatching{track.removeSink(view)}.onFailure{CrashNet.recordFailure("Call video detach",it)}
+        runCatching{view.release()}.onFailure{CrashNet.recordFailure("Call video release",it)}
+    }
     private val closed=AtomicBoolean()
     private val collected=CompletableDeferred<Unit>()
     private val handler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -55,6 +81,7 @@ internal class DirectPeer(
             handler.post {if(!closed.get()) state(s)}
         }
         override fun onAddTrack(r:RtpReceiver,streams:Array<MediaStream>){
+            if(closed.get())return
             val track=r.track() as? VideoTrack ?:return
             handler.post {if(!closed.get())onRemote(track)}
         }
@@ -114,6 +141,7 @@ internal class DirectPeer(
                 helper=SurfaceTextureHelper.create("ExwaCapture",context)
                 capture.initialize(requireNotNull(helper),ctx.applicationContext,source.capturerObserver)
                 capture.startCapture(640,480,24)
+                capturing=true
             } else source.capturerObserver.onCapturerStarted(true)
             val track=f.createVideoTrack("camera",source)
             local=track
@@ -161,14 +189,26 @@ internal class DirectPeer(
         full
     }
 
-    fun muted(value:Boolean){mic?.setEnabled(!value)}
-    fun camera(value:Boolean){
+    fun muted(value:Boolean){
         if(closed.get())return
+        val track=mic ?:return
+        runCatching {check(track.setEnabled(!value))}.onFailure{
+            CrashNet.recordFailure("Call microphone",it)
+            observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)
+        }
+    }
+    fun camera(value:Boolean){
+        if(closed.get() || value==capturing)return
+        val capture=cam ?: return
         runCatching {
-            if(value) cam?.startCapture(640,480,24)
+            if(value)capture.startCapture(640,480,24)
+            capturing=value
             local?.setEnabled(value)
-            if(!value)cam?.stopCapture()
-        }.onFailure {observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)}
+            if(!value)capture.stopCapture()
+        }.onFailure {
+            CrashNet.recordFailure("Call camera",it)
+            observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)
+        }
     }
     fun flip(){
         if(closed.get())return
@@ -185,7 +225,11 @@ internal class DirectPeer(
         val audioTrack=mic
         local=null
         mic=null
-        runCatching {cam?.stopCapture()}
+        runCatching {audioTrack?.setEnabled(false)}
+        runCatching {videoTrack?.setEnabled(false)}
+        sinks.keys.toList().forEach(::detach)
+        if(capturing)runCatching {cam?.stopCapture()}
+        capturing=false
         runCatching {cam?.dispose()}
         runCatching {helper?.dispose()}
         runCatching {peer?.dispose()}
@@ -196,6 +240,12 @@ internal class DirectPeer(
         runCatching {factory?.dispose()}
         runCatching {egl?.release()}
         peer=null
+        helper=null
+        cam=null
+        videoSource=null
+        audioSource=null
+        factory=null
+        egl=null
     }
 
     internal fun testFrame() {

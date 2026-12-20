@@ -21,6 +21,7 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- always-on ex engine -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -95,6 +96,9 @@
             android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|fontScale" android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Exwa.Starting"/>
         <activity android:name=".SecondPlayer" android:exported="false" android:process=":account2"
             android:supportsPictureInPicture="true" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"/>
+        <service android:name=".call.ActiveCallService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="microphone"/>
+        <service android:name=".call.ActiveCallService2" android:exported="false" android:stopWithTask="true" android:process=":account2" android:foregroundServiceType="microphone"/>
+        <service android:name=".call.ActiveCallService3" android:exported="false" android:stopWithTask="true" android:process=":account3" android:foregroundServiceType="microphone"/>
         <service android:name=".ui.screens.NotePlayback" android:exported="false" android:foregroundServiceType="mediaPlayback"/>
         <service android:name=".ui.screens.NotePlayback2" android:exported="false" android:process=":account2" android:foregroundServiceType="mediaPlayback"/>
         <service android:name=".ui.screens.NotePlayback3" android:exported="false" android:process=":account3" android:foregroundServiceType="mediaPlayback"/>
