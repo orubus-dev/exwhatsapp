@@ -31,7 +31,7 @@ internal fun duckTrusted(uri:Uri):Boolean=uri.scheme=="https" &&
 
 // Each account's Activity runs in a separate process. Chromium must never
 // open another account's profile, even if initialisation has already failed.
-private object DuckProfile{
+internal object DuckProfile{
     val ready by lazy {
         Build.VERSION.SDK_INT>=28 && runCatching {
             WebView.setDataDirectorySuffix("duck_slot_"+Accounts.slot)

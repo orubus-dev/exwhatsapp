@@ -52,6 +52,20 @@ class FeatureStore(context: Context) {
         val data=JSONObject().put("owner",owner).put("turns",array)
         check(prefs.edit().putString("guestHistory",data.toString()).commit())
     }
+    internal fun assistantSettings(owner:String):List<String>{
+        val data=JSONObject(prefs.getString("assistantSettings","{}")?:"{}")
+        if(owner.isBlank() || data.optString("owner")!=owner)return List(4){""}
+        val entries=data.optJSONArray("entries")
+        return List(4){entries?.optString(it).orEmpty()}
+    }
+    internal fun configureAssistant(owner:String,entries:List<String>){
+        require(owner.isNotBlank() && entries.size==4 && entries.all{it.length<=1200})
+        if(entries.all{it.isBlank()})forgetAssistant()
+        else check(prefs.edit().putString("assistantSettings",JSONObject().put("owner",owner)
+            .put("entries",JSONArray(entries)).toString()).commit())
+    }
+    internal fun forgetAssistant(){check(prefs.edit().remove("assistantSettings").commit())}
+
     internal fun forgetGuestHistory(){check(prefs.edit().remove("guestHistory").commit())}
 
     // ---------------- reminders ----------------

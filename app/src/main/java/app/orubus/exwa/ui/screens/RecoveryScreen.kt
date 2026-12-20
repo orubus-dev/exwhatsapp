@@ -54,7 +54,7 @@ fun RecoveryScreen(back:(()->Unit)?=null) {
                 val activity=requireNotNull(ctx.exwaActivity())
                 val requested=refreshSession(ctx.applicationContext,plain)
                 ensureActive()
-                if(!requested) android.widget.Toast.makeText(ctx,"Engine is still starting. Reconnection will retry.",1).show()
+                if(!requested) android.widget.Toast.makeText(ctx,"Engine is still starting. Reconnection will retry.",android.widget.Toast.LENGTH_LONG).show()
                 CrashNet.retryStartup()
                 activity.recreate()
             } catch(e:Exception) {

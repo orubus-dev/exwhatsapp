@@ -581,7 +581,7 @@ open class ClipPlayer:ComponentActivity() {
     override fun onPictureInPictureModeChanged(on:Boolean,config:android.content.res.Configuration){
         super.onPictureInPictureModeChanged(on,config)
         controls?.useController=!on
-        bar?.visibility=if(on)8 else 0
+        bar?.visibility=if(on)android.view.View.GONE else android.view.View.VISIBLE
     }
 }
 

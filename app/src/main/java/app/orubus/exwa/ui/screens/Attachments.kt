@@ -637,7 +637,7 @@ internal fun RecentPhotos(gallery:Boolean=false,existing:List<Uri> = emptyList()
             if(video){
                 val thumbnail by produceState<android.graphics.Bitmap?>(null,uri){
                     value=withContext(Dispatchers.IO){runCatching{
-                        if(level>=29)ctx.contentResolver.loadThumbnail(uri,android.util.Size(300,300),null)
+                        if(android.os.Build.VERSION.SDK_INT>=29)ctx.contentResolver.loadThumbnail(uri,android.util.Size(300,300),null)
                         else android.provider.MediaStore.Video.Thumbnails.getThumbnail(ctx.contentResolver,
                             android.content.ContentUris.parseId(uri),android.provider.MediaStore.Video.Thumbnails.MINI_KIND,null)
                     }.getOrNull()}

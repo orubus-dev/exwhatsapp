@@ -339,6 +339,8 @@ class ExwaPrefs(private val context: Context) {
     suspend fun setLinked(v: Boolean, phone: String = "") {
         if(!v)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
             runCatching{app.orubus.exwa.features.FeatureStore(context).forgetGuestHistory()}
+            runCatching{app.orubus.exwa.features.FeatureStore(context).forgetAssistant()}
+            context.getSharedPreferences(Accounts.scoped("reading_positions"),0).edit().clear().apply()
             StatusQueue(context).use{it.clear()};Outbox(context).use{it.clear()};context.cacheDir.resolve(Accounts.scoped("status_art")).deleteRecursively(); Accounts.files(context).resolve("stickers").deleteRecursively();context.cacheDir.resolve(Accounts.scoped("portraits")).deleteRecursively();context.cacheDir.resolve(Accounts.scoped("playback")).deleteRecursively()}
         edit {
             it[K.linked] = v

@@ -63,7 +63,9 @@ import kotlinx.coroutines.runBlocking
 class HistoryChecks : Instrumentation() {
     private var sampleMedia = false
     private var counts = false
+    private var aiChecks=false
     override fun onCreate(arguments: Bundle?) {
+        aiChecks=arguments?.getString("orubus")=="synthetic"
         super.onCreate(arguments)
         sampleMedia = arguments?.getString("sampleMedia") == "yes"
         counts = arguments?.getString("localCounts") == "yes"
@@ -676,6 +678,12 @@ class HistoryChecks : Instrumentation() {
             check(mentionText(marked64,emptyMap()){}.text=="Hello @Participant and @Participant!")
             check(mentionText(marked64.copy(meta="{}"),emptyMap()){}.text==wire64)
             out.putString("groupMentions","passed")
+            check(voicePrompt(listOf(" ", "  Hello  "))=="Hello")
+            check(voicePrompt(null)==null && voicePrompt(listOf("x".repeat(4001)))==null)
+            check(userInterrupted("The sky is blue.", "hold on"))
+            check(!userInterrupted("The sky is blue.", "sky is blue") && !userInterrupted("Hello", "hmm"))
+            check(spokenWords("**One**  two")=="One two")
+            out.putString("voiceTranscript","passed")
             val base=targetContext.packageName
             check(Accounts.slotOf(base,base)==1)
             for(i in 2..3) {
@@ -1342,9 +1350,78 @@ class HistoryChecks : Instrumentation() {
         } finally { SQLiteDatabase.deleteDatabase(file) }
     }
 
+    // Run without recording ambient sound or playing anything through the speaker.
+    private suspend fun voiceFixture(host:Activity,out:Bundle){
+        val started=kotlinx.coroutines.CompletableDeferred<Int>()
+        val tts=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){
+            if(android.speech.SpeechRecognizer.isRecognitionAvailable(host))out.putString("recognitionService","available")
+            android.speech.tts.TextToSpeech(host){started.complete(it)}
+        }
+        val file=java.io.File.createTempFile("voice-fixture",".wav",targetContext.cacheDir)
+        try{
+            check(kotlinx.coroutines.withTimeout(12000){started.await()}==android.speech.tts.TextToSpeech.SUCCESS)
+            tts.language=java.util.Locale.US
+            suspend fun render(text:String){
+                val done=kotlinx.coroutines.CompletableDeferred<Boolean>()
+                tts.setOnUtteranceProgressListener(object:android.speech.tts.UtteranceProgressListener(){
+                    override fun onStart(id:String?)=Unit
+                    override fun onDone(id:String?){done.complete(true)}
+                    override fun onError(id:String?){done.complete(false)}
+                })
+                check(tts.synthesizeToFile(text,Bundle(),file,"fixture")==android.speech.tts.TextToSpeech.SUCCESS)
+                check(kotlinx.coroutines.withTimeout(16000){done.await()} && file.length()>44)
+            }
+            render("What is the color of the sky on a clear sunny day?")
+            out.putString("synthesis","passed")
+            val recognized=OfflineSpeech.transcribe(targetContext,file)
+            check("sky" in recognized.lowercase())
+            out.putString("syntheticSpeech","passed")
+            val answer=OrubusPlugin.ask(host,AiTask.Chat,requireNotNull(voicePrompt(listOf(recognized))),
+                com.orubus.duckai.DuckModels.defaults.first().id,null)
+            check(answer.text.contains("blue",true))
+            render(spokenWords(answer.text).take(240))
+            out.putString("voiceRoundTrip","passed")
+        }finally{
+            tts.shutdown()
+            file.delete()
+        }
+    }
+
     override fun onStart() {
         val out = Bundle()
         try {
+            if(aiChecks){
+                check(targetContext.packageName.endsWith(".checks64"))
+                val host=startActivitySync(android.content.Intent(targetContext, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                runBlocking{
+                    try{
+                        voiceFixture(host,out)
+                    }catch(e:Exception){out.putString("voiceFixture",e.javaClass.simpleName)}
+                    val bitmap=android.graphics.Bitmap.createBitmap(192,192,android.graphics.Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(android.graphics.Color.RED)
+                    val output=java.io.ByteArrayOutputStream()
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,90,output)
+                    bitmap.recycle()
+                    for((job,question) in listOf(AiTask.Chat to "Reply with the single word ready",
+                        AiTask.See to "What is the dominant color? Reply with one word",
+                        AiTask.Create to "A simple blue ceramic cup on a white background")){
+                        try{
+                            val answer=OrubusPlugin.ask(host,job,question,com.orubus.duckai.DuckModels.defaults.first().id,
+                                if(job==AiTask.See)output.toByteArray() else null)
+                            val ok=when(job){
+                                AiTask.See->answer.text.contains("red",true)
+                                AiTask.Chat->answer.text.contains("ready",true)
+                                else->answer.image?.isNotEmpty()==true
+                            }
+                            out.putString(job.name,if(ok)"passed" else "unexpected response")
+                        }catch(e:Exception){out.putString(job.name,e.javaClass.simpleName)}
+                    }
+                }
+                runOnMainSync{host.finish()}
+                finish(Activity.RESULT_OK,out)
+                return
+            }
             if (!counts) runBlocking {
                 if(targetContext.packageName.endsWith(".checks64")){
                     val memory64=app.orubus.exwa.features.FeatureStore(targetContext)
@@ -1360,6 +1437,13 @@ class HistoryChecks : Instrumentation() {
                     }finally{memory64.forgetGuestHistory()}
                     check(memory64.guestHistory("fixtureA").isEmpty())
                     out.putString("guestHistory","passed")
+                    try{
+                        memory64.configureAssistant("A",listOf("Interviews","Brief","","Travel"))
+                        check("Travel" in assistantPrelude(memory64.assistantSettings("A")))
+                        check(assistantPrelude(memory64.assistantSettings("B")).isEmpty())
+                    }finally{memory64.forgetAssistant()}
+                    check(assistantPrelude(memory64.assistantSettings("A")).isEmpty())
+                    out.putString("assistantProfile","passed")
                     val settings=ExwaPrefs(targetContext)
                     val sentinel=targetContext.filesDir.resolve("refresh-sentinel")
                     sentinel.writeText("retained")
