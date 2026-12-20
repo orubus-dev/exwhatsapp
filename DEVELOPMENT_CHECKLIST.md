@@ -1,4 +1,8 @@
-# EXWA 0.3.26 · Lucent development checklist
+# EXWA 0.3.27 · Tide development checklist
+
+[Current implementation audit and prioritized tasks](IMPLEMENTATION_AUDIT.md)
+
+**Release test update** · The Android build passed lint with 0 errors and 56 warnings. The latest two isolated runs passed 138 checks each. The native voice provider rejected session setup with HTTP 400. Voice and Read Aloud remain blocked.
 
 The numbers map to the comprehensive brief and its Status addendum. Testing means a feature has an implementation with acceptance checks outstanding. Verified applies only to the exact check recorded. A passing build does not certify a provider connection.
 
@@ -22,11 +26,11 @@ Replaced destructive reset with refresh, reconnect, diagnostic export, nested cr
 
 ### 8. Voice and video calls · In progress
 
-**Modules**  DirectCallHost, DirectPeer, CallWire
+**Modules**  DirectCallHost, DirectPeer, ActiveCallService, CallWire
 
 - [x] Samsung fixture checks passed for `callMatching`.
 
-Emulator tests use a silent audio source. Physical device tests disable capture and check negotiation, synthetic video and call notifications separately. Audio focus, communication routing and an interruption guard protect capture. Still requires a real two-account test, Bluetooth and network handoff, background service support, and reproduction of the reported crash. Ordinary WhatsApp interoperability remains blocked.
+Emulator tests use a silent audio source. Physical device tests disable capture and check negotiation, synthetic video and call notifications separately. Audio focus, communication routing and an interruption guard protect capture. The per-account microphone service has notification hangup and camera pause. Still requires a real two-account test, Bluetooth and network handoff, background service endurance, and reproduction of the reported crash. Ordinary WhatsApp interoperability remains blocked.
 
 - [ ] Exercise incoming and outgoing voice and video, answer, decline, cancel, timestamps, mute, camera flip, speaker, Bluetooth, missed calls, history, reconnect, permission denial and foreground transitions.
 
@@ -36,7 +40,7 @@ Emulator tests use a silent audio source. Physical device tests disable capture 
 
 - [x] Samsung fixture checks passed for `protectedDecode`, `protectedSenderAliases`, `viewOnceStaging`.
 
-V1, V2 and extension envelopes, bounded upright image decoding on Android 9+, secure in-memory video and retry before ticket redemption. Test real sender delivery and orientation. Expired, consumed and missing tickets cannot be replayed.
+Long press Send on a plain draft to confirm a view-once photo card. Text is rendered into the image without a text caption. Long press a recorded voice note’s Send control for listen-once audio. Recipient compatibility still needs verification. V1, V2 and extension envelopes, bounded upright image decoding on Android 9+, secure in-memory video and retry before ticket redemption. Test real sender delivery and orientation. Expired, consumed and missing tickets cannot be replayed.
 
 - [ ] Open one fresh photo and one fresh video from a test sender once, retry an interrupted download, close and verify that no shared copy exists. Retained ordinary media follows its separate rules.
 
@@ -78,7 +82,7 @@ Prepare Downloads/EXWA on first foreground launch and again on return on Android
 
 - [x] Samsung fixture checks passed for `statusActivity`, `statusReplyPreview`, `statusReplyLayout`, `statusQueue`, `statusRetryIsolation`, `viewedGroups`, `storyPosition`.
 
-Expandable text and media captions, separate view, like and reaction counts, reply previews, retained text actions. Test live receipt delivery, like removal and expiry with another client. No deleted media export.
+Filters for each type of reported activity are in the eye panel menu. Status hearts target the original Status ID through messages.react. Expandable text and media captions, separate view, like and reaction counts, reply previews, retained text actions. Test live receipt delivery, like removal and expiry with another client. No deleted media export.
 
 - [ ] Activity by post with avatars, counts, names, timestamps, replies, reactions, and likes from protocol events. Check photo, text and video previews, expired replies, expandable text, and anchored Save, Forward, Select and Delete actions.
 
@@ -140,7 +144,7 @@ Resolve names and cached portraits, deduplicate, group and respect private previ
 
 - [x] Samsung fixture checks passed for `startup64`, `paging`.
 
-Prioritize ten chats, load the remaining rows, use local call records and display skeletons. Large account timing and memory profiling remain.
+The first ten chats bypass full contact matching. Remaining rows update asynchronously. Local calls and layout-specific loading placeholders cover incomplete lists. A Samsung fixture loaded ten of 2,000 indexed conversations in 10 ms. This query timing excludes app launch. Large account timing and memory profiling remain.
 
 - [ ] Measure time to first ten cached conversations, remaining background refresh, cache reuse, shimmer and memory on large lists.
 
@@ -160,7 +164,7 @@ Recipient search and confirmation, recent and group filtering. Verify partial fa
 
 - [x] Samsung fixture checks passed for `contacts`, `transferredContactsAndStickers`.
 
-Android contact insert with separate fields and country code. Registration lookup and new group/community flows remain.
+Android contact insert with separate fields and country code. Explicit registration checks require a primary device matching the exact number. An incomplete result stays unconfirmed. Live verification, new group, community and channel creation remain.
 
 - [ ] Test new chat, contact, group, community and channel creation. Check country codes, names, storage selection, authorized registration lookup and navigation.
 
@@ -204,7 +208,7 @@ Saved sticker context menu, selection, favorite, forwarding and removal. Hash ma
 
 - [x] Samsung fixture checks passed for `themeContrast`, `mediaContrast`, `keyboardFadeBounds`.
 
-The AGSL renderer now handles distinct window coordinates, menu geometry and glass surfaces in chat and call controls. Shared components cover 40 alerts, 14 dropdowns, six bottom sheets and the custom Orubus popup. Full-screen media and system windows keep their own semantics. Cross-device contrast, high font scales and GPU costs require further review.
+Liquid Glass removes opaque backings and lets scroll content pass under the dock. Android 13+ uses a refracting shader, Android 12 uses blur, and earlier devices use frosted surfaces. The AGSL renderer handles distinct window coordinates, menu geometry and glass surfaces in chat and call controls. Shared components cover 40 alerts, 14 dropdowns, six bottom sheets and the custom Orubus popup. Full-screen media and system windows keep their own semantics. Cross-device contrast, high font scales and GPU costs require further review.
 
 - [ ] Test menus over moving backdrops with blur, refraction, highlights, motion and contrast. Verify Material mode, reduced capability fallback and small screens.
 
@@ -224,17 +228,17 @@ The AGSL renderer now handles distinct window coordinates, menu geometry and gla
 
 **Modules**  session, api
 
-No verified supported Meta AI endpoint for this linked client. Requires an authorized integration and connection tests.
+Bot-addressed chats now show a read-only explanation. No verified supported Meta AI endpoint for this linked client. Requires an authorized integration and connection tests.
 
 - [ ] Check explicit errors for unsupported Meta AI conversations. Requires an authorized endpoint and supported message types.
 
 ### 20. Orubus AI integration · Testing
 
-**Modules**  OrubusScreen, DuckPage, OrubusPlugin, OrubusText
+**Modules**  OrubusScreen, OrubusActions, OrubusPlugin, OrubusLive, OrubusVoice, OrubusStudio
 
-- [x] Samsung fixture checks passed for `duckOrigins`, `guestHistory`, `orubusText`, `assistantDropBounds`.
+- [x] Samsung fixture checks passed for `voiceRelay`, `voiceTranscript`, `guestHistory`, `orubusText`, `assistantDropBounds`.
 
-The voice button opens the microphone-gated Duck.ai site. No Android speech synthesis on this path. Check live two-way audio, Bluetooth, interruption and server availability. Existing text streaming, image creation, photo input, regeneration and opt-in encrypted history need live regression. Multiple threads, extended files and full Markdown remain open.
+The Orubus screen now uses a native composer, prompt and response menus, separate dictation, animated image creation and an opt-in encrypted thread archive. Hold a message to copy, select or share text. The waveform opens the native voice controls. Check stream negotiation, audible playout, microphone, interruptions and headset routing separately.
 
 - [ ] Verify text streaming, code formatting, files, images, voice, retry, generation, response interruption, retained context and memory deletion on each account.
 
@@ -254,7 +258,7 @@ Drafts constrained to title, delay, recurrence, theme and notification. Unknown 
 
 - [x] Samsung fixture checks passed for `scheduledJobs`.
 
-Local one-time or recurring reminder and theme actions. Editing, pause, resume, delete, run now, history, account binding and rescheduling after unlock on reboot or package replacement. Android can delay alarms. Verify after reboot and Doze. No general scheduled messaging, server jobs or background media processing.
+Local one-time or recurring reminder and theme actions. Editing, pause, resume, delete, run now, history, account binding and rescheduling after unlock on reboot or package replacement. Android can delay alarms. Verify after reboot and Doze. One-time text scheduling is restricted to user-selected direct chats, with a separate review, account fingerprint check, privacy exclusions and a one-hour delivery window. The engine checks the block list at dispatch and rejects unconfirmed targets. Model output cannot select recipients. Verify live delivery. General server jobs, backups and background media processing remain open.
 
 - [ ] Exercise one-time, recurring and conditional actions, schedule edits, run now, pause, resume, history, failure notices and reboot handling. Distinguish local and server execution.
 
@@ -264,7 +268,7 @@ Local one-time or recurring reminder and theme actions. Editing, pause, resume, 
 
 - [x] Samsung fixture checks passed for `aiAccessGate`, `rules`.
 
-Per-account opt-in and revocation for existing server-assisted template rewrites. Only active profile details are shown. Switch to review another account. Existing per-chat rules remain saved. No general server delegation, account enrollment, categorization or scheduled replies without an authorized backend contract.
+Per-account opt-in and revocation for existing server-assisted template rewrites. Eligible profiles can be reviewed and changed independently in one screen. Identity matching and account locks gate access. A locked secondary profile must be opened separately. Availability of name and picture depends on the cached profile. Existing per-chat rules remain saved. No general server delegation, account enrollment, categorization or scheduled replies without an authorized backend contract.
 
 - [ ] Check account name, photo, access selection, save, revocation, per-chat approval and audit boundaries. Test rules, summaries, priority and scheduled replies with an authorized service.
 
@@ -272,21 +276,33 @@ Per-account opt-in and revocation for existing server-assisted template rewrites
 
 WhatsApp describes [encrypted peer and relay transport](https://engineering.fb.com/2023/11/08/security/whatsapp-calls-enhancing-security/). The [business calling integration](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/features-whatsapp-voice.html) requires business onboarding and recipient permission. No verified personal linked-device calling API is available to this build. The EXWA peer tests exercise its own signaling only.
 
-[Duck.ai voice chat](https://duckduckgo.com/duckduckgo-help-pages/duckai/is-duckai-voice-chat-private) runs on the provider page. The site handles speech and its own conversation context. The app never silently copies a private conversation into the page.
+The Orubus plugin negotiates a WebRTC audio stream through the provider relay. Voice and text are separate sessions. Voice never falls back to a web chat, bundled voice model or Android speech synthesis. The plugin still uses Chromium internally for regular SDK initialization.
 
 The [single-open behavior](https://about.fb.com/news/2021/08/view-once-photos-and-videos-on-whatsapp/) is kept for protected media. The Save action applies to eligible ordinary attachments only.
 
-## Build record
+## Tide verification
+
+- [x] Android debug app and isolated instrumentation compiled. Android lint reported zero errors and 56 warnings. Gradle found no JVM unit tests in the Android app.
+- [x] All 85 native tests passed, including the single-contact registration response and protected voice-note envelope. The live pairing test is excluded to preserve active links.
+- [x] Live text, generated artwork and a photo question passed on the Samsung using synthetic input. No personal chats or microphone audio were transmitted.
+- [x] The Duck plugin matched the locally built library and all 79 unit tests passed.
+- [x] In an isolated Samsung run, 138 checks passed including draft-to-photo conversion, single-use staging, unread restoration, edit metadata, scheduling, AI thread separation and call resource release. Silent peers negotiated audio and transferred synthetic video. This does not verify a two-phone call.
+- [x] The web chat entry point was removed. The Samsung fixture tests voice with microphone permission denied, recording disabled and speaker output disabled.
+- [ ] Verify a spoken conversation with consent, including microphone and audible output on a second device.
+- [ ] Verify real calls between separate devices and receiving-client behavior for one-use audio, photo cards, Status likes, replies and scheduled messages. Reproduce the original calling crash on the affected device if it persists.
+- [ ] Personal WhatsApp calls have no implemented interoperable signaling path. Business voice onboarding does not cover personal linked-account voice or video calls.
+
+## Previous build record · Lucent 0.3.26
 
 The [native changes](https://github.com/orubus-dev/exwhatsapp/commit/7a5284ef4cda511ad07c9fabeb630e7a95739a8b) and [Android changes](https://github.com/orubus-dev/exwhatsapp/commit/1195adf0cdef38e5b436264f7110cc1c5c2c8e58) are separate commits. APK SHA-256 is `63a77631fd8b6ac9135958ebbf4dc0c38cb8f0510c9823dee49d53a929918e14`.
 
 - [x] The Lab APK is signed with the existing Lab certificate. ZIP integrity and all three bundled native binaries match the local build. The 191 source and asset files in the fixture matched the normal build tree.
 - [x] Rust passed 83 tests. The live pairing test was intentionally left out to avoid disturbing linked sessions.
 - [x] The bundled Duck library matched the locally built archive. All 79 release unit tests passed.
-- [x] Android assembly and lint passed with zero errors and 57 warnings. The app JVM test task has no sources.
+- [x] Android assembly and lint passed with zero errors and 56 warnings. The app JVM test task has no sources.
 - [x] 131 named Samsung instrumentation checks passed in the isolated package. The test installation has no linked accounts.
 - [x] Two capture-disabled peers negotiated audio and exchanged generated video frames on the Samsung. The test included incoming notification routing and teardown. No microphone, camera, Bluetooth, speaker, remote contacts or cross-network calls were used. Android emulator startup failed on this Mac, so its silent audio RTP test remains pending.
-- [x] The glass alert, dropdown and sheet laid out on the Samsung. No shader compilation error was logged. The secure window prevented a screenshot comparison. The trusted Duck.ai page and its enabled voice chat control were detected on the final test. A previous cold load exceeded the first test window. Live speech was not sent.
+- [x] The glass alert, dropdown and sheet laid out on the Samsung. No shader compilation error was logged. The secure window prevented a screenshot comparison.
 - [x] The existing Lab installation was updated in place from version 65 to 66. Verified APK digest, unchanged linked account markers, both database file identities and the selected account. Both engine processes started. No startup crash appeared in the check interval. The temporary test packages were removed.
 - [x] Downloads/EXWA existed after launch with no setup files left behind. The directory already existed on this device, so creation on a clean phone still needs a separate check.
 - [ ] Recheck on another phone, at larger font scales, during account switches, on slow links and after a reboot. Inspect live calls, Status reactions, single-use media and voice replies on recipient devices before production release.
