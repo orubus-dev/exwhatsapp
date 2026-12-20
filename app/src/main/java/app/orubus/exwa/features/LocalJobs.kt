@@ -63,7 +63,7 @@ internal data class LocalJob(
 
 internal object LocalJobs {
     private val lock = Mutex()
-    private const val tick = "app.orubus.exwa.LOCAL_JOBS"
+    internal const val tick = "app.orubus.exwa.LOCAL_JOBS"
 
     private fun arm(ctx: Context, jobs: List<LocalJob>) {
         val alarms = requireNotNull(ctx.getSystemService(AlarmManager::class.java))
@@ -134,6 +134,10 @@ internal object LocalJobs {
 
 open class JobReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, LocalJobs.tick -> Unit
+            else -> return
+        }
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
