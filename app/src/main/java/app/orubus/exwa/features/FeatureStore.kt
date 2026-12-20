@@ -34,6 +34,26 @@ class FeatureStore(context: Context) {
         )
     }
 
+    // One encrypted, bounded conversation per linked slot. Never store guest cookies.
+    internal fun guestHistory(owner:String):List<Pair<Boolean,String>>{
+        if(owner.isBlank())return emptyList()
+        val data=JSONObject(prefs.getString("guestHistory","{}")?:"{}")
+        if(data.optString("owner")!=owner)return emptyList()
+        val turns=data.getJSONArray("turns")
+        return List(turns.length().coerceAtMost(60)){index->
+            val entry=turns.getJSONObject(index)
+            entry.getBoolean("mine") to entry.getString("body")
+        }
+    }
+    internal fun saveGuestHistory(owner:String,turns:List<Pair<Boolean,String>>){
+        require(owner.isNotBlank())
+        val array=JSONArray()
+        turns.takeLast(60).forEach{(mine,value)->array.put(JSONObject().put("mine",mine).put("body",value.take(16000)))}
+        val data=JSONObject().put("owner",owner).put("turns",array)
+        check(prefs.edit().putString("guestHistory",data.toString()).commit())
+    }
+    internal fun forgetGuestHistory(){check(prefs.edit().remove("guestHistory").commit())}
+
     // ---------------- reminders ----------------
     data class Reminder(val id: String, val chatId: String, val text: String, val atMs: Long, val done: Boolean)
 

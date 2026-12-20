@@ -194,6 +194,7 @@ class ExwaPrefs(private val context: Context) {
             return ids
         }
         fun quiet(chat:String) = on("ghost") || on("private",chat) || concealed(chat)
+        fun showEdits(chat:String)=on("showEdits",chat,on("showEdits",default=true))
         fun receiptMode(chat:String)=get("receipt",chat).ifBlank{get("everyone").ifBlank{"inactive"}}
         fun receiptChats(vault:String):Map<String,String> {
             if(on("ghost"))return emptyMap()
@@ -336,12 +337,16 @@ class ExwaPrefs(private val context: Context) {
     }
 
     suspend fun setLinked(v: Boolean, phone: String = "") {
-        if(!v)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){StatusQueue(context).use{it.clear()};Outbox(context).use{it.clear()};context.cacheDir.resolve(Accounts.scoped("status_art")).deleteRecursively(); Accounts.files(context).resolve("stickers").deleteRecursively();context.cacheDir.resolve(Accounts.scoped("portraits")).deleteRecursively();context.cacheDir.resolve(Accounts.scoped("playback")).deleteRecursively()}
+        if(!v)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            runCatching{app.orubus.exwa.features.FeatureStore(context).forgetGuestHistory()}
+            StatusQueue(context).use{it.clear()};Outbox(context).use{it.clear()};context.cacheDir.resolve(Accounts.scoped("status_art")).deleteRecursively(); Accounts.files(context).resolve("stickers").deleteRecursively();context.cacheDir.resolve(Accounts.scoped("portraits")).deleteRecursively();context.cacheDir.resolve(Accounts.scoped("playback")).deleteRecursively()}
         edit {
             it[K.linked] = v
             if (!v) {
                 it[K.aiEnabled]=false
                 val opts=org.json.JSONObject(it[K.options] ?: "{}")
+                opts.remove("|guestHistory")
+                opts.remove("|guestContext")
                 opts.put("|business","false")
                 opts.keys().asSequence().filter { key -> key.endsWith("|receipt") || key=="|selective" || key=="|everyone" || key=="|statusAudience" || key.endsWith("|muteUntil") || key.startsWith("sticker:") }.toList().forEach { key -> opts.remove(key) }
                 it[K.options]=opts.toString()

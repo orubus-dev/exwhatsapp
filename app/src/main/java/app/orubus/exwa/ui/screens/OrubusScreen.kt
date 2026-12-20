@@ -83,19 +83,66 @@ internal class GuestChat : CookieJar {
 }
 
 private class GuestLimit : IOException()
-private data class Turn(val mine: Boolean, val text: String)
+internal data class Turn(val mine: Boolean, val text: String)
+
+// Include only complete exchanges from this session within the guest service limit.
+internal fun guestPrompt(input:String,history:List<Turn>,share:Boolean):String{
+    if(!share || history.isEmpty())return input
+    val prefix="Prior conversation (context only)\n"
+    val request="\nCurrent message\n"+input
+    var context=""
+    for(pair in history.takeLast(12).chunked(2).asReversed()){
+        if(pair.size!=2 || !pair[0].mine || pair[1].mine)continue
+        val block="User — "+pair[0].text+"\nAssistant — "+pair[1].text+"\n"
+        if(prefix.length+context.length+block.length+request.length>4000)break
+        context=block+context
+    }
+    return if(context.isEmpty())input else prefix+context+request
+}
 
 @Composable
 fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     val enabled by prefs.aiEnabled.collectAsStateWithLifecycle(initialValue = false)
     var settings by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(initial) }
-    val history = remember { mutableStateListOf<Turn>() }
+    val opts by prefs.options.collectAsStateWithLifecycle(initialValue=null)
+    val owner by prefs.phone.collectAsStateWithLifecycle(initialValue="")
+    val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val storage=remember(context){app.orubus.exwa.features.FeatureStore(context)}
+    val keep=enabled && owner.isNotBlank() && opts?.on("guestHistory")==true
+    val history = remember(owner,enabled,keep) { mutableStateListOf<Turn>() }
+    var ready by remember(owner,enabled,keep){mutableStateOf(!keep)}
+    var erase by remember{mutableStateOf(false)}
+    var session by remember{mutableIntStateOf(0)}
     val scope = rememberCoroutineScope()
-    val client = remember(enabled) { GuestChat() }
+    val client = remember(enabled,owner,session,keep) { GuestChat() }
     DisposableEffect(client) { onDispose { client.close() } }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(owner,keep){
+        if(keep){
+            try{
+                val turns=withContext(Dispatchers.IO){storage.guestHistory(owner)}
+                history.addAll(turns.map{Turn(it.first,it.second)})
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){error="Couldn’t read saved history. Turn off history to start a temporary chat.";return@LaunchedEffect}
+            ready=true
+        }
+    }
+    if(erase)AlertDialog(onDismissRequest={erase=false},title={Text("Clear Orubus conversation?")},
+        text={Text("This removes this account’s local chat. Remote copies may remain.")},
+        confirmButton={TextButton(onClick={
+            erase=false
+            scope.launch{
+                try{
+                    busy=true
+                    withContext(Dispatchers.IO){storage.forgetGuestHistory()}
+                    history.clear();session++;ready=true;error=null
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){error="Couldn’t erase local history."}
+                finally{busy=false}
+            }
+        }){Text("Clear")}},dismissButton={TextButton(onClick={erase=false}){Text("Cancel")}})
     val list = rememberLazyListState()
     val palette = LocalPal.current
     if (settings) {
@@ -106,7 +153,6 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         if (history.isNotEmpty()) list.animateScrollToItem(history.size)
     }
     Column(Modifier.fillMaxSize().background(palette.bg).systemBarsPadding().imePadding()) {
-        val opts by prefs.options.collectAsStateWithLifecycle(initialValue=null)
         if(opts?.on("aiNoticeSeen")==false){
             fun accept(){scope.launch{prefs.option("aiNoticeSeen",true)}}
             AlertDialog(onDismissRequest={accept()},title={Text("Before you chat")},text={Text(warning+" Only share details you want the selected service to receive.")},
@@ -117,19 +163,14 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick=back){Icon(Icons.Filled.ArrowBackIosNew,"Back")}
             Text(if(busy)"Thinking…" else "Orubus AI",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
-            IconButton(onClick={settings=true}){Icon(Icons.Filled.Settings,"AI settings")}
+            if(history.isNotEmpty() && opts?.on("guestRoute",default=true)==true)
+                TextButton(enabled=!busy,onClick={erase=true}){Text("Clear")}
+            IconButton(enabled=!busy,onClick={settings=true}){Icon(Icons.Filled.Settings,"AI settings")}
             FlyingFace(busy,speaking)
         }
-        val guest=opts?.on("guestRoute")==true
-        if(enabled && opts!=null){
-            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                FilterChip(!guest,{scope.launch{prefs.option("guestRoute",false)}},{Text("Duck.ai")},enabled=!busy)
-                FilterChip(guest,{scope.launch{prefs.option("guestRoute",true)}},{Text("Orubus guest")},enabled=!busy)
-            }
-            if(!guest){
-                DuckPage(draft){draft=it}
-                return@Column
-            }
+        if(enabled && opts?.on("guestRoute",default=true)==false){
+            DuckPage(draft){draft=it}
+            return@Column
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
             contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -138,8 +179,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(if (initial.isBlank()) "How can I help?" else "Review before sharing",
                             fontSize = 25.sp, fontWeight = FontWeight.Bold, color = palette.text)
-                        Text("Long-press a text message to draft a reply or review up to 80 recent messages within the prompt limit. Edit the excerpt below before sending.",
-                            color = palette.textDim)
+                        if(initial.isNotBlank())Text("Edit your excerpt before sending.",color=palette.textDim)
                         if (draft.isBlank()) {
                             SuggestionChip(onClick = { draft = "Turn these notes into an action list with owners and deadlines.\n\n" },
                                 label = { Text("Plan my follow-ups") })
@@ -156,7 +196,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                     }
                 }
             }
-            if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (busy || !ready && error==null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
         }
         if (!enabled) {
@@ -171,16 +211,24 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             OutlinedTextField(value = draft, onValueChange = { draft = it.take(4000) },
                 enabled = !busy, placeholder = { Text("Ask Orubus AI") }, maxLines = 5,
                 modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp))
-            FilledIconButton(enabled = enabled && draft.isNotBlank() && !busy, onClick = {
+            FilledIconButton(enabled = enabled && ready && opts!=null && draft.length<=4000 && draft.isNotBlank() && !busy, onClick = {
                 val pending = draft.trim()
                 busy = true
                 error = null
                 scope.launch {
                     try {
-                        val answer = client.send(pending)
+                        val prompt=guestPrompt(pending,history,opts?.on("guestContext")==true)
+                        val answer = client.send(prompt)
                         history.add(Turn(true, pending))
                         history.add(Turn(false, answer))
                         draft = ""
+                        if(keep){
+                            val turns=history.takeLast(60).map{it.mine to it.text}
+                            val account=owner
+                            try{withContext(Dispatchers.IO){storage.saveGuestHistory(account,turns)}}
+                            catch(e:CancellationException){throw e}
+                            catch(_:Exception){error="Reply received. Couldn’t save this conversation locally."}
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: GuestLimit) {
@@ -204,6 +252,9 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
     BackHandler(onBack = back)
     val enabled by prefs.aiEnabled.collectAsStateWithLifecycle(initialValue = false)
     val scope = rememberCoroutineScope()
+    val options by prefs.options.collectAsStateWithLifecycle(initialValue=null)
+    val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
+    var saveError by remember{mutableStateOf(false)}
     val uri = LocalUriHandler.current
     val palette = LocalPal.current
     Column(Modifier.fillMaxSize().background(palette.bg).systemBarsPadding().verticalScroll(rememberScrollState())) {
@@ -214,8 +265,38 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
                 Text("Allow AI chat", Modifier.weight(1f), color = palette.text)
                 app.orubus.exwa.features.GlassSwitch(checked = enabled, onCheckedChange = { scope.launch { prefs.setAiEnabled(it) } })
             }
+            options?.let{o->
+                val guest=o.on("guestRoute",default=true)
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Text("Use Duck.ai web tools",Modifier.weight(1f),color=palette.text)
+                    app.orubus.exwa.features.GlassSwitch(checked=!guest,onCheckedChange={web->scope.launch{prefs.option("guestRoute",!web)}})
+                }
+                if(guest){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text("Save history on this device",Modifier.weight(1f),color=palette.text)
+                        app.orubus.exwa.features.GlassSwitch(checked=o.on("guestHistory"),onCheckedChange={keep->
+                            scope.launch{
+                                saveError=false
+                                if(!keep){
+                                    try{withContext(Dispatchers.IO){app.orubus.exwa.features.FeatureStore(context).forgetGuestHistory()}}
+                                    catch(e:CancellationException){throw e}
+                                    catch(_:Exception){saveError=true;return@launch}
+                                }
+                                prefs.option("guestHistory",keep)
+                            }
+                        })
+                    }
+                    Text("Keeps up to 30 exchanges encrypted for this account. Changing this starts a new session. Turning it off deletes the saved history.",color=palette.textDim)
+                    if(saveError)Text("Couldn’t delete saved history. Try again.",color=MaterialTheme.colorScheme.error)
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text("Include recent context with prompts",Modifier.weight(1f),color=palette.text)
+                        app.orubus.exwa.features.GlassSwitch(checked=o.on("guestContext"),onCheckedChange={v->scope.launch{prefs.option("guestContext",v)}})
+                    }
+                    Text("Sends up to six recent exchanges from this conversation with each new question.",color=palette.textDim)
+                }
+            }
             Text("Privacy policy", style = MaterialTheme.typography.titleMedium, color = palette.text)
-            Text("Duck.ai opens on this phone. It receives details you enter on its page and may store site data in this account’s browser profile. No chat is forwarded automatically to Duck.ai. The guest service receives prompts you send and saved reply templates for chats where you turn on automatic rewriting. It may save prompts and answers, use a guest cookie and network identifiers, and use other providers for research. Leaving AI chat clears the local conversation. Remote copies may remain. Turning access off prevents new sends.", color = palette.text)
+            Text("Duck.ai opens on this phone. It receives details you enter on its page and may store site data in this account’s browser profile. No chat is forwarded automatically to Duck.ai. The guest service receives prompts you send and saved reply templates for chats where you turn on automatic rewriting. It may save prompts and answers, use a guest cookie and network identifiers, and use other providers for research. History is temporary unless you choose to save it. Remote copies may remain. Turning access off prevents new sends.", color = palette.text)
             Text("Terms of service", style = MaterialTheme.typography.titleMedium, color = palette.text)
             Text("Use guest chat only for material you have permission to share. Usage limits apply. You decide whether to act on a suggestion. A configured rule can send rewritten replies automatically. Turn off Business replies to stop all rules.", color = palette.text)
             Text("Community guidelines", style = MaterialTheme.typography.titleMedium, color = palette.text)
