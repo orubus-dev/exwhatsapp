@@ -1,6 +1,20 @@
-# EXWA 0.3.27 · Tide development checklist
+# EXWA 0.3.28 · Prismwave development checklist
 
-[Current implementation audit and prioritized tasks](IMPLEMENTATION_AUDIT.md)
+[Current review of sections 2–23, including pending acceptance tests](PRISMWAVE.md)
+
+- [x] Search and open captioned documents, render two PDF pages and exclude deleted and single-use files.
+- [x] Check layer placement and export, forwarding retry boundaries, Status updates and a 2,200-message bookmark.
+- [x] Verify isolated Samsung tests, local RTC peers, live glass rendering, build and lint.
+- [ ] Complete a real two-phone call and verify Bluetooth and background handoff.
+- [ ] Verify incoming single-use media and Status interactions across live devices.
+- [ ] Resolve voice session rejection and verify inbound audio. Check provider support for personal calling, bot messaging and creation operations.
+- [ ] Extend approved local rules to managed server workflows. Review the remaining acceptance criteria in PRISMWAVE.md.
+
+## Earlier release history
+
+## EXWA 0.3.27 · Tide development checklist
+
+[Tide implementation audit and prioritized tasks](IMPLEMENTATION_AUDIT.md)
 
 **Release test update** · The Android build passed lint with 0 errors and 56 warnings. The latest two isolated runs passed 138 checks each. The native voice provider rejected session setup with HTTP 400. Voice and Read Aloud remain blocked.
 
