@@ -70,7 +70,7 @@ object Accounts {
     }
     fun current(ctx:Context)=read(ctx,"active").toIntOrNull()?.takeIf{it in range}?:1
     fun activate(ctx:Context)=write(ctx,"active",slot.toString())
-    private fun hash(phone:String)=java.security.MessageDigest.getInstance("SHA-256")
+    internal fun hash(phone:String)=java.security.MessageDigest.getInstance("SHA-256")
         .digest(phone.filter{it in '0'..'9'}.toByteArray()).joinToString(""){"%02x".format(it)}
     fun publish(ctx:Context,phone:String,linked:Boolean) {
         val digits=phone.filter{it in '0'..'9'}

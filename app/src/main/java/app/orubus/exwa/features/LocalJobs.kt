@@ -26,12 +26,20 @@ internal data class LocalJob(
     val theme: String = "",
     val notifyUser: Boolean = true,
     val enabled: Boolean = true,
-    val last: String = ""
+    val last: String = "",
+    val recipient: String = "",
+    val body: String = ""
 ) {
     init {
         require(title.isNotBlank() && title.length <= 100 && title.none { it.isISOControl() })
         require(due > 0 && (every == 0 || every in 15..525600))
-        require(theme in listOf("", "dark", "light", "system") && (notifyUser || theme.isNotEmpty()))
+        require(theme in listOf("", "dark", "light", "system") && (notifyUser || theme.isNotEmpty() || recipient.isNotEmpty()))
+        if (recipient.isEmpty()) require(body.isEmpty())
+        else {
+            require(app.orubus.exwa.call.CallWire.direct(recipient))
+            require(body.isNotBlank() && body.length <= 2000 && every == 0)
+            require(!body.contains('\u0000') && app.orubus.exwa.call.CallWire.decode(body) == null)
+        }
     }
 
     fun after(now: Long): LocalJob {
@@ -44,10 +52,12 @@ internal data class LocalJob(
     fun encode() = JSONObject().put("id", id).put("title", title).put("due", due)
         .put("every", every).put("theme", theme).put("notify", notifyUser)
         .put("enabled", enabled).put("last", last)
+        .put("recipient", recipient).put("body", body)
 
     companion object {
         fun decode(o: JSONObject) = LocalJob(o.getString("id"), o.getString("title"), o.getLong("due"),
-            o.getInt("every"), o.getString("theme"), o.getBoolean("notify"), o.getBoolean("enabled"), o.getString("last"))
+            o.getInt("every"), o.getString("theme"), o.getBoolean("notify"), o.getBoolean("enabled"), o.getString("last"),
+            o.optString("recipient"), o.optString("body"))
 
         fun proposal(text: String, now: Long): LocalJob {
             require(text.length <= 1024)
@@ -91,6 +101,7 @@ internal object LocalJobs {
             val store = FeatureStore(ctx.applicationContext)
             val old = store.jobs(owner)
             var jobs = change(old)
+            require(manual == null || jobs.none { it.id == manual && it.recipient.isNotEmpty() })
             require(jobs.size <= 24 && jobs.distinctBy { it.id }.size == jobs.size)
             val now = System.currentTimeMillis()
             val due = jobs.filter { if (manual != null) it.id == manual else fire && it.enabled && it.due <= now }
@@ -115,15 +126,21 @@ internal object LocalJobs {
                             ?.importance != NotificationManager.IMPORTANCE_NONE)
                         NotificationEngine.post(ctx, job.id, "EXWA reminder", job.title, NotificationEngine.CH_SYSTEM)
                     }
-                    "Completed"
+                    if (job.recipient.isNotEmpty()) {
+                        check(now - job.due in 0..3_600_000L)
+                        app.orubus.exwa.data.Outbox.enqueue(ctx, "messages.send",
+                            JSONObject().put("to", job.recipient).put("text", job.body)
+                                .put("_scheduledUntil", job.due + 3_600_000L), owner)
+                        "Queued · check chat for delivery"
+                    } else "Completed"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     NotificationEngine.post(ctx, "failed-"+job.id, "Automation failed",
                         "Check Automations and notification permissions", NotificationEngine.CH_SYSTEM)
-                    "Failed · check permissions"
+                    if(job.recipient.isEmpty()) "Failed · check permissions" else "Failed · check time, account and permissions"
                 }
-                store.logRun(job.title, result == "Completed", result)
+                store.logRun(job.title, !result.startsWith("Failed"), result)
                 jobs = jobs.map { if (it.id == job.id) it.copy(last = result + " · " + FeatureStore.fmtTime(now)) else it }
                 store.saveJobs(owner, jobs)
             }

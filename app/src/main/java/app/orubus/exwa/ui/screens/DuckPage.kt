@@ -41,8 +41,22 @@ internal object DuckProfile{
     }
 }
 
+// Activate only the visible voice-chat control on the trusted provider page.
+// Never accept a permission, submit a prompt or start dictation from this script.
+internal const val START_DUCK_VOICE="""(() => {
+  if (!['https://duck.ai','https://duckduckgo.com','https://www.duckduckgo.com'].includes(location.origin)) return false;
+  const buttons = Array.from(document.querySelectorAll('button')).filter(b => {
+    const label = (b.getAttribute('aria-label') || b.title || b.innerText || '').trim();
+    return /^(?:start |open |enter |use |switch to )?(?:a )?voice (?:chat|mode)(?: with Duck\.ai)?[. !]*$/i.test(label) &&
+      !b.disabled && b.getAttribute('aria-disabled')!=='true' && b.getBoundingClientRect().width>0;
+  });
+  if(buttons.length!==1) return false;
+  buttons[0].click();
+  return true;
+})()"""
+
 @Composable
-internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},change:(String)->Unit){
+internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},onVoiceStep:(String)->Unit={},change:(String)->Unit){
     val context=LocalContext.current
     var opened by remember(voiceCall){mutableStateOf(voiceCall)}
     fun close(){ if(voiceCall)endCall() else opened=false }
@@ -81,7 +95,10 @@ internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},c
         }
     }
     var pending by remember{mutableStateOf<PermissionRequest?>(null)}
-    var mic by remember{mutableStateOf(false)}
+    var mic by remember(reload){mutableStateOf(false)}
+    var started by remember(reload){mutableStateOf(false)}
+    var manual by remember(reload){mutableStateOf(false)}
+    var onboarding by remember(reload){mutableStateOf(false)}
     var resumed by remember{mutableStateOf(true)}
     var permissionGranted by remember{mutableStateOf(false)}
     var linkedView by remember{mutableStateOf<WebView?>(null)}
@@ -93,7 +110,10 @@ internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},c
         if(allow && resumed && current!=null && duckTrusted(current) && duckTrusted(request.origin) && request.origin.encodedAuthority==current.encodedAuthority){
             mic=true
             request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-        }else request.deny()
+        }else {
+            request.deny()
+            manual=true
+        }
     }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
         if(granted && !resumed && pending!=null)permissionGranted=true else decide(granted)
@@ -122,6 +142,41 @@ internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},c
         }
         return
     }
+    LaunchedEffect(view,voiceCall,loading,resumed){
+        if(!voiceCall || !resumed || loading || started || manual)return@LaunchedEffect
+        repeat(18){
+            if(!resumed || started || pending!=null || linkedView!==view)return@LaunchedEffect
+            val uri=view.url?.let(Uri::parse)
+            if(uri!=null && duckTrusted(uri)){
+                val action=kotlinx.coroutines.CompletableDeferred<Boolean>()
+                view.evaluateJavascript(START_DUCK_VOICE){action.complete(it=="true")}
+                if(kotlinx.coroutines.withTimeoutOrNull(1200L){action.await()}==true){
+                    started=true
+                    onVoiceStep("activated")
+                    return@LaunchedEffect
+                }
+            }
+            kotlinx.coroutines.delay(450)
+        }
+        manual=true
+    }
+    LaunchedEffect(view,started,resumed,mic,loading){
+        if(!voiceCall || !resumed || !started || loading || mic)return@LaunchedEffect
+        repeat(30){
+            kotlinx.coroutines.delay(1000)
+            val uri=view.url?.let(Uri::parse)
+            if(uri==null || !duckTrusted(uri) || linkedView!==view)return@LaunchedEffect
+            val visible=kotlinx.coroutines.CompletableDeferred<Boolean>()
+            view.evaluateJavascript("""Array.from(document.querySelectorAll("button")).some(b=>
+                b.getBoundingClientRect().width>0 && /agree and continue|agree & continue|^agree$/i.test(b.innerText.trim()))"""){
+                visible.complete(it=="true")
+            }
+            val previous=onboarding
+            onboarding=kotlinx.coroutines.withTimeoutOrNull(1000L){visible.await()}==true
+            if(!previous && onboarding)onVoiceStep("consent")
+            if(previous && !onboarding)return@LaunchedEffect
+        }
+    }
     DisposableEffect(view){
         linkedView=view
         onDispose{
@@ -134,6 +189,14 @@ internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},c
         }
     }
     Column(Modifier.fillMaxSize()){
+        if(voiceCall && !loading && !mic && pending==null){
+            Text(when{
+                manual->"Choose Voice chat below to start."
+                onboarding->"Review Duck.ai’s terms below to start voice chat."
+                started->"Continue in the voice panel below."
+                else->"Opening voice chat…"
+            },Modifier.padding(horizontal=16.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
+        }
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(loading && slow && !mic){
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
@@ -145,6 +208,7 @@ internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},c
             view.apply{
                 settings.apply{
                     javaScriptEnabled=true
+                    mediaPlaybackRequiresUserGesture=!voiceCall
                     domStorageEnabled=true
                     allowContentAccess=false
                     allowFileAccess=false
@@ -157,18 +221,28 @@ internal fun DuckPage(draft:String,voiceCall:Boolean=false,endCall:()->Unit={},c
                         req.isForMainFrame && !duckTrusted(req.url)
                     override fun onPageStarted(v:WebView,url:String,icon:android.graphics.Bitmap?){
                         if(!duckTrusted(Uri.parse(url))){v.stopLoading();failed=true}
+                        if(mic){v.stopLoading();close();return}
                         loading=true
                     }
                     override fun onPageFinished(v:WebView,url:String){loading=false}
                     override fun onReceivedError(v:WebView,req:WebResourceRequest,e:WebResourceError){
                         if(req.isForMainFrame)failed=true
                     }
-                    override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean{failed=true;return true}
+                    override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean{
+                        pending=null
+                        mic=false
+                        permissionGranted=false
+                        failed=true
+                        return true
+                    }
                 }
                 webChromeClient=object:WebChromeClient(){
                     override fun onPermissionRequest(request:PermissionRequest){
                         if(resumed && pending==null && duckTrusted(request.origin) &&
-                            request.resources.toList()==listOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))pending=request
+                            request.resources.toList()==listOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)){
+                            pending=request
+                            if(voiceCall)onVoiceStep("permission")
+                        }
                         else request.deny()
                     }
                     override fun onPermissionRequestCanceled(request:PermissionRequest){if(pending===request){pending=null;permissionGranted=false}}

@@ -136,12 +136,30 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
     suspend fun dispatch(job:Job,send:suspend(String,JSONObject)->JSONObject):Boolean{
         if(!change(job,"sending"))return true
         val claimed=job.copy(state="sending")
-        val result=runCatching {send(job.method,JSONObject(job.payload))}.getOrNull()
+        val payload=runCatching{JSONObject(job.payload)}.getOrNull()
+        if(payload==null){change(claimed,"failed");return true}
+        val result=if(payload.has("_scheduledUntil")){
+            val eligible=runCatching {
+                val chat=payload.getString("to")
+                val prefs=ExwaPrefs(context)
+                val opts=prefs.options.first()
+                val hidden=org.json.JSONArray(prefs.vaultChats.first())
+                check(job.method=="messages.send" && app.orubus.exwa.call.CallWire.direct(chat))
+                check(System.currentTimeMillis()<=payload.getLong("_scheduledUntil"))
+                check(!opts.concealed(chat) && !opts.on("private",chat))
+                check((0 until hidden.length()).none{HistoryReader.base(hidden.getString(it))==HistoryReader.base(chat)})
+                val report=send("blocklist.get",JSONObject().put("chatId",chat))
+                report.optBoolean("ok") && !report.getJSONObject("result").getBoolean("blocked")
+            }.getOrDefault(false)
+            payload.remove("_scheduledUntil")
+            if(!eligible)JSONObject().put("error","Schedule rejected")
+            else runCatching{send(job.method,payload)}.getOrNull()
+        } else runCatching {send(job.method,payload)}.getOrNull()
         if(result?.optBoolean("ok")==true && !result.optJSONObject("result")?.optString("id").isNullOrBlank()){
             acknowledge(claimed,result.getJSONObject("result").getString("id"))
         }else change(claimed,when(result?.optString("error")){
             "Offline"->"queued"
-            "File changed","Check storage space","Message rejected","Invalid file","Missing file","Unsupported file","Unknown target","Media upload failed","Missing primary device","Not allowed to send to this group"->"failed"
+            "Schedule rejected","File changed","Check storage space","Message rejected","Invalid file","Missing file","Unsupported file","Unknown target","Media upload failed","Missing primary device","Not allowed to send to this group"->"failed"
             else->"unconfirmed"
         })
         return result?.optString("error")!="Offline"
@@ -173,10 +191,11 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
         fun notifyReady(ctx:Context)=QueueSignal.CHAT.notifyReady(ctx)
         fun file(ctx:Context,p:JSONObject):File?=p.optString("file").takeIf{it.matches(Regex("[a-f0-9]{32}"))}
             ?.let{Accounts.files(ctx).resolve("media/outbox/"+it)}
-        suspend fun enqueue(ctx:Context,method:String,p:JSONObject)=withContext(Dispatchers.IO){
+        suspend fun enqueue(ctx:Context,method:String,p:JSONObject,expectedOwner:String?=null)=withContext(Dispatchers.IO){
             val prefs=ExwaPrefs(ctx)
             check(prefs.linked.first())
             val number=prefs.phone.first().substringBefore('@').substringBefore(':').filter{it.isDigit()}
+            if(expectedOwner!=null)check(Accounts.hash(number)==expectedOwner)
             if(method!="messages.react" && !p.optBoolean("once")){
                 val ttl=prefs.options.first().get("expiration",p.optString("to")).toIntOrNull()
                 if(ttl!=null)p.put("expiration",ttl)

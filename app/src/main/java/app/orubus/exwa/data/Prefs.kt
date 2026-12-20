@@ -43,16 +43,21 @@ private object PrefsCodec : Serializer<Preferences> {
     }
 }
 
-@Volatile private var instance: DataStore<Preferences>? = null
-private val Context.dataStore: DataStore<Preferences>
-    get() = instance ?: synchronized(PrefsCodec) {
-        val app = applicationContext
-        instance ?: MultiProcessDataStoreFactory.create(
+// Exactly one coordinator per account file in each process. Only the narrow
+// reply-access methods below can address a profile other than the active one.
+private val instances = java.util.concurrent.ConcurrentHashMap<Int,DataStore<Preferences>>()
+private fun Context.storeFor(slot:Int):DataStore<Preferences> {
+    require(slot in Accounts.range)
+    val app=applicationContext
+    return instances.computeIfAbsent(slot) {
+        MultiProcessDataStoreFactory.create(
             serializer = PrefsCodec,
             corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
-            produceFile = { Accounts.files(app).resolve("datastore/exwa_prefs.preferences_pb") }
-        ).also { instance = it }
+            produceFile = { Accounts.root(app.filesDir,slot).resolve("datastore/exwa_prefs.preferences_pb") }
+        )
     }
+}
+private val Context.dataStore:DataStore<Preferences> get()=storeFor(Accounts.slot)
 
 /**
  * Local, on-device preferences. Nothing here leaves the phone.
@@ -61,6 +66,8 @@ class ExwaPrefs(private val context: Context) {
 
     private object K {
         val options = stringPreferencesKey("moon_options_1")
+        val accessName = stringPreferencesKey("ai_access_name")
+        val accessPhoto = stringPreferencesKey("ai_access_photo")
         val aiReplies = booleanPreferencesKey("authorize_ai_replies")
         val aiAudit = stringPreferencesKey("ai_reply_events")
         val aiEnabled = booleanPreferencesKey("ai_enabled")
@@ -295,6 +302,38 @@ class ExwaPrefs(private val context: Context) {
         val entry = app.orubus.exwa.features.FeatureStore.fmtTime(System.currentTimeMillis()) + " · " + event
         values[K.aiAudit] = (listOf(entry) + values[K.aiAudit].orEmpty().lines()).take(30).joinToString("\n")
     }
+    internal data class AccountAccess(val title:String, val photo:String, val approved:Boolean,
+        val enabled:Boolean, val history:List<String>)
+
+    private fun matches(profile:Accounts.Profile, values:Preferences):Boolean =
+        profile.linked && values[K.linked]==true && Accounts.hash(values[K.phone].orEmpty())==profile.fingerprint &&
+            (profile.number==Accounts.slot || values[K.appLock]!=true)
+
+    internal suspend fun cacheAccessProfile(title:String,photo:String) {
+        if(title.isBlank() && photo.isBlank())return
+        edit { values ->
+            if(values[K.linked]!=true)return@edit
+            if(title.isNotBlank())values[K.accessName]=title.take(120)
+            if(photo.startsWith("https://") && photo.length<=2048)values[K.accessPhoto]=photo
+            else values.remove(K.accessPhoto)
+        }
+    }
+
+    internal fun access(profile:Accounts.Profile):Flow<AccountAccess?> = context.storeFor(profile.number).data.map { v ->
+        if(!matches(profile,v))null else AccountAccess(v[K.accessName].orEmpty(),v[K.accessPhoto].orEmpty(),
+            v[K.aiReplies]==true,v[K.aiEnabled]!=false,v[K.aiAudit].orEmpty().lines().filter(String::isNotBlank))
+    }
+
+    internal suspend fun setAccountAccess(profile:Accounts.Profile,allow:Boolean){
+        context.storeFor(profile.number).edit { v ->
+            check(matches(profile,v) && (!allow || v[K.aiEnabled]!=false))
+            if(v[K.aiReplies]!=allow){
+                v[K.aiReplies]=allow
+                recordAccess(v,if(allow)"AI replies authorized" else "Permission revoked")
+            }
+        }
+    }
+
     suspend fun authorizeReplies(allow: Boolean) {
         context.dataStore.edit {
             check(!allow || (it[K.linked] == true && it[K.aiEnabled] != false))
@@ -350,6 +389,8 @@ class ExwaPrefs(private val context: Context) {
             if (it[K.phone] != phone) {
                 it.remove(K.aiReplies)
                 it.remove(K.aiAudit)
+                it.remove(K.accessName)
+                it.remove(K.accessPhoto)
             }
             it[K.linked] = true
             it[K.phone] = phone
@@ -377,6 +418,8 @@ class ExwaPrefs(private val context: Context) {
             if (!v) {
                 it.remove(K.aiReplies)
                 it.remove(K.aiAudit)
+                it.remove(K.accessName)
+                it.remove(K.accessPhoto)
                 it[K.aiEnabled]=false
                 val opts=org.json.JSONObject(it[K.options] ?: "{}")
                 opts.remove("|guestHistory")
@@ -390,7 +433,13 @@ class ExwaPrefs(private val context: Context) {
                 it.remove(K.labels)
                 it.remove(K.localMatches)
             }
-            if (phone.isNotEmpty()) it[K.phone] = phone
+            if (phone.isNotEmpty() && phone!=it[K.phone]) {
+                it.remove(K.aiReplies)
+                it.remove(K.aiAudit)
+                it.remove(K.accessName)
+                it.remove(K.accessPhoto)
+                it[K.phone] = phone
+            }
         }
     }
 

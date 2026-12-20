@@ -34,7 +34,44 @@ class FeatureStore(context: Context) {
         )
     }
 
-    // One encrypted, bounded conversation per linked slot. Never store guest cookies.
+    // Move, rather than copy, the active thread on each switch. Keep the
+    // old guestHistory key readable and commit both sides in a single edit.
+    internal data class Archive(val id:String,val title:String)
+    private fun archiveKey(owner:String)="guestThreads-"+owner
+    private fun archive(owner:String):JSONObject {
+        require(owner.isNotBlank())
+        return JSONObject(prefs.getString(archiveKey(owner),"{}")?:"{}")
+    }
+    internal fun archivedThreads(owner:String):List<Archive>{
+        val store=archive(owner)
+        return store.keys().asSequence().map{key->
+            val entry=store.getJSONObject(key)
+            val title=entry.getJSONArray("turns").optJSONObject(0)?.optString("body").orEmpty()
+                .replace('\n',' ').trim().take(70).ifBlank{"Conversation"}
+            entry.optLong("saved") to Archive(key,title)
+        }.sortedByDescending{it.first}.map{it.second}.toList()
+    }
+    internal fun switchThread(owner:String,id:String?):List<Pair<Boolean,String>> {
+        val store=archive(owner)
+        val next=id?.let{store.getJSONObject(it).also{entry->require(entry.getString("owner")==owner)}}
+        if(id!=null)store.remove(id)
+        val current=JSONObject(prefs.getString("guestHistory","{}")?:"{}")
+        if(current.optString("owner")==owner && (current.optJSONArray("turns")?.length()?:0)>0){
+            check(store.length()<12){"Archive full"}
+            store.put(java.util.UUID.randomUUID().toString(),current.put("saved",System.currentTimeMillis()))
+        }
+        val edit=prefs.edit().putString(archiveKey(owner),store.toString())
+        if(next==null)edit.remove("guestHistory") else edit.putString("guestHistory",next.toString())
+        check(edit.commit())
+        return guestHistory(owner)
+    }
+    internal fun deleteThread(owner:String,id:String){
+        val store=archive(owner)
+        require(store.remove(id)!=null)
+        check(prefs.edit().putString(archiveKey(owner),store.toString()).commit())
+    }
+    internal fun clearCurrentThread(){check(prefs.edit().remove("guestHistory").commit())}
+
     internal fun guestHistory(owner:String):List<Pair<Boolean,String>>{
         if(owner.isBlank())return emptyList()
         val data=JSONObject(prefs.getString("guestHistory","{}")?:"{}")
@@ -66,7 +103,11 @@ class FeatureStore(context: Context) {
     }
     internal fun forgetAssistant(){check(prefs.edit().remove("assistantSettings").commit())}
 
-    internal fun forgetGuestHistory(){check(prefs.edit().remove("guestHistory").commit())}
+    internal fun forgetGuestHistory(){
+        val edit=prefs.edit().remove("guestHistory")
+        prefs.all.keys.filter{it.startsWith("guestThreads-")}.forEach{edit.remove(it)}
+        check(edit.commit())
+    }
 
     // ---------------- reminders ----------------
     data class Reminder(val id: String, val chatId: String, val text: String, val atMs: Long, val done: Boolean)

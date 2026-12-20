@@ -11,7 +11,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.orubus.exwa.Accounts
+import app.orubus.exwa.call.CallWire
 import app.orubus.exwa.data.ExwaPrefs
+import app.orubus.exwa.data.HistoryReader
+import app.orubus.exwa.data.Chat
 import app.orubus.exwa.exwaActivity
 import app.orubus.exwa.ui.screens.AiTask
 import app.orubus.exwa.ui.screens.OrubusPlugin
@@ -60,11 +63,11 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                 else -> FeatureStore.fmtTime(job.due)
             }
             val details = listOfNotNull(timing, if (job.every == 0) "Once" else "Every ${job.every} min",
-                job.theme.ifEmpty { null }, if (job.notifyUser) "Reminder" else null).joinToString(" · ")
+                job.theme.ifEmpty { null }, if(job.recipient.isNotEmpty()) "Scheduled text" else null, if (job.notifyUser) "Reminder" else null).joinToString(" · ")
             FeatureRow(job.title, details + if (job.last.isBlank()) "" else "\n" + job.last)
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton(enabled = !busy, onClick = { editing = job }) { Text("Edit") }
-                TextButton(enabled = !busy, onClick = {
+                if(job.recipient.isEmpty() || job.last.isBlank())TextButton(enabled = !busy, onClick = {
                     scope.launch {
                         refresh { list -> list.map {
                             if (it.id != job.id) it else it.copy(enabled = !it.enabled,
@@ -72,7 +75,7 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                         } }
                     }
                 }) { Text(if (job.enabled) "Pause" else "Resume") }
-                TextButton(enabled = !busy, onClick = { scope.launch { refresh(job.id) } }) { Text("Run now") }
+                if(job.recipient.isEmpty())TextButton(enabled = !busy, onClick = { scope.launch { refresh(job.id) } }) { Text("Run now") }
                 TextButton(enabled = !busy, onClick = { removing = job }) { Text("Delete") }
             }
         }
@@ -88,6 +91,24 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                 var repeat by remember { mutableStateOf(base.every.toString()) }
                 var theme by remember { mutableStateOf(base.theme) }
                 var alert by remember { mutableStateOf(base.notifyUser) }
+                var recipient by remember { mutableStateOf(base.recipient) }
+                var message by remember { mutableStateOf(base.body) }
+                var sendText by remember { mutableStateOf(recipient.isNotEmpty()) }
+                var query by remember { mutableStateOf("") }
+                var choices by remember { mutableStateOf<List<Chat>?>(null) }
+                var confirmation by remember { mutableStateOf<LocalJob?>(null) }
+                LaunchedEffect(sendText) {
+                    if(sendText) choices=runCatching {
+                        val prefs=ExwaPrefs(app)
+                        val opts=prefs.options.first()
+                        val hidden=org.json.JSONArray(prefs.vaultChats.first())
+                        val skip=(0 until hidden.length()).map{HistoryReader.base(hidden.getString(it))}.toSet()
+                        HistoryReader(app).chats().filter{ c ->
+                            !c.localMatch && CallWire.direct(c.id) &&
+                                HistoryReader.base(c.id) !in skip && !opts.concealed(c.id) && !opts.on("private",c.id)
+                        }
+                    }.getOrDefault(emptyList())
+                }
                 var request by remember { mutableStateOf("") }
                 var planning by remember { mutableStateOf(false) }
                 val editorScope = rememberCoroutineScope()
@@ -127,8 +148,27 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                 FeatureInput(title, { title = it.take(100) }, "Name or reminder text")
                 Text("Start in minutes · up to one year")
                 FeatureInput(delay, { delay = it.take(6) }, "Minutes", true)
-                Text("Repeat every · 0 for once, otherwise at least 15 minutes")
-                FeatureInput(repeat, { repeat = it.take(6) }, "Minutes", true)
+                FeatureToggle("Schedule a text", "One time only · expires one hour after the scheduled time", sendText) {
+                    sendText=it
+                    if(it)repeat="0"
+                }
+                val target=choices?.firstOrNull{it.id==recipient}
+                if(sendText){
+                    if(choices==null)Text("Loading conversations…")
+                    else if(choices.isNullOrEmpty())Text("No eligible conversations available")
+                    else if(target==null){
+                        FeatureInput(query,{query=it.take(80)},"Find a conversation")
+                        choices.orEmpty().filter{it.name.contains(query,true) || it.phone?.contains(query)==true}.take(5).forEach { c ->
+                            TextButton(onClick={recipient=c.id}) { Text(c.name+"  "+c.phone.orEmpty()) }
+                        }
+                    } else TextButton(onClick={recipient="";query=""}){Text("To "+target.name+"  ·  Change")}
+                    FeatureInput(message, {message=it.take(2000)}, "Message")
+                    Text("Review delivery in the chat. After queueing, deleting a schedule will not recall the message.",
+                        style=MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("Repeat every · 0 for once, otherwise at least 15 minutes")
+                    FeatureInput(repeat, { repeat = it.take(6) }, "Minutes", true)
+                }
                 FeatureToggle("Show reminder", "Uses the EXWA system notification channel", alert) { alert = it }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("", "dark", "light", "system").forEach { mode ->
@@ -138,13 +178,25 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                 val draft = runCatching {
                     require(delay.toInt() in 1..525600)
                     base.copy(title = title.trim(), due = System.currentTimeMillis()+delay.toLong()*60000,
-                        every = repeat.toInt(), notifyUser = alert, theme = theme, enabled = true, last = "")
+                        every = if(sendText)0 else repeat.toInt(), notifyUser = alert, theme = theme, enabled = true, last = "",
+                        recipient = if(sendText)requireNotNull(target).id else "",body = if(sendText)message.trim() else "")
                 }.getOrNull()
                 Row {
                     Button(enabled = draft != null && !busy && !planning, onClick = {
                         val approved = draft?.copy(due = System.currentTimeMillis()+delay.toLong()*60000) ?: return@Button
-                        scope.launch { refresh { list -> list.filterNot { it.id == base.id } + approved } }
-                    }) { Text("Save and enable") }
+                        if(sendText)confirmation=approved
+                        else scope.launch { refresh { list -> list.filterNot { it.id == base.id } + approved } }
+                    }) { Text(if(sendText)"Review text" else "Save and enable") }
+                    confirmation?.let { pending ->
+                        AlertDialog(onDismissRequest={confirmation=null},title={Text("Schedule one text?")},
+                            text={Text("To "+target?.name.orEmpty()+"  "+target?.phone.orEmpty()+"\n"+
+                                FeatureStore.fmtTime(pending.due)+"\n\n"+pending.body)},
+                            confirmButton={TextButton(enabled=!busy && pending.recipient==target?.id,onClick={
+                                confirmation=null
+                                scope.launch { refresh { list -> list.filterNot{it.id==base.id}+pending } }
+                            }){Text("Schedule")}},
+                            dismissButton={TextButton(onClick={confirmation=null}){Text("Back")}})
+                    }
                     TextButton(onClick = { editing = null; status = "" }) { Text("Cancel") }
                 }
             }

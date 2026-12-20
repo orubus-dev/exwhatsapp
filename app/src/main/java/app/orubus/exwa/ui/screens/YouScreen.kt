@@ -173,6 +173,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     }
     LaunchedEffect(featureOpen) { nested(featureOpen != null) }
     LaunchedEffect(profPic) { if(profPic.isNotBlank()) onPhoto(profPic) }
+    LaunchedEffect(profName,profPic){prefs.cacheAccessProfile(profName,profPic)}
     if (featureOpen != null) {
         androidx.activity.compose.BackHandler { featureOpen = null }
         when (featureOpen) {
