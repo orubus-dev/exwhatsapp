@@ -22,30 +22,55 @@ Each section tracks the requested behavior as a group. The evidence column disti
 | 17 | P3 | Group mentions and profile interactions | In progress | ChatScreen, ChatTools | Group @ picker, outgoing roster check, incoming name formatting and links through existing privacy gates. Suggestions currently cover known group senders. New silent members and older messages without mention metadata require additional sync. Profile action parity remains. |
 | 18 | P3 | Stickers | Testing | StickerTray, StickerShelf | Saved sticker context menu, selection, favorite, forwarding and removal. Hash markers prevent automatic reimport. Pack removal stays separate. Full editor parity and synced-only batch selection remain. |
 | 19 | P5 | Meta AI compatibility | Blocked | session, api | No verified supported Meta AI endpoint for this linked client. Requires an authorized integration and connection tests. |
-| 20 | P5 | Orubus AI integration | In progress | OrubusScreen, DuckPage | Optional encrypted local guest conversation, clear history and separate bounded prompt context. Web tools available from settings. Full plugin integration, streaming, code rendering, attachments, regeneration and native voice conversation remain. |
-| 21 | P5 | Orubus AI sandbox and extensibility | Pending | Orubus permissions | Define extension permissions, resource budgets, audit logging and recovery before allowing generated modules to run. |
-| 22 | P5 | Cron jobs and autonomous automation | Pending | FeatureStore, scheduling | Existing local rules do not cover recurring jobs. Scheduler, restart recovery, approval and execution history remain. |
-| 23 | P5 | AI account manager | Blocked | Accounts, server | Server authorization and revocation contracts required before delegating account access. No accounts enrolled. |
+| 20 | P5 | Orubus AI integration | Testing | OrubusScreen, OrubusVoice, OrubusPlugin, OrubusText | Voice loop, streamed text, web mode, image generation and photo understanding. Text draft import, basic markup, regeneration of the last text answer, optional encrypted history and personal instructions. Guest service availability varies. Full Markdown, arbitrary files, multiple saved threads, hands-free interruption and Bluetooth verification remain. |
+| 21 | P5 | Orubus AI sandbox and extensibility | In progress | LocalJob, SchedulePanel | Drafts constrained to title, delay, recurrence, theme and notification. Unknown fields rejected. Approval required before enabling. No support for generated executable modules or arbitrary data access. |
+| 22 | P5 | Cron jobs and autonomous automation | Testing | FeatureStore, LocalJobs, SchedulePanel | Local one-time or recurring reminder and theme actions. Editing, pause, resume, delete, run now, history, account binding and rescheduling after unlock on reboot or package replacement. Android can delay alarms. Verify after reboot and Doze. No general scheduled messaging, server jobs or background media processing. |
+| 23 | P5 | AI account manager | In progress | AiAccountAccess, BusinessRules, Prefs | Per-account opt-in and revocation for existing server-assisted template rewrites. Only active profile details are shown. Switch to review another account. Existing per-chat rules remain saved. No general server delegation, account enrollment, categorization or scheduled replies without an authorized backend contract. |
 | 24 | P0 | Engineering standards and testing | Testing | HistoryChecks, core tests | Build isolated fixture APKs with -PisolatedChecks. Verify that their package suffix is .checks64 before running HistoryChecks. Remaining live and multi-device checks listed above. |
-| 26 | P0 | GitHub and final delivery | In progress | Gradle, Git, release workflow | Aurora Lab 64. Check package, signer and build results, record commits, compare remote main and publish only verified artifacts. Production signing uses the release workflow. |
+| 26 | P0 | GitHub and final delivery | In progress | Gradle, Git, release workflow | Aurora Lab 64 installed and verified. Check the delivery report for the remote branch and final commit. Production signing uses the release workflow. |
 
 ## Reference review
 
 Compared the supplied photo references with the composer, group member picker, chat replies, unread divider, gallery, status activity, long captions, notification actions, sticker tray and call controls. A separate local reference archive is excluded from this project. No real conversations or media are test fixtures.
+
+### Screenshot comparison
+
+| Reference time | Details checked against the code | Focused checks |
+|---|---|---|
+| 02.32.44 and 02.32.52 | Sticker picker, incoming sticker preview, pack and favorite actions. A removed item should stay removed during reimport. | incomingStickerLibrary, stickerEditor, stickerRemoval, stickerDuplicates |
+| 03.01.28 | Separate account and settings buttons, filter strip, sliding navigation and independent assistant entry. | shortInbox, flatInboxFade. Exact movement remains a visual review. |
+| 03.17.11, both images | Grouped notification rows, contact identity and inline reply. Android controls the expanded notification layout. | crossScreenNames, lastNotificationSurvives, notificationActions |
+| 03.18.08 and 03.18.44 | Multiple selections in order, media preview, caption and reachable send control. | mediaEditBatch, composerPurpose. Check camera and keyboard overlap with a physical keyboard and display scaling. |
+| 04.02.03 and 04.28.15–16 | Author and media type on the left of the quoted thumbnail, activity under the contact name and adaptive viewing. | quoteCards, adaptivePhoto, photoPan, adaptiveVideo |
+| 11.43.30, 11.43.39 and 11.43.41 | Tinted Status quote inset with poster, caption and right thumbnail. Reply beneath. Plus at left, sticker in the field, camera and mic at right in the iOS layout. | statusQuote, statusReplyLayout, statusReplyPreview, composerParity |
+| 11.18.46, 11.43.54 and 11.44.00 | Eye count on the selected post, horizontal post cards, audience pill, replies, views and reaction indicators. A reply alone cannot prove a read receipt. | statusActivity, statusReplyRows, statusOldestFirst, statusPrivacy |
+| 11.49.50 through 11.50.07 | Music, cropping, stickers, pen tools, video trimming, mute, caption and text controls. Music comes from local files. Interactive service stickers and licensed music search remain unavailable. | photoSoundtrack, editedPhoto, editedVideo, mediaContrast, videoCompatibility |
+
+The checks cover behavior and selected layout rules. They do not establish a pixel match, particularly for animation, blur or system controls.
 
 ## Verification of individual changes on 20 December 2026
 
 | Change | State | Evidence |
 |---|---|---|
 | Native core | Verified | 81 offline tests passed, one live test ignored. Three Android ABIs built. |
-| Android isolated fixture suite | Verified | 119 passing results and instrumentation code −1 on the Samsung SM-S947U. The fixture package was unlinked and removed after testing. |
+| Android isolated fixture suite | Verified | 124 passing results and instrumentation code −1 on the Samsung SM-S947U. The fixture package was unlinked and removed after testing. |
 | Refresh | Verified | safeRefresh retained the fixture sentinel. Real crash recovery remains to test. |
 | Reading and editing | Verified | unreadSuffix, editedLabels, native partial read regression and history tests passed. |
 | Mention parsing | Verified | groupMentions and native roster validation passed. Peer delivery remains to test. |
 | Sticker library | Verified | stickerRemoval and stickerDuplicates passed, including manual resave after removal. |
+| Assistant verification | Verified | 74 plugin unit tests in ten suites passed. The final Samsung run passed streamed text, image creation, photo recognition, speech synthesis, synthetic transcription and the voice round trip. An earlier live run reported provider busy. No real microphone, speaker, hands-free interruption or headset acceptance test. |
+| Automation | Verified | scheduledJobs covered missed and repeated intervals, one-time expiry, unauthorized fields, and encrypted owner isolation. aiAccessGate checked that unlinked accounts cannot grant access. No live automatic replies were sent. |
+| Text tools | Verified | orubusText covered editable UTF-8 import, size limits, binary rejection and fenced code. assistantProfile checked isolation and deletion. |
 | Guest memory | Verified | guestHistory tested account isolation, history limits, prompt context and removal against the encrypted store. |
 | Media and fonts | Verified | mirror, editedPhoto, editedVideo, videoCompatibility and bundledFonts passed. |
 | Status data | Verified | statusActivity, statusOldestFirst, statusQuote, statusPrivacy, statusQueue and retainedScope passed using fixtures. |
-| Device update | Testing | Lab APK has the same application ID and signing certificate as installed build 63. The active app was left unchanged. |
+| Device update | Verified | In-place update of the signed Lab APK from 63 to 64. Installed SHA-256 matched the artifact. Both identities and linked markers, both database inodes and active slot 2 were preserved. Launcher opened the second account, both engine processes ran and no app crash appeared in the startup log. |
+| Android build | Verified | Assembly and lint succeeded. Zero errors, 57 warnings. The application JVM unit test task had no test sources. A clean test installation returned 123 passing results and a second run added handoffRestart for 124. Both returned success. The live provider check preceded the final receiver-only change. |
+
+## Reproducing the checks
+
+The Android plugin library in `app/libs` was built from the MIT-licensed `orubus-dev/duck-ai-plugin` revision `5c5b66ba6870f532d8e293335917b80b8dab2aad`. Its SHA-256 is `f632bc5469a5fc6cd3422eafe88c77c69bd2002c5cedadafd44f20815a8091b8`. The notice is packaged with the app.
+
+Use a separate unlinked installation for instrumentation. Build both test APKs with `-PisolatedChecks :app:assembleExwaDebug :app:assembleExwaDebugAndroidTest`. Verify the application IDs before installation. Run `adb shell am instrument -w app.orubus.exwa.checks64.test/app.orubus.exwa.HistoryChecks` and then use `-w -e orubus synthetic` for the live provider checks. Only the second pass needs the provider. The synthetic voice check generates a test question on device, transcribes it offline, requests a text answer, checks its meaning, synthesizes it to a temporary file and removes the file. A failing capability cancels the result. Rebuild without `-PisolatedChecks` before delivering a Lab APK.
 
 These are targeted results. A complete live-device acceptance pass with linked accounts, multiple screen sizes and two peers is still outstanding.

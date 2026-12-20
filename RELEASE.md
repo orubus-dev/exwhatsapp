@@ -6,7 +6,9 @@
 - **Media** — Mirror photos and video, redo an edit or use the highlighter. Newly delivered supported view-once videos use a single-use viewer. Leaving it ends playback.
 - **Stickers** — Hold a saved sticker to forward it, manage favorites, select several or remove the saved copy. Removal leaves messages intact.
 - **Personalization** — Choose among 14 additional fonts in Appearance and set a separate message font.
-- **Orubus** — Local history and recent prompt context are separate, opt-in settings. Clearing local history does not remove remote copies.
+- **Orubus** — Talk to the assistant, ask about a photo, generate an image, search the web or import text into an editable draft. You can regenerate the latest text reply. Saving history, sending recent context and adding personal instructions are separate choices. Clearing local history leaves any provider copies unaffected.
+- **AI account access** — Review reply permissions in Settings for each linked account. AI-assisted business replies now require explicit authorization. Your saved keywords and templates stay in place. Only the approved reply template is sent to the rewrite service.
+- **Automations** — Schedule a reminder, a theme change or both on this phone. Ask Orubus to draft a schedule and review it before saving. Android may delay jobs when idle.
 
 This is a development build. See [the verification ledger](AURORA.md) for limitations, including live calls and provider integrations.
 
