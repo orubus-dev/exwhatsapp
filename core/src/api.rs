@@ -205,7 +205,9 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if to.is_empty() || text.is_empty() {
                 return Err("Bad request".into());
             }
-            crate::session::send_text(shared, to, text,params["expiration"].as_u64().unwrap_or(0) as u32).await
+            let mentions:Vec<String>=params["mentions"].as_array().into_iter().flatten().take(256)
+                .filter_map(|v|v.as_str().map(str::to_owned)).collect();
+            crate::session::send_text(shared, to, text,params["expiration"].as_u64().unwrap_or(0) as u32,&mentions).await
         }
 
         "messages.reply" => {
@@ -217,7 +219,9 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if to.is_empty() || text.is_empty() || qid.is_empty() {
                 return Err("Bad request".into());
             }
-            crate::session::send_reply(shared, to, text, qid, qauthor, qbody,params["expiration"].as_u64().unwrap_or(0) as u32).await
+            let mentions:Vec<String>=params["mentions"].as_array().into_iter().flatten().take(256)
+                .filter_map(|v|v.as_str().map(str::to_owned)).collect();
+            crate::session::send_reply(shared, to, text, qid, qauthor, qbody,params["expiration"].as_u64().unwrap_or(0) as u32,&mentions).await
         }
 
         "messages.revoke" => {
@@ -245,15 +249,21 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             let chat=params["chatId"].as_str().ok_or("Missing chat")?;
             let (path,key,digest)=shared.db.lock().unwrap().photo_ticket(chat,id,crate::pipeline::now_millis())
                 .map_err(|_|"Photo unavailable")?;
-            let bytes=crate::pipeline::download_media(&path,&key,"image").await.map_err(|_|"Download failed")?;
-            if !bytes.starts_with(&[255,216,255]) || crate::crypto::sha256(&bytes).as_slice()!=digest.as_slice(){
+            let row=shared.db.lock().unwrap().message_by_id(id).ok().flatten().ok_or("Photo unavailable")?;
+            let meta=serde_json::from_str::<Value>(&row.meta).unwrap_or_default();
+            let kind=meta["protectedKind"].as_str().unwrap_or("image");
+            if !matches!(kind,"image"|"video"){return Err("Unsupported media".into());}
+            let bytes=crate::pipeline::download_media(&path,&key,kind).await.map_err(|_|"Download failed")?;
+            let valid=if kind=="video"{bytes.get(4..8)==Some(b"ftyp")}
+                else{bytes.starts_with(&[255,216,255]) || bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(8..12)==Some(b"WEBP")};
+            if !valid || crate::crypto::sha256(&bytes).as_slice()!=digest.as_slice(){
                 return Err("Invalid photo".into());
             }
             if !shared.db.lock().unwrap().consume_photo(chat,id,crate::pipeline::now_millis()).unwrap_or(false){
                 return Err("Photo unavailable".into());
             }
             shared.emit("message.update",json!({"chatId":chat,"id":id,"opened":true}));
-            Ok(json!({"photo":crate::pipeline::b64(&bytes)}))
+            Ok(json!({"kind":kind,"photo":crate::pipeline::b64(&bytes)}))
         }
         "blocklist.get" | "blocklist.change" => {
             let change=if method=="blocklist.change"{Some(params["blocked"].as_bool().ok_or("Missing block action")?)}else{None};
@@ -309,16 +319,12 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if chat.is_empty() || chat.ends_with("@broadcast") { return Err("Bad request".into()); }
             {
                 let db = shared.db.lock().unwrap();
-                for id in ids.iter().filter_map(Value::as_str) {
-                    if let Ok(Some(m)) = db.message_by_id(id) {
-                        if m.from_me || m.chat_id != chat || m.status=="read" || m.status=="played" {continue;}
-                        db.set_message_status(id, "read").map_err(|_| "Store")?;
-                        if !m.view_once && !m.deleted && (!chat.ends_with("@g.us") || !m.sender.is_empty()) {
-                            by_author.entry(m.sender).or_default().push(id.to_owned());
-                        }
+                let requested: Vec<_> = ids.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+                for m in db.read_visible(chat, &requested).map_err(|_| "Store")? {
+                    if !m.view_once && !m.deleted && (!chat.ends_with("@g.us") || !m.sender.is_empty()) {
+                        by_author.entry(m.sender).or_default().push(m.id);
                     }
                 }
-                db.mark_chat_read(chat).map_err(|_| "Store".to_string())?;
             }
             if shared.privacy.read().unwrap().reads_for(chat) && params["private"].as_bool()==Some(false) {
                 for (author, list) in by_author {
@@ -340,6 +346,13 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             Ok(json!({ "messages": arr }))
         }
 
+        "status.discardRetained" => {
+            let id=params["id"].as_str().filter(|s|!s.is_empty()).ok_or("Bad request")?;
+            let ts=params["ts"].as_i64().ok_or("Bad request")?;
+            let db=shared.db.lock().unwrap();
+            let deleted=db.discard_retained_status(id,ts).map_err(|_|"Store")?;
+            Ok(json!({"deleted":deleted}))
+        }
         "messages.delete" => {
             let id = params.get("id").and_then(|t| t.as_str()).unwrap_or("");
             if id.is_empty() {

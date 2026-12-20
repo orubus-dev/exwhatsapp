@@ -360,6 +360,8 @@ pub struct UserReceipt {
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ContextInfo {
+    #[prost(string, repeated, tag = "15")]
+    pub mentioned_jid: Vec<String>,
     #[prost(uint32, optional, tag = "25")]
     pub expiration: Option<u32>,
     #[prost(string, optional, tag = "1")]
@@ -644,6 +646,8 @@ pub struct Message {
     pub reaction_message: Option<ReactionMessage>,
     #[prost(message, optional, tag = "55")]
     pub view_once_message_v2: Option<FutureProofMessage>,
+    #[prost(message, optional, tag = "59")]
+    pub view_once_message_v2_extension: Option<FutureProofMessage>,
     #[prost(message, optional, tag = "58")]
     pub edited_message: Option<FutureProofMessage>,
 }

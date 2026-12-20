@@ -147,13 +147,14 @@ pub struct Extracted {
 
 /// Flatten FutureProof wrappers (viewOnce/ephemeral/edited).
 fn unwrap_message(m: &proto::Message, depth: usize, once: &mut bool) -> proto::Message {
-    *once |= m.view_once_message.is_some() || m.view_once_message_v2.is_some();
+    *once |= m.view_once_message.is_some() || m.view_once_message_v2.is_some() || m.view_once_message_v2_extension.is_some();
     if depth > 4 {
         return m.clone();
     }
     for key in [
         m.view_once_message.as_ref(),
         m.view_once_message_v2.as_ref(),
+        m.view_once_message_v2_extension.as_ref(),
         m.ephemeral_message.as_ref(),
         m.edited_message.as_ref(),
     ]
@@ -167,12 +168,33 @@ fn unwrap_message(m: &proto::Message, depth: usize, once: &mut bool) -> proto::M
     m.clone()
 }
 
-pub(crate) fn one_time_image(m:&proto::Message)->Option<(proto::ImageMessage,i64)>{
+pub(crate) fn protected_attachment(m:&proto::Message)->Option<(String,Vec<u8>,Vec<u8>,i64)>{
     let mut once=false;
-    let photo=unwrap_message(m,0,&mut once).image_message?;
-    if !once && !photo.view_once.unwrap_or(false){return None}
-    let timer=photo.context_info.as_ref().and_then(|v|v.expiration).filter(|v|*v>0).unwrap_or(1209600);
-    Some((photo,i64::from(timer.min(1209600))*1000))
+    let inner=unwrap_message(m,0,&mut once);
+    let (path,key,hash,context)=match (inner.image_message,inner.video_message) {
+        (Some(p),None) if once || p.view_once.unwrap_or(false)=>
+            (p.direct_path?,p.media_key?,p.file_sha256?,p.context_info),
+        (None,Some(v)) if once || v.view_once.unwrap_or(false)=>
+            (v.direct_path?,v.media_key?,v.file_sha256?,v.context_info),
+        _=>return None,
+    };
+    let timer=context.and_then(|v|v.expiration).filter(|v|*v>0).unwrap_or(1209600);
+    Some((path,key,hash,i64::from(timer.min(1209600))*1000))
+}
+
+#[test]
+fn protected_video_keeps_only_type_in_history(){
+    let video=proto::Message{video_message:Some(proto::VideoMessage{
+        direct_path:Some("/clip".into()),media_key:Some(vec![3;32]),file_sha256:Some(vec![4;32]),
+        caption:Some("private".into()),..Default::default()
+    }),..Default::default()};
+    assert!(protected_attachment(&video).is_none());
+    let wrapped=proto::Message{view_once_message_v2_extension:Some(proto::FutureProofMessage{
+        message:Some(Box::new(video))}),..Default::default()};
+    let got=extract_message(&wrapped);
+    assert!(got.view_once && got.body.is_empty());
+    assert_eq!(got.meta,serde_json::json!({"protectedKind":"video"}));
+    assert_eq!(protected_attachment(&wrapped).unwrap().0,"/clip");
 }
 
 pub fn extract_status(m: &proto::Message) -> Extracted {
@@ -225,7 +247,7 @@ fn status_thumbnail_is_bounded_and_private() {
 // Only render the small card delivered with the reply. Never copy a media
 // URL, key, nested context or a view-once/ephemeral payload into chat history.
 fn status_reply_card(m:&proto::Message)->Option<serde_json::Value>{
-    if m.view_once_message.is_some() || m.view_once_message_v2.is_some() || m.ephemeral_message.is_some()
+    if m.view_once_message.is_some() || m.view_once_message_v2.is_some() || m.view_once_message_v2_extension.is_some() || m.ephemeral_message.is_some()
         || m.image_message.as_ref().and_then(|i|i.view_once)==Some(true)
         || m.video_message.as_ref().and_then(|v|v.view_once)==Some(true) {return None}
     let (kind,caption,thumb)=if let Some(i)=&m.image_message {
@@ -277,6 +299,8 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
 
     if view_once {
         e.kind = "view_once".into();
+        e.meta["protectedKind"] = serde_json::json!(if m.video_message.is_some() {"video"}
+            else if m.image_message.is_some() {"image"} else {"unsupported"});
         return e;
     }
     let context=m.extended_text_message.as_ref().and_then(|v|v.context_info.as_deref())
@@ -286,6 +310,9 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
         .or_else(||m.document_message.as_ref().and_then(|v|v.context_info.as_deref()))
         .or_else(||m.sticker_message.as_ref().and_then(|v|v.context_info.as_deref()));
     if let Some(ctx)=context {
+        let members:Vec<_>=ctx.mentioned_jid.iter().take(256).map(|v|strip_device(v))
+            .filter(|v|crate::session::presence_address(v)).collect();
+        if !members.is_empty(){e.meta["mentions"]=serde_json::json!(members);}
         if let Some(id)=ctx.stanza_id.as_deref().filter(|id|!id.is_empty()){
             let mut quote=json!({"stanzaId":id,"participant":ctx.participant.as_deref().unwrap_or("")});
             if ctx.remote_jid.as_deref()==Some("status@broadcast"){

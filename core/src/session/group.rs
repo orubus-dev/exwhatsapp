@@ -301,13 +301,13 @@ pub(super) async fn deliver(
     audience: Option<Vec<String>>,
     expiration:u32,
 ) -> Result<serde_json::Value, String> {
-    deliver_pending(shared,group,text,quote,async {Ok(media)},change,audience,expiration).await
+    deliver_pending(shared,group,text,quote,async {Ok(media)},change,audience,expiration,&[]).await
 }
 
 pub(super) async fn deliver_pending(
     shared:&Arc<Shared>, group:&str, text:&str, quote:Option<(&str,&str,&str)>,
     upload:impl std::future::Future<Output=Result<Option<proto::Message>,String>> + Send,
-    change:Option<(&str,action::Action<'_>)>, audience:Option<Vec<String>>, expiration:u32
+    change:Option<(&str,action::Action<'_>)>, audience:Option<Vec<String>>, expiration:u32, mentions:&[String]
 )->Result<serde_json::Value,String>{
     let task = async {
         let status = group == "status@broadcast";
@@ -495,7 +495,12 @@ pub(super) async fn deliver_pending(
             _ => wmi.message.ok_or("Missing message")?,
         };
         let id = wmi.key.and_then(|k| k.id).ok_or("Missing message ID")?;
-        if !status && change.is_none(){apply_timer(&mut message,expiration);}
+        if !status && change.is_none(){
+            apply_timer(&mut message,expiration);
+            if group.ends_with("@g.us") && !mentions.is_empty(){
+                apply_mentions(&mut message,mentions,&members);
+            }
+        }
         let data = crate::pipeline::extract_message(&message);
         let plan = Plan {
             group: group.into(),
@@ -1002,6 +1007,38 @@ fn explicit_status_and_ephemeral_media(){
     assert_eq!(media_type(&m),Some("image"));
     let row=crate::pipeline::extract_message(&m);
     assert!(row.view_once && row.body.is_empty() && row.meta.get("mediaKey").is_none());
+}
+
+fn apply_mentions(m:&mut proto::Message,wanted:&[String],roster:&[String]){
+    let text=m.conversation.as_deref().or_else(||m.extended_text_message.as_ref()?.text.as_deref()).unwrap_or("");
+    let tokens:std::collections::HashSet<_>=text.split('@').skip(1)
+        .map(|s|s.split(|c:char|!c.is_ascii_digit()).next().unwrap_or("")).collect();
+    let mut selected=Vec::new();
+    for member in wanted.iter().take(256){
+        if valid_member(member) && roster.contains(member) && !selected.contains(member)
+            && tokens.contains(member.split('@').next().unwrap_or("")){
+            selected.push(member.clone());
+        }
+    }
+    if selected.is_empty(){return;}
+    if let Some(text)=m.conversation.take(){
+        m.extended_text_message=Some(proto::ExtendedTextMessage{text:Some(text),..Default::default()});
+    }
+    if let Some(ext)=m.extended_text_message.as_mut(){
+        ext.context_info.get_or_insert_with(Default::default).mentioned_jid=selected;
+    }
+}
+
+#[test]
+fn mention_requires_group_member_and_token_preserves_timer(){
+    let mut msg=proto::Message{conversation:Some("Hi @234567 and @555444".into()),..Default::default()};
+    let roster=vec!["234567@lid".to_string(),"23456@lid".to_string()];
+    let wanted=vec![roster[0].clone(),roster[0].clone(),roster[1].clone(),"555444@lid".into()];
+    apply_timer(&mut msg,86400);
+    apply_mentions(&mut msg,&wanted,&roster);
+    let data=crate::pipeline::extract_message(&msg);
+    assert_eq!(data.meta["mentions"],serde_json::json!(["234567@lid"]));
+    assert_eq!(data.meta["expiration"],86400);
 }
 
 fn apply_timer(m:&mut proto::Message,expiration:u32){

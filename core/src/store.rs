@@ -375,12 +375,40 @@ impl Store {
         Ok(())
     }
 
-    pub fn mark_chat_read(&self, jid: &str) -> Result<(), rusqlite::Error> {
-        self.conn.execute(
-            "UPDATE chats SET unread = 0 WHERE jid = ?1",
-            params![jid],
-        )?;
-        Ok(())
+    /// Only rows in the current unread suffix can reduce the badge. Old synced
+    /// history may also have status=sent. Deduplicate before changing any rows.
+    pub fn read_visible(&self, jid: &str, ids: &[String]) -> rusqlite::Result<Vec<MessageRow>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut pending = std::collections::HashSet::new();
+        {
+            let mut query = tx.prepare(
+                "SELECT id FROM messages WHERE chat_id=?1 AND from_me=0
+                 AND status NOT IN ('read','played')
+                 AND (kind<>'text' OR trim(body,char(9,10,13,32,160))<>'' OR deleted<>0 OR view_once<>0)
+                 ORDER BY ts DESC,rowid DESC LIMIT
+                 (SELECT max(0,coalesce((SELECT unread FROM chats WHERE jid=?1),0)))"
+            )?;
+            for id in query.query_map([jid], |row| row.get::<_, String>(0))? {
+                pending.insert(id?);
+            }
+        }
+        let mut changed = Vec::new();
+        let mut count = 0_i64;
+        for id in ids {
+            if let Some(m) = self.message_by_id(id)? {
+                if m.from_me || m.chat_id != jid || matches!(m.status.as_str(), "read" | "played") {
+                    continue;
+                }
+                self.set_message_status(id, "read")?;
+                if pending.remove(id) { count += 1; }
+                changed.push(m);
+            }
+        }
+        if count > 0 {
+            tx.execute("UPDATE chats SET unread=max(0,unread-?2) WHERE jid=?1",params![jid,count])?;
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn update_message_meta(&self, id: &str, meta: &str) -> Result<(), rusqlite::Error> {
@@ -579,6 +607,11 @@ impl Store {
             params![id, status],
         )?;
         Ok(changed > 0)
+    }
+
+    pub fn discard_retained_status(&self, id:&str, timestamp:i64) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("DELETE FROM messages WHERE id=?1 AND ts=?2 AND chat_id='status@broadcast'
+            AND kind='status' AND deleted=1 AND view_once=0", params![id,timestamp])? == 1)
     }
 
     pub fn delete_message(&self, id: &str) -> Result<bool, rusqlite::Error> {
@@ -978,4 +1011,42 @@ fn photo_ticket_is_scoped_single_use_and_expires(){
     db.insert_message(&row).unwrap();
     assert!(db.photo_ticket("42@lid","p",100).is_err());
     assert!(db.message_by_id("p").unwrap().unwrap().meta.contains("opened"));
+}
+
+#[test]
+fn partial_reads_survive_reentry_and_do_not_consume_other_messages() {
+    let db=Store::open(":memory:").unwrap();
+    let chat="11@lid";
+    db.upsert_chat(&ChatRow{jid:chat.into(),name:String::new(),last_message:String::new(),
+        ts:25,unread:20,muted:false,pinned:false,archived:false,favorite:false}).unwrap();
+    for i in 0..=22 {
+        db.insert_message(&MessageRow{id:i.to_string(),chat_id:if i==22 {"22@lid"} else {chat}.into(),
+            from_me:i==21,ts:i,body:"row".into(),kind:"text".into(),deleted:false,view_once:false,
+            status:"sent".into(),meta:String::new(),sender:String::new(),edited:false,reactions:String::new()}).unwrap();
+    }
+    let batch: Vec<_>=(0..=13).chain([13,21,22]).map(|i|i.to_string()).collect();
+    db.read_visible(chat,&batch).unwrap();
+    assert_eq!(db.list_chat_row(chat).unwrap().unread,7);
+    assert!(db.read_visible(chat,&batch).unwrap().is_empty());
+    assert_eq!(db.message_by_id("22").unwrap().unwrap().status,"sent");
+    let rest: Vec<_>=(14..=20).map(|i|i.to_string()).collect();
+    db.read_visible(chat,&rest).unwrap();
+    assert_eq!(db.list_chat_row(chat).unwrap().unread,0);
+}
+
+#[test]
+fn retained_discard_requires_original_timestamp_and_inactive_post() {
+    let db=Store::open(":memory:").unwrap();
+    let mut row=MessageRow{id:"1".into(),chat_id:"status@broadcast".into(),from_me:false,ts:19,
+        body:"caption".into(),kind:"status".into(),deleted:false,view_once:false,status:"sent".into(),
+        meta:String::new(),sender:"34@lid".into(),edited:false,reactions:String::new()};
+    db.insert_message(&row).unwrap();
+    assert!(!db.discard_retained_status("1",19).unwrap());
+    db.revoke_message("status@broadcast","1",true).unwrap();
+    assert!(!db.discard_retained_status("1",18).unwrap());
+    assert!(db.discard_retained_status("1",19).unwrap());
+    row.chat_id="34@lid".into();
+    row.deleted=true;
+    db.insert_message(&row).unwrap();
+    assert!(!db.discard_retained_status("1",19).unwrap());
 }

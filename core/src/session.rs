@@ -2235,17 +2235,17 @@ async fn send_upload(shared:&Arc<Shared>,to:&str,source:impl std::io::Read+Send+
         Ok::<_,String>(Some(msg))
     };
     if story {
-        return group::deliver_pending(shared,to,"",None,upload,None,audience,expiration).await
+        return group::deliver_pending(shared,to,"",None,upload,None,audience,expiration,&[]).await
     }
     group::deliver(shared,to,"",None,upload.await?,None,None,expiration).await
 }
 
-pub async fn send_text(shared: &Arc<Shared>, to: &str, text: &str,expiry:u32) -> Result<serde_json::Value, String> {
-    group::deliver(shared,to,text,None,None,None,None,expiry).await
+pub async fn send_text(shared: &Arc<Shared>, to: &str, text: &str,expiry:u32,mentions:&[String]) -> Result<serde_json::Value, String> {
+    group::deliver_pending(shared,to,text,None,async { Ok(None) },None,None,expiry,mentions).await
 }
 
-pub async fn send_reply(shared: &Arc<Shared>, to: &str, text: &str, qid: &str, qauthor: &str, qbody: &str,expiry:u32) -> Result<serde_json::Value, String> {
-    group::deliver(shared,to,text,Some((qid,qauthor,qbody)),None,None,None,expiry).await
+pub async fn send_reply(shared: &Arc<Shared>, to: &str, text: &str, qid: &str, qauthor: &str, qbody: &str,expiry:u32,mentions:&[String]) -> Result<serde_json::Value, String> {
+    group::deliver_pending(shared,to,text,Some((qid,qauthor,qbody)),async { Ok(None) },None,None,expiry,mentions).await
 }
 
 pub async fn send_revoke(shared: &Arc<Shared>, chat:&str,id:&str) -> Result<serde_json::Value,String> {
@@ -3061,10 +3061,8 @@ async fn process_decrypted(
         if !duplicate {
             db.insert_message(&row).map_err(|_| "Failed to save message".to_string())?;
             if row.view_once && !from_me && !mref.is_status{
-                if let Some((pic,lifetime))=crate::pipeline::one_time_image(&inner){
-                    if let (Some(path),Some(key),Some(digest))=(pic.direct_path,pic.media_key,pic.file_sha256){
-                        db.pending_photo(&row.id,&path,&key,&digest,row.ts.saturating_add(lifetime)).ok();
-                    }
+                if let Some((path,key,digest,lifetime))=crate::pipeline::protected_attachment(&inner){
+                    db.pending_photo(&row.id,&path,&key,&digest,row.ts.saturating_add(lifetime)).ok();
                 }
             }
             if !from_me && !mref.is_status {
