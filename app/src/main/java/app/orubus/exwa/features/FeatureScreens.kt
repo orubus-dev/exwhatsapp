@@ -966,7 +966,9 @@ fun AutomationScreen(store: FeatureStore, prefs: ExwaPrefs, onBack: () -> Unit) 
     val triggers = listOf("message", "keyword", "contact", "schedule")
     val actions = listOf("notify", "log")
 
-    FeatureScreen("Automation", onBack) {
+    FeatureScreen("Automations", onBack) {
+        SchedulePanel { logs.value = store.logs() }
+        Text("Message triggers", fontWeight = FontWeight.Bold)
         spModifier()
         Text(
             "Log events or notify on a match. Set up automatic replies in the conversation’s Chat details.",

@@ -24,6 +24,7 @@ internal object BusinessRules {
     }
     suspend fun respond(prefs:ExwaPrefs,chat:String,body:String,time:Long,id:String) {
         val rule=match(prefs.options.first(),chat,body,System.currentTimeMillis()-time) ?: return
+        if(rule.ai && (!prefs.aiEnabled.first() || !prefs.aiReplies.first()))return
         val reservations=gate.withLock {
             val now=System.currentTimeMillis()
             val latest=prefs.options.first()
@@ -35,7 +36,8 @@ internal object BusinessRules {
         }
         if(!reservations) return
         val answer=if(rule.ai) {
-            if(!prefs.aiEnabled.first()) return
+            if(!prefs.aiEnabled.first() || !prefs.aiReplies.first()) return
+            prefs.auditReply("Requested template rewrite")
             val client=GuestChat()
             try {
                 client.send("Rewrite this approved business reply in one short sentence. Preserve facts, never add links or promises. Return the reply only.\n"+rule.answer)
@@ -44,8 +46,9 @@ internal object BusinessRules {
         } else rule.answer
         val opts=prefs.options.first()
         if(match(opts,chat,body,System.currentTimeMillis()-time)!=rule || opts.get("lastInbound",chat)!=id ||
-            (rule.ai && !prefs.aiEnabled.first()) || !CoreBus.connected) return
+            (rule.ai && (!prefs.aiEnabled.first() || !prefs.aiReplies.first())) || !CoreBus.connected) return
         val sent=CoreBus.request("messages.send",JSONObject().put("to",chat).put("text",answer)).optBoolean("ok")
+        if(rule.ai)prefs.auditReply(if(sent)"AI reply acknowledged" else "AI reply unconfirmed")
         prefs.option("replyResult",if(sent)"Last reply acknowledged" else "Last reply unconfirmed",chat)
     }
 }

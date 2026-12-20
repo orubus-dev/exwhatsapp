@@ -1,6 +1,7 @@
 package app.orubus.exwa
 
 import app.orubus.exwa.ui.screens.*
+import app.orubus.exwa.features.LocalJob
 import app.orubus.exwa.ui.screens.storyKey
 import app.orubus.exwa.data.ConversationAuthors
 import app.orubus.exwa.ui.screens.storyReplyLines
@@ -1392,8 +1393,9 @@ class HistoryChecks : Instrumentation() {
         try {
             if(aiChecks){
                 check(targetContext.packageName.endsWith(".checks64"))
-                val host=startActivitySync(android.content.Intent(targetContext, MainActivity::class.java)
+                fun openFixture()=startActivitySync(android.content.Intent(targetContext, MainActivity::class.java)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                var host=openFixture()
                 runBlocking{
                     try{
                         voiceFixture(host,out)
@@ -1407,6 +1409,11 @@ class HistoryChecks : Instrumentation() {
                         AiTask.See to "What is the dominant color? Reply with one word",
                         AiTask.Create to "A simple blue ceramic cup on a white background")){
                         try{
+                            kotlinx.coroutines.delay(3000)
+                            if(host.isDestroyed || host.isFinishing) {
+                                out.putString("restoredBefore"+job.name,"yes")
+                                host=openFixture()
+                            }
                             val answer=OrubusPlugin.ask(host,job,question,com.orubus.duckai.DuckModels.defaults.first().id,
                                 if(job==AiTask.See)output.toByteArray() else null)
                             val ok=when(job){
@@ -1415,11 +1422,12 @@ class HistoryChecks : Instrumentation() {
                                 else->answer.image?.isNotEmpty()==true
                             }
                             out.putString(job.name,if(ok)"passed" else "unexpected response")
-                        }catch(e:Exception){out.putString(job.name,e.javaClass.simpleName)}
+                        }catch(e:Exception){out.putString(job.name,e.javaClass.simpleName+" at "+e.stackTrace.firstOrNull()?.let{it.fileName+"#"+it.lineNumber})}
                     }
                 }
                 runOnMainSync{host.finish()}
-                finish(Activity.RESULT_OK,out)
+                val complete=listOf("Chat","See","Create","voiceRoundTrip").all{out.getString(it)=="passed"}
+                finish(if(complete) Activity.RESULT_OK else Activity.RESULT_CANCELED,out)
                 return
             }
             if (!counts) runBlocking {
@@ -1444,7 +1452,28 @@ class HistoryChecks : Instrumentation() {
                     }finally{memory64.forgetAssistant()}
                     check(assistantPrelude(memory64.assistantSettings("A")).isEmpty())
                     out.putString("assistantProfile","passed")
+                    check(importedPrompt("data".byteInputStream(),"ask")=="ask\n\ndata")
+                    check(runCatching { importedPrompt("x".repeat(4001).byteInputStream(),"") }.isFailure)
+                    check(runCatching { importedPrompt(byteArrayOf(0,1).inputStream(),"") }.isFailure)
+                    check(orubusText("# Answer\n```kt\na ** b\n```").text=="Answer\na ** b")
+                    out.putString("orubusText","passed")
+                    val now64 = System.currentTimeMillis()
+                    val proposal = """{"title":"Tea","minutes":10,"repeat":15,"theme":"","notify":true}"""
+                    val reminder = LocalJob.proposal(proposal, now64)
+                    check(reminder.after(now64) == reminder)
+                    check(reminder.after(now64+40*60000L).due == now64+55*60000L)
+                    check(!reminder.copy(every=0).after(reminder.due).enabled)
+                    check(runCatching { LocalJob.proposal(proposal.replace("15","1"),now64) }.isFailure)
+                    check(runCatching { LocalJob.proposal(proposal.replace("}", ""","send":true}"""),now64) }.isFailure)
+                    memory64.saveJobs("A",listOf(reminder))
+                    check(memory64.jobs("B").isEmpty() && memory64.jobs("A").single()==reminder)
+                    memory64.saveJobs("A",emptyList())
+                    out.putString("scheduledJobs","passed")
                     val settings=ExwaPrefs(targetContext)
+                    check(runCatching { settings.authorizeReplies(true) }.isFailure)
+                    settings.authorizeReplies(false)
+                    check(!settings.aiReplies.first() && settings.aiAudit.first().first().contains("revoked"))
+                    out.putString("aiAccessGate","passed")
                     val sentinel=targetContext.filesDir.resolve("refresh-sentinel")
                     sentinel.writeText("retained")
                     settings.saveOption("refreshCheck","present")

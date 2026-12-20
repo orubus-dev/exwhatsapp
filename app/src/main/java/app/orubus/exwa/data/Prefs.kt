@@ -61,6 +61,8 @@ class ExwaPrefs(private val context: Context) {
 
     private object K {
         val options = stringPreferencesKey("moon_options_1")
+        val aiReplies = booleanPreferencesKey("authorize_ai_replies")
+        val aiAudit = stringPreferencesKey("ai_reply_events")
         val aiEnabled = booleanPreferencesKey("ai_enabled")
         val wallpaper = stringPreferencesKey("wallpaper")
         val localMatches = stringPreferencesKey("local_matches")
@@ -287,10 +289,34 @@ class ExwaPrefs(private val context: Context) {
     val celebrated: Flow<Boolean> = safeData.map { it[K.celebrated] ?: false }
     val chatLocalJson: Flow<String> = safeData.map { it[K.chatLocal] ?: "{}" }
 
+    val aiReplies = safeData.map { it[K.linked] == true && it[K.aiReplies] == true }
+    val aiAudit = safeData.map { it[K.aiAudit].orEmpty().lines().filter(String::isNotBlank) }
+    private fun recordAccess(values: MutablePreferences, event: String) {
+        val entry = app.orubus.exwa.features.FeatureStore.fmtTime(System.currentTimeMillis()) + " · " + event
+        values[K.aiAudit] = (listOf(entry) + values[K.aiAudit].orEmpty().lines()).take(30).joinToString("\n")
+    }
+    suspend fun authorizeReplies(allow: Boolean) {
+        context.dataStore.edit {
+            check(!allow || (it[K.linked] == true && it[K.aiEnabled] != false))
+            it[K.aiReplies] = allow
+            recordAccess(it, if (allow) "AI replies authorized" else "Permission revoked")
+        }
+    }
+    suspend fun auditReply(event: String) {
+        edit { if (it[K.linked] == true) recordAccess(it, event) }
+    }
     val aiEnabled = safeData.map { it[K.aiEnabled] ?: true }
     val wallpaper = safeData.map { it[K.wallpaper] ?: "Default" }
     val syncSummary = safeData.map { it[K.syncSummary] ?: "" }
-    suspend fun setAiEnabled(enabled: Boolean) { edit { it[K.aiEnabled] = enabled } }
+    suspend fun setAiEnabled(enabled: Boolean) {
+        edit {
+            it[K.aiEnabled] = enabled
+            if (!enabled && it[K.aiReplies] == true) {
+                it.remove(K.aiReplies)
+                recordAccess(it,"AI disabled · permission revoked")
+            }
+        }
+    }
     suspend fun setWallpaper(name: String) { edit { it[K.wallpaper] = name } }
 
     val localMatches = safeData.map { prefs ->
@@ -321,6 +347,10 @@ class ExwaPrefs(private val context: Context) {
     }
     suspend fun completeLink(phone: String, summary: String, aliases: String = "{}") {
         edit {
+            if (it[K.phone] != phone) {
+                it.remove(K.aiReplies)
+                it.remove(K.aiAudit)
+            }
             it[K.linked] = true
             it[K.phone] = phone
             it[K.celebrated] = false
@@ -345,6 +375,8 @@ class ExwaPrefs(private val context: Context) {
         edit {
             it[K.linked] = v
             if (!v) {
+                it.remove(K.aiReplies)
+                it.remove(K.aiAudit)
                 it[K.aiEnabled]=false
                 val opts=org.json.JSONObject(it[K.options] ?: "{}")
                 opts.remove("|guestHistory")

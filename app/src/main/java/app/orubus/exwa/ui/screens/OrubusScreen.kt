@@ -171,6 +171,69 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             finally{busy=false}
         }
     }
+    val importFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)scope.launch{
+            busy=true
+            error=null
+            val prefix=draft
+            try{
+                draft=withContext(Dispatchers.IO){
+                    require(uri.scheme=="content")
+                    requireNotNull(context.contentResolver.openInputStream(uri)).use{importedPrompt(it,prefix)}
+                }
+                task=AiTask.Chat
+                photo=null
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){error="Choose a UTF-8 text file that fits in the 4,000-character draft."}
+            finally{busy=false}
+        }
+    }
+    var canRegenerate by remember(owner,enabled,keep,session){mutableStateOf(false)}
+    fun send(retry:String?=null){
+        val pending = retry ?: draft.trim().ifBlank{"Describe this photo."}
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val prompt=guestPrompt(pending,if(retry==null)history else history.dropLast(2),opts?.on("guestContext")==true)
+                val response=if(plugin)OrubusPlugin.ask(requireNotNull(activity),task,
+                    if(task==AiTask.Chat || task==AiTask.See)prompt else pending,model.id,photo,owner){chunk->
+                    launch(Dispatchers.Main.immediate){streaming=chunk}
+                }else AiAnswer(client.send(prompt))
+                if(retry==null)history.add(Turn(true,pending)) else history.removeAt(history.lastIndex)
+                history.add(Turn(false,response.text,response.image))
+                // Bound decoded artwork references. Saving an image is always explicit.
+                history.indices.filter{history[it].art!=null}.dropLast(4).forEach{i->
+                    history[i]=history[i].copy(art=null,text="Image no longer in memory")
+                }
+                canRegenerate=plugin && task==AiTask.Chat
+                photo=null
+                task=AiTask.Chat
+                draft = ""
+                if(keep){
+                    val turns=history.takeLast(60).map{it.mine to it.text}
+                    val account=owner
+                    try{withContext(Dispatchers.IO){storage.saveGuestHistory(account,turns)}}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){error="Reply received. Couldn’t save this conversation locally."}
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: com.orubus.duckai.DuckEngine.BusyException) {
+                error = "Orubus is busy. Try again in a moment. Your draft is still here."
+            } catch (_: com.orubus.duckai.DuckEngine.NetworkDeadException) {
+                error = "You’re offline. Try again when connected. Your draft is still here."
+            } catch (_: GuestLimit) {
+                error = "Daily guest limit reached. Your draft is still here."
+            } catch (_: Exception) {
+                error = if(plugin)"${task.label} unavailable. Check the network or choose another model. Your draft is still here."
+                    else "No reply received. Check your connection and try again."
+            } finally {
+                streaming=""
+                busy = false
+            }
+        }
+    }
     val acknowledged=opts?.on("deviceNotice")==true
     if(enabled && plugin && !acknowledged){
         AlertDialog(onDismissRequest=back,title={Text("Orubus AI on this device")},
@@ -184,6 +247,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         OrubusVoice({voice=false}){spoken->
             val prompt=guestPrompt(spoken,history,opts?.on("guestContext")==true)
             val answer=if(plugin)OrubusPlugin.ask(requireNotNull(activity),AiTask.Chat,prompt,model.id,null,owner).text else client.send(prompt)
+            canRegenerate=false
             history.add(Turn(true,spoken))
             history.add(Turn(false,answer))
             if(keep){
@@ -257,11 +321,14 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                 turn.art?.let{GeneratedArt(it)}
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = if (turn.mine) Arrangement.End else Arrangement.Start) {
                     SelectionContainer {
-                        Text(turn.text, color = palette.text, modifier = Modifier.fillMaxWidth(0.9f)
+                        Text(remember(turn.text,turn.mine){if(turn.mine)androidx.compose.ui.text.AnnotatedString(turn.text) else orubusText(turn.text)}, color = palette.text, modifier = Modifier.fillMaxWidth(0.9f)
                             .background(if (turn.mine) palette.bubbleOut else palette.surfaceHi, RoundedCornerShape(20.dp))
                             .padding(14.dp))
                     }
                 }
+            }
+            if(canRegenerate && !busy && draft.isEmpty() && plugin && task==AiTask.Chat && history.size>=2 && history.last().art==null) item{
+                TextButton(onClick={if(!busy && history.size>=2)send(history[history.lastIndex-1].text)}){Text("Regenerate response")}
             }
             if(streaming.isNotBlank())item{Text(streaming,color=palette.text)}
             if (busy || !ready && error==null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -286,6 +353,10 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             if(plugin && enabled)Box{
                 IconButton(enabled=!busy,onClick={menu=true}){Icon(Icons.Filled.Add,"AI tools")}
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                    DropdownMenuItem(text={Text("Import text into draft")},onClick={
+                        menu=false
+                        importFile.launch(arrayOf("text/*","application/json"))
+                    })
                     AiTask.entries.forEach{option->
                         DropdownMenuItem(text={Text(option.label)},onClick={
                             menu=false
@@ -304,44 +375,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                 }) }, maxLines = 5,
                 modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp))
             FilledIconButton(enabled = enabled && ready && opts!=null && draft.length<=4000 && (draft.isNotBlank() || task==AiTask.See && photo!=null) && !busy, onClick = {
-                val pending = draft.trim().ifBlank{"Describe this photo."}
-                busy = true
-                error = null
-                scope.launch {
-                    try {
-                        val prompt=guestPrompt(pending,history,opts?.on("guestContext")==true)
-                        val response=if(plugin)OrubusPlugin.ask(requireNotNull(activity),task,
-                            if(task==AiTask.Chat || task==AiTask.See)prompt else pending,model.id,photo,owner){chunk->
-                            launch(Dispatchers.Main.immediate){streaming=chunk}
-                        }else AiAnswer(client.send(prompt))
-                        history.add(Turn(true,pending))
-                        history.add(Turn(false,response.text,response.image))
-                        // Bound decoded artwork references. Saving an image is always explicit.
-                        history.indices.filter{history[it].art!=null}.dropLast(4).forEach{i->
-                            history[i]=history[i].copy(art=null,text="Image no longer in memory")
-                        }
-                        photo=null
-                        task=AiTask.Chat
-                        draft = ""
-                        if(keep){
-                            val turns=history.takeLast(60).map{it.mine to it.text}
-                            val account=owner
-                            try{withContext(Dispatchers.IO){storage.saveGuestHistory(account,turns)}}
-                            catch(e:CancellationException){throw e}
-                            catch(_:Exception){error="Reply received. Couldn’t save this conversation locally."}
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: GuestLimit) {
-                        error = "Daily guest limit reached. Your draft is still here."
-                    } catch (_: Exception) {
-                        error = if(plugin)"${task.label} unavailable. Check the network or choose another model. Your draft is still here."
-                            else "No reply received. Check your connection and try again."
-                    } finally {
-                        streaming=""
-                        busy = false
-                    }
-                }
+                send()
             }) {
                 Icon(Icons.AutoMirrored.Filled.Send, "Send text to Orubus AI")
             }

@@ -124,6 +124,21 @@ class FeatureStore(context: Context) {
         }
     }
 
+    internal fun jobs(owner: String): List<LocalJob> {
+        val data = JSONObject(prefs.getString("timedJobs", "{}") ?: "{}")
+        if (data.optString("owner") != owner) return emptyList()
+        val arr = data.getJSONArray("jobs")
+        return List(arr.length()) { LocalJob.decode(arr.getJSONObject(it)) }
+    }
+
+    internal fun saveJobs(owner: String, jobs: List<LocalJob>) {
+        require(owner.isNotBlank() && jobs.size <= 24)
+        val arr = JSONArray()
+        jobs.forEach { arr.put(it.encode()) }
+        val data = JSONObject().put("owner", owner).put("jobs", arr)
+        check(prefs.edit().putString("timedJobs", data.toString()).commit())
+    }
+
     // ---------------- automation ----------------
     data class Workflow(
         val id: String,

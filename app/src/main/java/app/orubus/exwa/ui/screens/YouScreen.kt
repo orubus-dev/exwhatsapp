@@ -196,6 +196,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             "labels" -> app.orubus.exwa.features.LabelsScreen(featureStore) { featureOpen = null }
             "search" -> app.orubus.exwa.features.SearchScreen(chats, openChat, { featureOpen = null }, onMatch=openResult)
             "export" -> app.orubus.exwa.features.ExportScreen { featureOpen = null }
+            "aiAccounts" -> AiAccountAccess(prefs,profName,profPic) { featureOpen = null }
             "automation" -> app.orubus.exwa.features.AutomationScreen(featureStore, prefs) { featureOpen = null }
             "gallery" -> app.orubus.exwa.features.MediaGalleryScreen { featureOpen = null }
             "storage" -> app.orubus.exwa.features.StorageScreen { featureOpen = null }
@@ -643,7 +644,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             val hub = listOf(
                 Triple("vault", "Hidden Chat Vault", "PIN protection"),
                 Triple("privacy", "Privacy Hub", "lock · previews · DND · profiles"),
-                Triple("automation", "Automation", "workflows · focus · logs"),
+                Triple("aiAccounts", "AI account access", "reply permissions · history"),
+                Triple("automation", "Automations", "schedules · workflows · focus · logs"),
                 Triple("reminders", "Reminders", "never miss the follow-up"),
                 Triple("notes", "Notes & Labels", "private notes, contact labels"),
                 Triple("gallery", "Media & Storage", "gallery · analyser · duplicates"),

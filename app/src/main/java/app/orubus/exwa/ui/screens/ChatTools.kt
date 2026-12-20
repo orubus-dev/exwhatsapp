@@ -262,7 +262,7 @@ private fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,section:
     if(o.on("business",default=true) && !o.concealed(chat)) {
         var word by androidx.compose.runtime.saveable.rememberSaveable(chat){mutableStateOf(o.get("keyword",chat))}
         var answer by remember {mutableStateOf(o.get("response",chat))}
-        var ai by remember {mutableStateOf(o.on("autoAi",chat,true))}
+        var ai by remember {mutableStateOf(o.on("autoAi",chat,false))}
         if(section!=3)return
         Section("Business replies")
         OutlinedTextField(word,{word=it.take(64)},Modifier.fillMaxWidth().padding(bottom=10.dp),singleLine=true,label={Text("Exact keyword")})
@@ -271,7 +271,7 @@ private fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,section:
         Text("Saving activates automatic replies in this conversation. Only new exact matches qualify, once every ten minutes. Ghost mode and private reads pause replies.")
         val valid=word.trim().length>=2 && answer.isNotBlank() && !answer.trim().equals(word.trim(),true) && (!ai || word.none{it.isDigit()})
         TextButton(enabled=valid,onClick={scope.launch{
-            if(ai && !prefs.aiEnabled.first()){ctx.notice("Enable Orubus in AI settings first.");return@launch}
+            if(ai && (!prefs.aiEnabled.first() || !prefs.aiReplies.first())){ctx.notice("Authorize this account in Settings → AI account access first.");return@launch}
             prefs.option("respond",false,chat)
             prefs.option("keyword",word.trim(),chat)
             prefs.option("response",answer.trim(),chat)

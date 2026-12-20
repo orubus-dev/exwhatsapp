@@ -66,6 +66,24 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Exwa.Starting">
         </activity>
+        <receiver android:name=".features.JobReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".features.SecondJobs" android:exported="false" android:process=":account2">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".features.ThirdJobs" android:exported="false" android:process=":account3">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".notify.ReplyAction" android:exported="false"/>
         <activity android:name=".notify.AlertPage" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
         <receiver android:name=".notify.ReplySecond" android:exported="false" android:process=":account2"/>

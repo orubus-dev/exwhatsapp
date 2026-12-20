@@ -174,6 +174,7 @@ internal fun OrubusVoice(exit:()->Unit,respond:suspend (String)->String){
                                 }
                             }
                         }catch(e:CancellationException){throw e}
+                        catch(_:com.orubus.duckai.DuckEngine.BusyException){if(ticket==generation)stop("Orubus is busy. Try again shortly.")}
                         catch(_:Exception){if(ticket==generation)stop("Couldn’t complete this turn. Check your connection and guest allowance.")}
                     }
                 }
