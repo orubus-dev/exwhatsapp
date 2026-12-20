@@ -105,6 +105,21 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val audio=remember{ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager}
     val oldMode=remember{audio.mode}
+    val oldRoute=remember { if(android.os.Build.VERSION.SDK_INT>=31)runCatching{audio.communicationDevice}.getOrNull() else null }
+    var bluetooth by remember {mutableStateOf(false)}
+    fun route(bt:Boolean,loud:Boolean):Boolean = runCatching {
+        if(android.os.Build.VERSION.SDK_INT>=31) {
+            val device=audio.availableCommunicationDevices.firstOrNull { d ->
+                when {
+                    bt -> d.type==android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                          d.type==android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                    loud -> d.type==android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    else -> d.type==android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+            }
+            device!=null && audio.setCommunicationDevice(device)
+        } else if(!bt) {audio.isSpeakerphoneOn=loud;true} else false
+    }.getOrDefault(false)
     val oldSpeaker=remember{audio.isSpeakerphoneOn}
     var speaker by remember {mutableStateOf(item.video)}
     var muted by remember {mutableStateOf(false)}
@@ -144,7 +159,14 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
         lifecycle.addObserver(watcher)
         onDispose {
             lifecycle.removeObserver(watcher)
-            if(accepted)runCatching{audio.isSpeakerphoneOn=oldSpeaker;audio.mode=oldMode}
+            if(accepted) {
+                runCatching {
+                    if(android.os.Build.VERSION.SDK_INT>=31) {
+                        if(oldRoute==null || !audio.setCommunicationDevice(oldRoute))audio.clearCommunicationDevice()
+                    } else audio.isSpeakerphoneOn=oldSpeaker
+                }
+                runCatching{audio.mode=oldMode}
+            }
             peer.close()
         }
     }
@@ -188,7 +210,10 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
     LaunchedEffect(Unit) {
         try {
             audio.mode=AudioManager.MODE_IN_COMMUNICATION
-            audio.isSpeakerphoneOn=speaker
+            if(oldRoute?.type in listOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,android.media.AudioDeviceInfo.TYPE_BLE_HEADSET)){
+                bluetooth=true
+                speaker=false
+            } else if(speaker) speaker=route(false,true)
             peer.open()
             local=peer.local
             if(item.incoming!=null)peer.remote(false,item.incoming.sdp)
@@ -198,7 +223,14 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
             sent=true
             phase=if(item.incoming==null)"Calling…" else "Connecting…"
             item.signal(if(item.incoming==null)"offer" else "answer",sdp)
-        } catch(e:Exception) {ensureActive();if(!connected)close(null,"Couldn’t set up the call. Check your connection and device permissions.")}
+        } catch(e:LinkageError) {
+            app.orubus.exwa.engine.CrashNet.recordFailure("RTC library",e)
+            close(null,"Call engine unavailable on this device. Check your installation.")
+        } catch(e:Exception) {
+            ensureActive()
+            app.orubus.exwa.engine.CrashNet.recordFailure("RTC setup",e)
+            if(!connected)close(null,"Couldn’t set up the call. Check your connection and device permissions.")
+        }
     }
     Dialog(onDismissRequest={hangup()},properties=DialogProperties(usePlatformDefaultWidth=false,
         securePolicy=SecureFlagPolicy.SecureOn,dismissOnClickOutside=false)){
@@ -212,12 +244,18 @@ private fun CallPanel(item:Invitation,finish:(String?,String?)->Unit) {
                     if(camera)local?.let{Feed(peer,it,true,Modifier.align(Alignment.BottomEnd).size(104.dp,140.dp))}
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+                    if(local!=null || (!item.video && sent)){
                     CallControl(if(muted)"Unmute" else "Mute",if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,muted){muted=!muted;peer.muted(muted)}
                     CallControl(if(speaker)"Earpiece" else "Speaker",if(speaker)Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,speaker){
-                        speaker=!speaker
-                        audio.isSpeakerphoneOn=speaker
+                        if(route(false,!speaker)){speaker=!speaker;bluetooth=false}
+                        else ctx.notice("Audio route unavailable.")
                     }
-                    if(item.video){
+                    if(android.os.Build.VERSION.SDK_INT>=31)CallControl("Bluetooth",Icons.Filled.Bluetooth,bluetooth){
+                        if(route(!bluetooth,false)){bluetooth=!bluetooth;speaker=false}
+                        else ctx.notice("Connect a compatible headset or select a different audio output.")
+                    }
+                    }
+                    if(item.video && local!=null){
                         CallControl(if(camera)"Video off" else "Video on",if(camera)Icons.Filled.Videocam else Icons.Filled.VideocamOff,!camera){camera=!camera;peer.camera(camera)}
                         if(camera)CallControl("Flip",Icons.Filled.FlipCameraIos,false){peer.flip()}
                     }

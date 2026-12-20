@@ -28,7 +28,7 @@ import kotlin.concurrent.thread
  *    is exactly the ANR evidence that Android never shows the user;
  *  - it counts back-to-back broken launches: two in a row and the next
  *    start opens in SAFE MODE — a plain, glass-free recovery screen with a
- *    copy-report button and a one-tap full reset;
+ *    copy-report button and a non-destructive refresh;
  *  - the streak clears the moment the main thread proves responsive.
  *
  * Everything is bounded (log file capped, stack depth capped, wakeups rare)
@@ -41,7 +41,6 @@ object CrashNet {
     private const val PREFS = "exwa_crashnet"
     private const val KEY_STREAK = "streak"
     private const val SAFE_MODE_STREAK = 2
-    private const val HEARTBEAT = "crashnet_alive"
     private const val KEY_EXIT = "last_exit"
 
     @Volatile
@@ -100,14 +99,14 @@ object CrashNet {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             runCatching {
-                log("FATAL on ${t.name}: ${e.javaClass.name}: ${e.message ?: "-"}")
-                e.stackTrace.take(40).forEach { log("  at $it") }
+                recordFailure("FATAL on ${t.name}", e)
                 bumpStreak()
             }
             previous?.uncaughtException(t, e)
         }
 
         // ---- main-thread watchdog -----------------------------------------
+        healthySince = android.os.SystemClock.elapsedRealtime()
         val main = Handler(Looper.getMainLooper())
         thread(name = "exwa-watchdog", isDaemon = true, priority = Thread.MIN_PRIORITY) {
             while (true) {
@@ -125,7 +124,7 @@ object CrashNet {
                     Thread.sleep(20_000)
                 } else {
                     val current = runCatching { streakPrefs?.getInt(KEY_STREAK, 0) ?: 0 }.getOrDefault(0)
-                    if (current > 0) markAlive()
+                    if (!safeMode && current > 0 && android.os.SystemClock.elapsedRealtime()-healthySince >= 30_000) markAlive()
                 }
             }
         }
@@ -167,7 +166,7 @@ object CrashNet {
      * The human-readable report — recent log tail. Null when nothing ever
      * went wrong, so the UI only shows the reporter when there is news.
      */
-    fun report(maxChars: Int = 1500): String? {
+    fun report(maxChars: Int = 32000): String? {
         synchronized(lock) {
             return runCatching {
                 val f = logFile ?: return null
@@ -181,29 +180,23 @@ object CrashNet {
         }
     }
 
-    /** Full reset — clears every volatile piece of exwa state on-disk. */
-    fun resetAll(ctx: Context): List<String> {
-        val wiped = mutableListOf<String>()
-        fun kill(f: File?) {
-            runCatching {
-                if (f == null) return
-                if (f.isDirectory) f.listFiles()?.forEach { kill(it) }
-                if (f.exists() && f.delete()) wiped.add(f.name)
+    // Avoid exporting exception messages, which can contain private chat text.
+    fun recordFailure(stage:String, failure:Throwable) {
+        log(buildString {
+            append(stage).append(" · ").append(app.orubus.exwa.BuildConfig.VERSION_NAME)
+            append(" · API ").append(android.os.Build.VERSION.SDK_INT)
+            generateSequence(failure){it.cause}.take(5).forEach {
+                append("\n").append(it.javaClass.name)
+                it.stackTrace.take(40).forEach { frame -> append("\n  at ").append(frame) }
             }
-        }
-        val files = Accounts.files(ctx)
-        kill(File(files, "datastore"))                 // DataStore prefs
-        kill(File(files, "exwa.db"))                   // Rust core session DB
-        kill(File(files, "exwa.db-wal"))
-        kill(File(files, "exwa.db-shm"))
-        kill(File(files, "logs"))                      // engine logs
-        kill(File(files, FILE))                        // the crash log itself
-        kill(File(files, HEARTBEAT))                   // the heartbeat marker
-        runCatching {
-            // SharedPreferences xml lives next to filesDir: <data>/shared_prefs/<name>.xml
-            kill(File(ctx.filesDir.parentFile, "shared_prefs/"+Accounts.scoped(PREFS)+".xml"))
-        }
-        markAlive()
-        return wiped
+        })
+    }
+
+    @Volatile private var healthySince=0L
+
+    fun retryStartup() {
+        healthySince=android.os.SystemClock.elapsedRealtime()
+        // Keep the streak until the watchdog sees a healthy, responsive launch.
+        safeMode = false
     }
 }

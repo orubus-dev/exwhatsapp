@@ -158,22 +158,34 @@ internal class DirectPeer(
 
     fun muted(value:Boolean){mic?.setEnabled(!value)}
     fun camera(value:Boolean){
+        if(closed.get())return
         runCatching {
             if(value) cam?.startCapture(640,480,24)
             local?.setEnabled(value)
             if(!value)cam?.stopCapture()
         }.onFailure {observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)}
     }
-    fun flip(){cam?.switchCamera(null)}
+    fun flip(){
+        if(closed.get())return
+        runCatching{cam?.switchCamera(null)}.onFailure{
+            app.orubus.exwa.engine.CrashNet.recordFailure("Camera switch",it)
+            observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)
+        }
+    }
     fun close(){
         if(!closed.compareAndSet(false,true))return
         collected.cancel()
+        // A delayed button callback must never touch a disposed JNI track.
+        val videoTrack=local
+        val audioTrack=mic
+        local=null
+        mic=null
         runCatching {cam?.stopCapture()}
         runCatching {cam?.dispose()}
         runCatching {helper?.dispose()}
         runCatching {peer?.dispose()}
-        runCatching {mic?.dispose()}
-        runCatching {local?.dispose()}
+        runCatching {audioTrack?.dispose()}
+        runCatching {videoTrack?.dispose()}
         runCatching {videoSource?.dispose()}
         runCatching {audioSource?.dispose()}
         runCatching {factory?.dispose()}
