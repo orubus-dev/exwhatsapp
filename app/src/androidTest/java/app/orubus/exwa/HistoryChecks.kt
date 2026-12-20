@@ -119,6 +119,7 @@ class HistoryChecks : Instrumentation() {
         out.putString("legacyStatusPreview","passed")
         check(chatThumbnail(sample,thumbMeta)?.size==4)
         check(chatThumbnail(sample.copy(kind="video"),thumbMeta)?.size==4)
+        check(chatThumbnail(sample.copy(kind="document"),thumbMeta)?.size==4)
         check(chatThumbnail(sample.copy(viewOnce=true),thumbMeta)==null)
         check(chatThumbnail(sample.copy(deleted=true),thumbMeta)==null)
         check(mayFetchPreview(sample,thumbMeta) && !mayFetchPreview(sample.copy(viewOnce=true),thumbMeta))
@@ -150,6 +151,28 @@ class HistoryChecks : Instrumentation() {
         }
         pattern.recycle()
         out.putString("photoBrushes","passed")
+        val policy=app.orubus.exwa.features.WorkflowPolicy
+        val proposal=policy.draft("""{"name":"Night shift","action":"priority","trigger":"schedule","condition":"22-7"}""")
+        check(!proposal.enabled && !policy.matches(proposal,"","", "text",0))
+        val enabled=proposal.copy(enabled=true)
+        check(policy.matches(enabled,"","","text",22*60))
+        check(policy.matches(enabled,"","","text",419))
+        check(!policy.matches(enabled,"","","text",420))
+        check(!policy.valid(enabled.copy(condition="0-99")))
+        check(!policy.valid(enabled.copy(action="send")))
+        check(runCatching{policy.draft("""{"name":"x","action":"log","trigger":"message","condition":"","script":"x"}""")}.isFailure)
+        check(policy.matches(enabled.copy(trigger="media",condition="document"),"","","document",5))
+        out.putString("ruleBoundaries","passed")
+        checkUploadLayers()
+        checkDocumentViewer(targetContext)
+        check(app.orubus.exwa.ui.screens.dialingRegions.size==245)
+        check(app.orubus.exwa.ui.screens.parseDialingInput("+234 803 123 4567","US")==("NG" to "8031234567"))
+        check(app.orubus.exwa.ui.screens.contactNumber("NG","08031234567")=="2348031234567")
+        check(app.orubus.exwa.ui.screens.contactEditorIntent("Fixture","12025550122","","",null)
+            .getStringExtra(android.provider.ContactsContract.Intents.Insert.PHONE)=="+12025550122")
+        out.putString("contactDialing","passed")
+        out.putString("documentViewer","passed")
+        out.putString("uploadLayers","passed")
         val link66=Message("link","direct",false,1L,"See https://example.org/info")
         check(messageDetails(link66)?.title=="example.org")
         check(messageDetails(link66.copy(body="https://fake.org@real.org"))==null)
@@ -693,6 +716,7 @@ class HistoryChecks : Instrumentation() {
         }finally{targetContext.deleteDatabase(name)}
 
         interfaceChecks(out)
+        statusGapChecks(out)
         val file = java.io.File.createTempFile("history-test", ".db", targetContext.cacheDir)
         val chat = "2345678999@lid"
         try {
@@ -1123,13 +1147,13 @@ class HistoryChecks : Instrumentation() {
                     .put("data",payload.put("id",testId)),targetContext,settings)
                 kotlinx.coroutines.delay(350)
             }
-            fun active(tag: String) = nm.activeNotifications.any { it.tag == "$tag-$testId" }
+            fun active(tag: String) = nm.activeNotifications.any { it.tag == (if(tag=="msg") MessageAlerts.threadTag(chat) else "$tag-$testId") }
             try {
                 emit("message.new",org.json.JSONObject().put("chatId",chat).put("muted",true))
                 check(!active("msg"))
                 emit("message.new",org.json.JSONObject().put("chatId",chat).put("body","Local notification test"))
                 check(active("msg"))
-                val card=nm.activeNotifications.first{it.tag=="msg-"+testId}.notification
+                val card=nm.activeNotifications.first{it.tag==MessageAlerts.threadTag(chat)}.notification
                 check(card.actions.orEmpty().map{it.title.toString()}==listOf("Reply","Mute"))
                 check(card.actions[0].remoteInputs.single().resultKey=="text")
                 check(card.group!=null && card.contentIntent!=null)
@@ -1163,19 +1187,23 @@ class HistoryChecks : Instrumentation() {
                 settings.saveOption("muteUntil","")
                 out.putString("muteDurations","passed")
                 MessageAlerts.show(targetContext,"one",chat,"Test A","First","messages",false)
-                kotlinx.coroutines.delay(350)
+                MessageAlerts.show(targetContext,"two",chat,"Test A","Second","messages",false)
                 MessageAlerts.show(targetContext,"two",chat,"Test A","Second","messages",false)
                 kotlinx.coroutines.delay(350)
                 MessageAlerts.show(targetContext,"three",otherKey,"Test B","Redacted","messages",true)
                 kotlinx.coroutines.delay(500)
                 val cards=nm.activeNotifications.filter{it.notification.group==card.group && it.id==2}
-                check(cards.size==2 && cards.first{it.tag=="msg-two"}.notification.number==2)
-                check(cards.first{it.tag=="msg-three"}.notification.actions.isNullOrEmpty())
+                check(cards.size==2 && cards.first{it.tag==MessageAlerts.threadTag(chat)}.notification.number==2)
+                val privateCard=cards.first{it.tag==MessageAlerts.threadTag(otherKey)}.notification
+                check(privateCard.actions.isNullOrEmpty() && privateCard.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString()=="New message")
+                val latest=cards.first{it.tag==MessageAlerts.threadTag(chat)}.notification
+                check(latest.extras.getStringArray("messagesSeen")?.toList()==listOf("one","two"))
+                MessageAlerts.replied(targetContext,MessageAlerts.threadTag(chat),"stale-action")
                 check(nm.activeNotifications.any{it.id==3 && it.notification.group==card.group})
                 MessageAlerts.cancel(targetContext,otherKey)
                 kotlinx.coroutines.delay(350)
-                check(nm.activeNotifications.any{it.tag=="msg-two"})
-                check(nm.activeNotifications.none{it.tag=="msg-three"})
+                check(nm.activeNotifications.any{it.tag==MessageAlerts.threadTag(chat)})
+                check(nm.activeNotifications.none{it.tag==MessageAlerts.threadTag(otherKey)})
                 out.putString("lastNotificationSurvives","passed")
                 MessageAlerts.cancel(targetContext,"")
                 out.putString("groupedAlerts","passed")
@@ -1195,7 +1223,7 @@ class HistoryChecks : Instrumentation() {
                 settings.option("ghost","")
                 out.putString("privacy","passed")
             } finally {
-                nm.cancel("msg-$testId",2)
+                nm.cancel(MessageAlerts.threadTag(chat),2)
                 nm.cancel("call-$testId",2)
             }
             val key = ByteArray(32) { 9 }
@@ -1827,7 +1855,7 @@ private suspend fun android.app.Instrumentation.verifyAlertAuthors(nm:android.ap
             var result:android.app.Notification?=null
             while(result==null){
                 kotlinx.coroutines.delay(100)
-                result=nm.activeNotifications.firstOrNull{it.tag=="msg-"+id}?.notification
+                result=nm.activeNotifications.firstOrNull{it.tag==MessageAlerts.threadTag(group) && it.notification.extras.getStringArray("messagesSeen")?.lastOrNull()==id}?.notification
             }
             result
         }

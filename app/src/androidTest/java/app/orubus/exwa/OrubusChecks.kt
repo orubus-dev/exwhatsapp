@@ -38,7 +38,10 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
         prefs.option("deviceAI",true)
     }
     try{
-        for(mode in listOf("empty","chat","image","light","thread")){
+        val sample=targetContext.cacheDir.resolve("studio-document.md")
+        sample.writeText("Project notes\n\n"+(1..60).joinToString("\n"){"Section $it · Review drawings and export a copy."})
+        for(mode in listOf("document","empty","thread","chat","image","light")){
+
             if(mode=="thread")runBlocking{
                 val turns=listOf(true to "Hey",false to "Hey. What’s on your mind?",true to "What’s up",
                     false to "All good. How’s life on your end? Writing, coding, or finally taking a break?")
@@ -54,13 +57,19 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                 host.setContent{
                     ExwaTheme(darkMode=if(mode=="light")"light" else "dark"){
                         Dialog({},properties=DialogProperties(usePlatformDefaultWidth=false,
-                            securePolicy=SecureFlagPolicy.SecureOff)){
+                            decorFitsSystemWindows=false,securePolicy=SecureFlagPolicy.SecureOff)){
                             source=(LocalView.current.parent as DialogWindowProvider).window
+                            source.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             Box(Modifier.fillMaxSize().background(orubusCanvas()).onGloballyPositioned{
                                 out.putString("bounds"+mode,it.size.toString())
                                 if(it.size.width>0 && it.size.height>0)ready.countDown()
                             }){
-                                if(mode=="empty" || mode=="thread")OrubusScreen(prefs,""){}
+                                if(mode=="document"){
+                                    androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.glass.LocalLiquidMode provides true){
+                                        DocumentContent(app.orubus.exwa.data.Message("local","test",false,0,"Notes.md","document",
+                                            meta="""{"fileName":"Notes.md"}"""),sample,ExwaPrefs.Options(),"Notes.md","MD · 3 KB",{}, {})
+                                    }
+                                }else if(mode=="empty" || mode=="thread")app.orubus.exwa.glass.ExwaGlassRoot(Modifier.fillMaxSize()){OrubusScreen(prefs,""){}}
                                 else Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
                                     OrubusTurn("Hey",true,onHold={held.countDown()})
                                     OrubusTurn("Hey. What’s on your mind?",false,voice={})
@@ -73,7 +82,9 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                     }
                 }
             }
+            out.putString("loading",mode)
             check(ready.await(8,TimeUnit.SECONDS))
+            out.remove("loading")
             Thread.sleep(1250)
             waitForIdleSync()
             out.putString("decor"+mode,source.decorView.width.toString()+"x"+source.decorView.height)
@@ -82,7 +93,7 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
             for(attempt in 1..5){
                 val copied=CountDownLatch(1)
                 runOnMainSync{
-                    try{PixelCopy.request(source,pixels,{result=it;copied.countDown()},Handler(Looper.getMainLooper()))}
+                    try{PixelCopy.request(source,android.graphics.Rect(0,0,pixels.width,pixels.height),pixels,{result=it;copied.countDown()},Handler(Looper.getMainLooper()))}
                     catch(_:IllegalArgumentException){copied.countDown()}
                 }
                 check(copied.await(4,TimeUnit.SECONDS))
@@ -102,7 +113,12 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                 check(pixels.compress(Bitmap.CompressFormat.PNG,100,it))
             }
             if(mode=="empty" || mode=="thread"){
-                runOnMainSync{runCatching{source.decorView.draw(android.graphics.Canvas(pixels))}}
+                runOnMainSync{
+                    val screen=IntArray(2)
+                    source.decorView.getLocationOnScreen(screen)
+                    out.putString("surface"+mode,screen.joinToString(","))
+                    runCatching{source.decorView.draw(android.graphics.Canvas(pixels))}
+                }
                 targetContext.cacheDir.resolve("studio-$mode-draw.png").outputStream().use{
                     check(pixels.compress(Bitmap.CompressFormat.PNG,100,it))
                 }
@@ -124,6 +140,10 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                 if(success)Thread.sleep(450)
             }
             out.putString(mode,"passed")
+            if(mode=="light")check(out.getString("longPress")=="passed")
         }
+    }catch(e:Exception){
+        out.putString("failureSite",e.stackTrace.firstOrNull{it.fileName=="OrubusChecks.kt"}?.lineNumber.toString())
+        throw e
     }finally{runOnMainSync{host.finish()}}
 }
