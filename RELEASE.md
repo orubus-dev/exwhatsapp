@@ -1,3 +1,16 @@
+# exwa 0.3.26 — Lucent Lab
+
+- **Voice replies** keep the original sender and message above the voice note. Choose Reply, record, review and send. Replies to an active Status also keep the post reference.
+- **Downloads** prepares the EXWA directory at first launch on Android 10 or later. Only explicit exports create public copies.
+- **Liquid Glass** extends the shared blur and refraction renderer to menus, alerts, sheets, the floating Orubus menu and chat controls. Material styling remains available. Older Android versions use a frosted fallback.
+- **Message cards** show contacts, location details and website domains without requesting a website in the background.
+- **Photo tools** include a pixelation brush and a soft blur brush. Review the result before sharing. These effects are visual and should not be used to redact secrets.
+- **View once** offers Retry after a download failure. It keeps the one-use limit. Supported photos use orientation-aware decoding on Android 9 and later.
+- **Orubus voice** opens the Duck.ai voice interface in EXWA. Start voice chat in the page and grant microphone access for that session. Ending the call or leaving the app closes the session.
+- **EXWA calls** handle audio interruptions, mute capture and restore audio routing after hangup. Both people still need compatible EXWA clients in the foreground.
+
+See [development and acceptance checks](DEVELOPMENT_CHECKLIST.md) for test scope and external dependencies.
+
 # exwa 0.3.25.1 — Aurora • Keepsakes
 
 - **Save to device** puts a copy in **My Files → Downloads → EXWA** on Android 10 and later. The confirmation names the destination folder. Android 8 and 9 still ask where to save through Files.
