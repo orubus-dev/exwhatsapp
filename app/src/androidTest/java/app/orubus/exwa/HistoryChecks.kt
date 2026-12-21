@@ -68,6 +68,7 @@ class HistoryChecks : Instrumentation() {
     private var surfaceChecks=false
     private var silentPeers=false
     private var studioChecks=false
+    private var readOnly=false
     private var voiceOnly=false
     private var aiChecks=false
     override fun onCreate(arguments: Bundle?) {
@@ -75,7 +76,8 @@ class HistoryChecks : Instrumentation() {
         opticsOnly=arguments?.getString("surfaces")=="optics"
         surfaceChecks=opticsOnly || arguments?.getString("surfaces")=="yes"
         studioChecks=arguments?.getString("orubus")=="studio"
-        voiceOnly=arguments?.getString("orubus")=="voice"
+        readOnly=arguments?.getString("orubus")=="read"
+        voiceOnly=readOnly || arguments?.getString("orubus")=="voice"
         aiChecks=voiceOnly || arguments?.getString("orubus")=="synthetic"
         super.onCreate(arguments)
         sampleMedia = arguments?.getString("sampleMedia") == "yes"
@@ -163,6 +165,12 @@ class HistoryChecks : Instrumentation() {
         check(runCatching{policy.draft("""{"name":"x","action":"log","trigger":"message","condition":"","script":"x"}""")}.isFailure)
         check(policy.matches(enabled.copy(trigger="media",condition="document"),"","","document",5))
         out.putString("ruleBoundaries","passed")
+        checkAutomationPolicies()
+        out.putString("automationPolicy","passed")
+        verifySpaceCreation()
+        out.putString("spaceCreation","passed")
+        verifyProfilePhotoActions()
+        out.putString("profilePhotoActions","passed")
         checkUploadLayers()
         checkDocumentViewer(targetContext)
         check(app.orubus.exwa.ui.screens.dialingRegions.size==245)
@@ -500,6 +508,36 @@ class HistoryChecks : Instrumentation() {
     }
 
     private suspend fun synthetic(out: Bundle) {
+        verifyStickerEdits(targetContext)
+        out.putString("stickerEdits","passed")
+        verifyCameraBlit()
+        out.putString("cameraProjection","passed")
+        val avc=android.media.MediaCodec.createEncoderByType("video/avc")
+        val hd=try{avc.codecInfo.getCapabilitiesForType("video/avc").videoCapabilities
+            ?.areSizeAndRateSupported(720,1280,20.0)==true}finally{avc.release()}
+        if(hd){
+            verifyCameraBlit(true)
+            out.putString("portraitHd","passed")
+        }
+        verifyNativeVideoCodec()
+        out.putString("nativeVideoCodec","passed")
+        checkNativeMedia()
+        out.putString("nativeAudioFrames","passed")
+        val offer69=org.json.JSONObject("""{"native":true,"ringing":true,"id":"remote-call","chatId":"12@lid","video":true}""")
+        val token69=app.orubus.exwa.call.CallInbox.native(targetContext,offer69)!!
+        try{
+            check(token69.length==32)
+            val ptr=app.orubus.exwa.call.CallInbox.load(targetContext)!!
+            check(matchesNativeOffer(ptr,offer69))
+            check(!matchesNativeOffer(ptr,org.json.JSONObject(offer69.toString()).put("chatId","3@lid")))
+            check(!matchesNativeOffer(ptr,org.json.JSONObject(offer69.toString()).put("id","another")))
+            check(!matchesNativeOffer(ptr,org.json.JSONObject(offer69.toString()).put("video",false)))
+            offer69.put("ringing",false)
+            check(!matchesNativeOffer(ptr,offer69))
+            app.orubus.exwa.call.CallInbox.native(targetContext,offer69)
+            check(app.orubus.exwa.call.CallInbox.load(targetContext)==null)
+        }finally{app.orubus.exwa.call.CallInbox.dismiss(targetContext,token69)}
+        out.putString("nativeOfferIdentity","passed")
         val name="test-outbox-"+java.util.UUID.randomUUID()+".db"
         val number="12025550123"
         val room="12025550124@s.whatsapp.net"
@@ -831,6 +869,16 @@ class HistoryChecks : Instrumentation() {
             live.receive("""{"type":"conversation.item.input_audio_transcription.completed","transcript":"Hi"}""")
             live.receive("""{"type":"response.done"}""")
             check(turns==1)
+            val interrupted69=OrubusTranscript{_,_->error("Mixed interrupted voice turns")}
+            interrupted69.receive("""{"type":"input_audio_buffer.speech_started","item_id":"1"}""")
+            interrupted69.receive("""{"type":"response.created","response":{"id":"old"}}""")
+            interrupted69.receive("""{"type":"input_audio_buffer.speech_started","item_id":"2"}""")
+            interrupted69.receive("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"1","transcript":"late"}""")
+            interrupted69.receive("""{"type":"response.output_audio_transcript.done","response_id":"old","transcript":"unrelated"}""")
+            check(interrupted69.heard.isEmpty() && interrupted69.reply.isEmpty())
+            val voiceContext=voiceHistory(listOf(Turn(true,"Hi"),Turn(false,"Hello")), "test")!!
+            check(voiceContext.getJSONArray("messages").length()==2)
+            check(voiceHistory(listOf(Turn(true,"Photo"),Turn(false,"Image",byteArrayOf(1))), "test")==null)
             out.putString("voiceTranscript","passed")
             val base=targetContext.packageName
             check(Accounts.slotOf(base,base)==1)
@@ -1506,19 +1554,26 @@ class HistoryChecks : Instrumentation() {
     private suspend fun voiceFixture(host:Activity,out:Bundle)=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){
         check(host.packageName.endsWith(".checks64"))
         check(host.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
-        val stream=OrubusLive(host,true,{ out.putString("voiceState",it.name) },{
+        var endedEarly=false
+        val stream=OrubusLive(host,true,{
+            if(it==LivePhase.Ended)endedEarly=true
+            out.putString("voiceState",it.name)
+        },{
             val kind=runCatching{org.json.JSONObject(it).optString("type")}.getOrNull()
             if(kind=="output_audio_buffer.started")out.putString("audioEvent","passed")
             if(kind=="error")out.putString("voiceEvent","rejected")
         })
         try{
-            kotlinx.coroutines.withTimeout(55000){stream.connect()}
+            val prior=voiceHistory(listOf(Turn(true,"Hello"),Turn(false,"Welcome")),com.orubus.duckai.DuckModels.defaults.first().id)
+            kotlinx.coroutines.withTimeout(55000){stream.connect(if(readOnly)"Hello from the reading test." else null,prior)}
             out.putString("voiceChannel","passed")
-            stream.requestTestReply()
+            if(!readOnly)stream.requestTestReply()
             kotlinx.coroutines.withTimeout(15500){
                 while(stream.energy()<=0.000001)kotlinx.coroutines.delay(300)
             }
+            check(!endedEarly)
             out.putString("voiceRoundTrip","passed")
+            out.putString(if(readOnly)"voiceReadAloud" else "voiceWithContext","passed")
         }catch(e:com.orubus.duckai.VoiceChat.Rejected){
             out.putString("voiceHTTP",e.stage+" "+e.status+" "+e.category)
         }finally{stream.close()}

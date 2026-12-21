@@ -40,7 +40,7 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
     try{
         val sample=targetContext.cacheDir.resolve("studio-document.md")
         sample.writeText("Project notes\n\n"+(1..60).joinToString("\n"){"Section $it · Review drawings and export a copy."})
-        for(mode in listOf("document","empty","thread","chat","image","light")){
+        for(mode in listOf("pictures","document","empty","thread","chat","image","light")){
 
             if(mode=="thread")runBlocking{
                 val turns=listOf(true to "Hey",false to "Hey. What’s on your mind?",true to "What’s up",
@@ -48,6 +48,9 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                 app.orubus.exwa.features.FeatureStore(host).saveGuestHistory("studio-test",turns,List(4){System.currentTimeMillis()})
                 prefs.option("guestHistory",true)
             }
+            val remoteBounds=android.graphics.Rect()
+            val localBounds=android.graphics.Rect()
+            val mounted=java.util.concurrent.atomic.AtomicInteger()
             val ready=CountDownLatch(1)
             lateinit var source:Window
             val held=CountDownLatch(1)
@@ -64,7 +67,22 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                                 out.putString("bounds"+mode,it.size.toString())
                                 if(it.size.width>0 && it.size.height>0)ready.countDown()
                             }){
-                                if(mode=="document"){
+                                if(mode=="pictures"){
+                                    Box(Modifier.fillMaxSize().padding(16.dp,52.dp)){
+                                        CallPictures(true,true){self->
+                                            androidx.compose.runtime.DisposableEffect(self){
+                                                mounted.incrementAndGet()
+                                                onDispose{}
+                                            }
+                                            Box(Modifier.fillMaxSize().background(if(self)androidx.compose.ui.graphics.Color.Cyan else androidx.compose.ui.graphics.Color.Blue)
+                                                .onGloballyPositioned{
+                                                    val pos=it.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
+                                                    val b=if(self)localBounds else remoteBounds
+                                                    b.set(pos.x.toInt(),pos.y.toInt(),pos.x.toInt()+it.size.width,pos.y.toInt()+it.size.height)
+                                                })
+                                        }
+                                    }
+                                }else if(mode=="document"){
                                     androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.glass.LocalLiquidMode provides true){
                                         DocumentContent(app.orubus.exwa.data.Message("local","test",false,0,"Notes.md","document",
                                             meta="""{"fileName":"Notes.md"}"""),sample,ExwaPrefs.Options(),"Notes.md","MD · 3 KB",{}, {})
@@ -122,6 +140,26 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                 targetContext.cacheDir.resolve("studio-$mode-draw.png").outputStream().use{
                     check(pixels.compress(Bitmap.CompressFormat.PNG,100,it))
                 }
+            }
+            if(mode=="pictures"){
+                check(remoteBounds.width()>localBounds.width())
+                check(pixels.getPixel(remoteBounds.left+2,remoteBounds.top+2)!=android.graphics.Color.BLUE)
+                check(pixels.getPixel(localBounds.left+2,localBounds.top+2)!=android.graphics.Color.CYAN)
+                for(small in listOf(localBounds,remoteBounds)){
+                    check(small.width()>0)
+                    val t=SystemClock.uptimeMillis()
+                    runOnMainSync{
+                        for(action in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+                            val ev=android.view.MotionEvent.obtain(t,SystemClock.uptimeMillis(),action,
+                                small.exactCenterX(),small.exactCenterY(),0)
+                            try{source.decorView.dispatchTouchEvent(ev)}finally{ev.recycle()}
+                        }
+                    }
+                    Thread.sleep(600)
+                    waitForIdleSync()
+                    check(small.width()>pixels.width/2 && mounted.get()==2)
+                }
+                out.putString("pictureSwap","passed")
             }
             pixels.recycle()
             if(mode=="chat"){
