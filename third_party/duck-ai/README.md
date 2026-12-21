@@ -13,6 +13,10 @@ gradle :duckai:assembleRelease :duckai:testReleaseUnitTest
 cp duckai/build/outputs/aar/duckai-release.aar "$EXWA/app/libs/duckai-0.2.0-orubus.aar"
 ```
 
+## Session format
+
+The Android fork posts a JSON object containing the SDP offer to the session resource. The response is raw SDP. It uses only relay candidates and the account's existing provider session. Read Aloud uses the same live channel with local capture disabled. Callers can include up to six text exchanges from the current thread by choosing the switch before connecting. Read Aloud always excludes that context.
+
 ## Verification
 
-The plugin tests cover the upstream library. ExWA adds relay parsing and transcript tests. Its isolated instrumentation supports `-e orubus voice` for audio negotiation and incoming energy, `-e orubus synthetic` for the complete provider check and `-e orubus studio` for unlinked UI checks. Live tests use provider quota. A silent test does not verify a real microphone or speaker.
+The plugin tests cover the upstream library. ExWA adds relay parsing and transcript tests. Its isolated instrumentation supports `-e orubus voice` for audio negotiation with synthetic context and incoming energy, `-e orubus read` for the receive-only path, `-e orubus synthetic` for the complete provider check and `-e orubus studio` for unlinked UI checks. Live tests use provider quota. A silent test does not verify a real microphone or speaker.

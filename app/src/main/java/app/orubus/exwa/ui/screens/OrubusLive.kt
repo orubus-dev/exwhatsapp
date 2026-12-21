@@ -15,6 +15,9 @@ internal class OrubusTranscript(private val exchange:(String,String)->Unit) {
     var reply="";private set
     private var finished=false
     private var saved=false
+    private var speechId=""
+    private var responseId=""
+    private val interrupted=linkedSetOf<String>()
     private fun flush(){
         if(finished && !saved && heard.isNotBlank() && reply.isNotBlank()){
             saved=true
@@ -23,13 +26,31 @@ internal class OrubusTranscript(private val exchange:(String,String)->Unit) {
     }
     fun receive(raw:String):LivePhase?{
         val e=runCatching{JSONObject(raw)}.getOrNull() ?:return null
-        return when(e.optString("type")){
+        val type=e.optString("type")
+        // The text for an interrupted reply can finish arriving after the
+        // next microphone turn. Never attach that reply to a different user.
+        val response=e.optJSONObject("response")
+        val id=e.optString("response_id").ifBlank{response?.optString("id").orEmpty()}
+        if(id.isNotEmpty() && id in interrupted)return null
+        if(type.startsWith("response.") && id.isNotEmpty()){
+            if(responseId.isNotEmpty() && id!=responseId && type!="response.created")return null
+            responseId=id
+        }
+        return when(type){
             "input_audio_buffer.speech_started"->{
+                if(responseId.isNotEmpty()){
+                    interrupted.add(responseId)
+                    if(interrupted.size>16)interrupted.remove(interrupted.first())
+                }
+                speechId=e.optString("item_id")
+                responseId=""
                 heard="";reply="";finished=false;saved=false
                 LivePhase.Hearing
             }
             "input_audio_buffer.speech_stopped"->LivePhase.Thinking
             "conversation.item.input_audio_transcription.completed"->{
+                val item=e.optString("item_id")
+                if(speechId.isNotEmpty() && item.isNotEmpty() && speechId!=item)return null
                 heard=e.optString("transcript").trim().take(4000)
                 flush();null
             }
@@ -44,7 +65,11 @@ internal class OrubusTranscript(private val exchange:(String,String)->Unit) {
             "output_audio_buffer.started"->LivePhase.Speaking
             "output_audio_buffer.stopped","output_audio_buffer.cleared"->LivePhase.Listening
             "response.done"->{
-                val status=e.optJSONObject("response")?.optString("status")
+                val status=response?.optString("status")
+                if(reply.isBlank()){
+                    reply=response?.optJSONArray("output")?.optJSONObject(0)?.optJSONArray("content")
+                        ?.optJSONObject(0)?.optString("transcript").orEmpty().take(16000)
+                }
                 if(status=="failed")return LivePhase.Ended
                 finished=status.isNullOrBlank() || status=="completed"
                 flush();null
@@ -55,6 +80,23 @@ internal class OrubusTranscript(private val exchange:(String,String)->Unit) {
     }
 }
 
+// Only complete, explicitly selected text turns are sent. Never include
+// attachment bytes, saved preferences, account data or a different thread.
+internal fun voiceHistory(turns:List<Turn>, model:String):JSONObject? {
+    val messages=org.json.JSONArray()
+    for(pair in turns.takeLast(12).chunked(2)){
+        if(pair.size!=2 || !pair[0].mine || pair[1].mine || pair.any{it.art!=null || it.text.isBlank()})continue
+        fun text(turn:Turn)=org.json.JSONArray().put(JSONObject().put("type","text").put("text",turn.text.take(2000)))
+        messages.put(JSONObject().put("role","user").put("content",text(pair[0])))
+        messages.put(JSONObject().put("role","assistant").put("content","").put("parts",text(pair[1])))
+    }
+    if(messages.length()==0)return null
+    while(messages.length()>2 && messages.toString().length>60000){
+        messages.remove(0);messages.remove(0)
+    }
+    return JSONObject().put("model",model).put("messages",messages)
+}
+
 internal class OrubusLive(private val host:Activity,private val silentTest:Boolean=false,
     private val phase:(LivePhase)->Unit,private val event:(String)->Unit){
     private var closed=false
@@ -62,7 +104,7 @@ internal class OrubusLive(private val host:Activity,private val silentTest:Boole
     private var peer:DirectPeer?=null
     private var muted=false
     private var connected=false
-    suspend fun connect(read:String?=null)=withContext(Dispatchers.Main.immediate){
+    suspend fun connect(read:String?=null,history:JSONObject?=null)=withContext(Dispatchers.Main.immediate){
         check(!closed && peer==null)
         if(silentTest)check(host.packageName.endsWith(".checks64"))
         val session=OrubusPlugin.voice(host)
@@ -84,7 +126,7 @@ internal class OrubusLive(private val host:Activity,private val silentTest:Boole
         rtc.muted(muted || silentTest || read!=null)
         val offer=rtc.describe(false)
         require(offer.lineSequence().none{it.startsWith("a=candidate:") && " typ relay" !in it})
-        val answer=withContext(Dispatchers.IO){session.connect(offer)}
+        val answer=withContext(Dispatchers.IO){session.connect(offer,if(read==null)history else null)}
         check(!closed)
         rtc.remote(true,answer)
         rtc.awaitChannel()

@@ -72,13 +72,14 @@ private class LiveOutput(private val manager:AudioManager,interrupted:()->Unit){
 }
 
 @Composable
-internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,exchange:(String,String)->Unit){
+internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.JSONObject?=null,exchange:(String,String)->Unit){
     val context=LocalContext.current
     val host=context.exwaActivity()
     val palette=LocalPal.current
     val scope=rememberCoroutineScope()
     val complete by rememberUpdatedState(exchange)
     var phase by remember{mutableStateOf(LivePhase.Ready)}
+    var share by remember{mutableStateOf(false)}
     var muted by remember{mutableStateOf(false)}
     var loud by remember{mutableStateOf(false)}
     var note by remember{mutableStateOf("")}
@@ -133,7 +134,7 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,exchange:(String,S
                 val sink=LiveOutput(audio){if(ticket==epoch)end("Audio interrupted. Tap to reconnect.")}
                 output=sink
                 loud=try{sink.start()}catch(_:Exception){end("Audio is in use. Finish the other call first.");return@launch}
-                withTimeout(55000){session.connect(readReply)}
+                withTimeout(55000){session.connect(readReply,history.takeIf{share})}
                 var last=0.0
                 var disconnected=0
                 while(isActive && ticket==epoch){
@@ -191,8 +192,14 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,exchange:(String,S
                     answering=phase==LivePhase.Speaking)
             }
             Text(label,color=palette.text,style=MaterialTheme.typography.headlineSmall)
-            Text(note.ifBlank{if(!active && readReply!=null)"Only this reply is sent to the voice service. Your microphone stays off." else if(!active)"Your microphone streams through Duck’s relay to OpenAI. Each call starts fresh." else transcript},
+            Text(note.ifBlank{if(!active && readReply!=null)"Only this reply is sent to the voice service. Your microphone stays off." else if(!active)"Your microphone streams through Duck’s relay to OpenAI." else transcript},
                 Modifier.padding(16.dp),color=palette.textDim,textAlign=TextAlign.Center)
+        }
+        if(!active && readReply==null && history!=null){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Include the last ${history.getJSONArray("messages").length()/2} text exchanges",Modifier.weight(1f),color=palette.text)
+                Switch(checked=share,onCheckedChange={share=it})
+            }
         }
         if(!active)Button(onClick={
             if(readReply!=null || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)start()

@@ -20,10 +20,20 @@ class VoiceChat internal constructor(private val engine: DuckEngine) : Closeable
     @Volatile private var closed = false
     private val request by lazy { engine.voiceRequest() }
 
-    private fun exchange(path: String, offer: String? = null): String {
+    private fun exchange(path: String, offer: String? = null, context: JSONObject? = null): String {
         check(!closed)
         val builder = request.newBuilder().url("https://duckduckgo.com/duckchat/v1/" + path)
-        if (offer != null) builder.post(offer.toByteArray(Charsets.UTF_8).toRequestBody("application/sdp".toMediaType()))
+        if (offer != null) {
+            // The provider consumes a JSON offer but returns a raw SDP answer.
+            // Do not include chat history or a voice preference implicitly.
+            val body = JSONObject().put("sdp", offer)
+            if(context!=null){
+                require(context.getJSONArray("messages").length() in 2..12 && context.toString().length<=65536)
+                body.put("session", JSONObject().put("context",context))
+            }
+            val json = body.toString()
+            builder.post(json.toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
+        }
         val call = client.newCall(builder.build())
         pending = call
         try {
@@ -45,9 +55,9 @@ class VoiceChat internal constructor(private val engine: DuckEngine) : Closeable
     }
 
     fun relays(): List<Relay> = parseRelays(exchange("ice-servers"))
-    fun connect(offer: String): String {
+    @JvmOverloads fun connect(offer: String, context: JSONObject? = null): String {
         require(offer.startsWith("v=0") && "m=audio " in offer && "m=application " in offer)
-        return exchange("session", offer).also {
+        return exchange("session", offer, context).also {
             require(it.startsWith("v=0") && "m=audio " in it && "a=fingerprint:" in it)
         }
     }

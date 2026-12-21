@@ -343,13 +343,13 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     val acknowledged=opts?.on("nativeAiNotice")==true
     if(enabled && plugin && !acknowledged){
         AlertDialog(onDismissRequest=back,title={Text("Orubus AI on this device")},
-            text={Text("AI can make mistakes. The Duck AI plugin receives prompts and selected photos. Voice mode streams your microphone to OpenAI through Duck’s relay. Each call starts with a fresh session. Save generated images to keep them.")},
+            text={Text("AI can make mistakes. The Duck AI plugin receives prompts and selected photos. Voice mode streams your microphone to OpenAI through Duck’s relay. Include recent text only if you choose to. Save generated images to keep them.")},
             confirmButton={TextButton(onClick={scope.launch{prefs.option("deviceNotice",true);prefs.option("aiNoticeSeen",true);prefs.option("nativeAiNotice",true)}}){Text("Continue")}},
             dismissButton={TextButton(onClick=back){Text("Cancel")}})
         return
     }
     if(voice && enabled && ready && plugin){
-        OrubusVoice(exit={voice=false;readReply=null},readReply=readReply,exchange={words,reply->
+        OrubusVoice(exit={voice=false;readReply=null},readReply=readReply,history=if(readReply==null)voiceHistory(history,model.id) else null,exchange={words,reply->
             history.add(Turn(true,words))
             history.add(Turn(false,reply))
             canRegenerate=false
@@ -652,7 +652,7 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
                     Text("Sends up to six recent exchanges from this conversation with each new question.",color=palette.textDim)
             }
             Text("Voice and privacy",style=MaterialTheme.typography.titleMedium,color=palette.text)
-            Text("Orubus uses the Duck AI plugin for chat, image generation, visual questions and voice replies. Voice streams directly through Duck’s relay to OpenAI. Each call starts fresh. Completed transcripts follow your chat history setting. Only send content you have permission to share.",color=palette.textDim)
+            Text("Orubus uses the Duck AI plugin for chat, image generation, visual questions and voice replies. Voice streams directly through Duck’s relay to OpenAI. Voice context is off by default. Completed transcripts follow your chat history setting. Only send content you have permission to share.",color=palette.textDim)
             Text("The optional guest service receives your prompts and may retain a copy. Automatic rewriting shares saved templates for chats you authorize. Turning off AI prevents new requests.",color=palette.textDim)
             TextButton(onClick = { uri.openUri("https://orubus-ai.pages.dev/legal") }) { Text("Read Orubus service policies") }
             Spacer(Modifier.height(12.dp))
