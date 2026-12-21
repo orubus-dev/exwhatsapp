@@ -24,6 +24,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RenderEffect
@@ -70,7 +72,20 @@ import kotlin.math.roundToInt
  * Tiers: API 33+ full AGSL, API 31+ backdrop blur, earlier versions use
  * the library's drawn frost. A shader failure falls back to blur.
  */
-internal class ExwaGlassState(val layer: GraphicsLayer) {
+internal class ExwaGlassState(val layer: GraphicsLayer, private val owner: android.view.View) {
+    // A cached descendant may be recorded independently AFTER the capture
+    // pass. Referring back to the capture from that node creates a cycle in
+    // RenderThread.prepareTree, which cannot be caught by Kotlin. Only the
+    // real output canvas and independent windows may consume the backdrop.
+    var captureCanvas: android.graphics.Canvas? = null
+    var foregroundCanvas: android.graphics.Canvas? = null
+    fun canSample(view: android.view.View, target: android.graphics.Canvas): Boolean {
+        if (recording || layer.isReleased || !target.isHardwareAccelerated) return false
+        if (foregroundCanvas === target) return true
+        val token = owner.windowToken ?: return false
+        val other = view.windowToken ?: return false
+        return token != other && owner.rootView !== view.rootView
+    }
     @Volatile var recording: Boolean = false
     var rootCoordinates: LayoutCoordinates? = null
     var captureScale: Float = 0.35f
@@ -83,7 +98,7 @@ internal val LocalExwaGlass = staticCompositionLocalOf<ExwaGlassState?> { null }
 @Composable
 internal fun Modifier.glassForeground(): Modifier {
     val state = LocalExwaGlass.current ?: return this
-    return drawWithContent { if (!state.recording) drawContent() }
+    return drawWithContent { if (!state.recording || state.captureCanvas !== drawContext.canvas.nativeCanvas) drawContent() }
 }
 
 @Volatile
@@ -97,7 +112,8 @@ fun ExwaGlassRoot(
     content: @Composable BoxScope.() -> Unit
 ) {
     val layer = rememberGraphicsLayer()
-    val state = remember(layer) { ExwaGlassState(layer) }
+    val owner = LocalView.current
+    val state = remember(layer, owner) { ExwaGlassState(layer, owner) }
     val engineOn = Build.VERSION.SDK_INT >= 31
     val sc = captureScale.coerceIn(0.15f, 1f)
     state.captureScale = sc
@@ -124,14 +140,16 @@ fun ExwaGlassRoot(
                                         (scope.size.height * sc).roundToInt().coerceAtLeast(1)
                                     )
                                 ) {
+                                    state.captureCanvas=drawContext.canvas.nativeCanvas
                                     scale(sc, sc, pivot = Offset.Zero) {
                                         scope.drawContent()
                                     }
                                 }
-                            } finally { state.recording = false }
+                            } finally { state.captureCanvas=null; state.recording = false }
                         }
-                        // pass 2: the real frame - panels now refract pass 1
-                        drawContent()
+                        // Never retain the borrowed canvas after the frame.
+                        state.foregroundCanvas = drawContext.canvas.nativeCanvas
+                        try { drawContent() } finally { state.foregroundCanvas = null }
                     }
                 },
             content = content
@@ -156,6 +174,7 @@ fun Modifier.exwaLiquidGlass(
     }
     val coords = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val panelLayer = rememberGraphicsLayer()
+    val view = LocalView.current
     val motion = app.orubus.exwa.features.LocalMotion.current
     var touch by remember { mutableStateOf<Offset?>(null) }
     var lastTouch by remember { mutableStateOf<Offset?>(null) }
@@ -206,7 +225,7 @@ fun Modifier.exwaLiquidGlass(
             panelLayer.renderEffect = effect
 
             onDrawWithContent {
-                if (state.recording) {
+                if (state.recording && state.captureCanvas === drawContext.canvas.nativeCanvas) {
                     // A scroll container may cache this pass in a RenderNode.
                     // Keep its children visible without sampling our own layer.
                     drawContent()
@@ -217,7 +236,8 @@ fun Modifier.exwaLiquidGlass(
                 val pc = coords.value
                 val rc = state.rootCoordinates
                 var drawn = false
-                if (pc != null && rc != null && rc.isAttached && pc.isAttached) {
+                if (pc != null && rc != null && rc.isAttached && pc.isAttached &&
+                    state.canSample(view, drawContext.canvas.nativeCanvas)) {
                     // Android popup and dialog roots have no shared LayoutNode parent.
                     // Resolve both in display pixels, including window and inset offsets.
                     val pos = pc.positionOnScreen() - rc.positionOnScreen()
@@ -245,7 +265,10 @@ fun Modifier.exwaLiquidGlass(
                     }
                 }
                 if (!drawn || lens == null) {
-                    drawPath(path, if (dark) Color(0xff1c2836).copy(alpha = .58f) else Color.White.copy(alpha = .68f))
+                    // Cached descendants can be drawn during capture and reused
+                    // without a second pass. Always give those a legible base.
+                    val neutral=if(dark)Color(0xff242424) else Color(0xfff5f5f5)
+                    drawPath(path,neutral.copy(alpha=if(drawn).24f else .92f))
                 }
                 // Keep a restrained glass rim; a bright full-strength
                 // outline reads as a horizontal light streak on the dock.
@@ -298,12 +321,49 @@ private fun Shape.toPath(size: Size, dir: LayoutDirection, density: Density): Pa
     }
 
 private fun Shape.cornerPx(size: Size, density: Density, fallback: Dp): Float =
-    if (this is CornerBasedShape) topStart.toPx(size, density) else fallback.value * density.density
+    when(this){
+        is CornerBasedShape -> topStart.toPx(size, density)
+        is Squircle -> radius.value * density.density
+        else -> fallback.value * density.density
+    }
 
 /** Pre-31 / no-engine path: the library's drawn frost (no root provided -> scrim tier). */
 @Composable
 private fun Modifier.libFrost(shape: Shape, style: GlassStyle): Modifier =
     this.liquidGlass(shape, style, enabled = true)
+
+// Runs on the live blurred texture. No readback, frame timer, wallpaper
+// snapshots or shared tint state between windows. Keep the transform smooth
+// when a bright photograph scrolls beneath text or when changing themes.
+private const val ADAPTIVE_GLASS = """
+float glassLight(float3 rgb) { return dot(rgb, float3(0.2126, 0.7152, 0.0722)); }
+
+float glassChroma(float3 rgb) {
+    return max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);
+}
+
+float3 adaptGlass(float3 lens, float3 scene, float activity, float y) {
+    float lum = glassLight(lens);
+    float local = glassLight(scene);
+    float exposure = mix(lum, local, 0.18);
+    float vivid = smoothstep(0.12, 0.92, activity);
+    // Preserve hue, taper boost on saturated content, damp split channels
+    // at seams between grey areas without suppressing actual colored edges.
+    float saturation = mix(uSat, 0.91, vivid);
+    float fringe = glassChroma(lens);
+    saturation *= mix(0.12, 1.0, smoothstep(0.0, 0.24, max(activity, fringe)));
+    float3 rgb = mix(float3(lum), lens, saturation);
+    if (uDark > 0.5) {
+        float shade = 1.0 - smoothstep(0.0, 0.32, exposure);
+        float rise = 1.0 - clamp(y, 0.0, 1.0);
+        rgb /= 1.0 + (3.1 + vivid * 0.55) * max(exposure - 0.20, 0.0);
+        return rgb + float3(0.078) * shade * (0.76 + 0.64 * rise);
+    }
+    rgb = float3(1.0) - (float3(1.0) - rgb) /
+        (1.0 + (3.1 + vivid * 0.65) * max(0.80 - exposure, 0.0));
+    return rgb - float3(0.036) * smoothstep(0.78, 1.0, exposure);
+}
+"""
 
 private const val AGSL_EXWA_GLASS: String = """
 uniform shader uBackdrop;
@@ -344,6 +404,7 @@ float2 gradSdRRect(float2 p, float2 h, float r) {
 // maximum at the rim, easing to zero at the band's inner boundary.
 float circleMap(float x) { return 1.0 - sqrt(1.0 - x * x); }
 
+$ADAPTIVE_GLASS
 float4 main(float2 fragCoord) {
     // ---- geometry -------------------------------------------------------
     float2 layerPos = fragCoord + uFragOffset;   // position in backdrop space
@@ -384,10 +445,12 @@ float4 main(float2 fragCoord) {
         float dispI = uDispersion * ((c.x * c.y) / max(h.x * h.y, 1.0));
         float2 disp = dir * d * dispI;
         col = float4(0.0);
-        col.r += uBackdrop.eval(clamp(base + disp, float2(0.0), safeMax)).r / 3.5;
-        col.r += uBackdrop.eval(clamp(base + disp * (2.0 / 3.0), float2(0.0), safeMax)).r / 3.5;
+        // Each channel must have unit weight. An underweighted red
+        // channel makes a cyan outline on a plain white backdrop.
+        col.r += uBackdrop.eval(clamp(base + disp, float2(0.0), safeMax)).r / 3.0;
+        col.r += uBackdrop.eval(clamp(base + disp * (2.0 / 3.0), float2(0.0), safeMax)).r / 3.0;
         col.g += uBackdrop.eval(clamp(base + disp * (2.0 / 3.0), float2(0.0), safeMax)).g / 7.0;
-        col.r += uBackdrop.eval(clamp(base + disp * (1.0 / 3.0), float2(0.0), safeMax)).r / 3.5;
+        col.r += uBackdrop.eval(clamp(base + disp * (1.0 / 3.0), float2(0.0), safeMax)).r / 3.0;
         col.g += uBackdrop.eval(clamp(base + disp * (1.0 / 3.0), float2(0.0), safeMax)).g / 3.5;
         col.g += uBackdrop.eval(clamp(base, float2(0.0), safeMax)).g / 3.5;
         col.g += uBackdrop.eval(clamp(base - disp * (1.0 / 3.0), float2(0.0), safeMax)).g / 3.5;
@@ -397,32 +460,22 @@ float4 main(float2 fragCoord) {
         col.a = 1.0;
     }
 
-    // ---- clarity: saturation lift ----------------------------------------
-    float lum = dot(col.rgb, float3(0.2126, 0.7152, 0.0722));
-    col.rgb = mix(float3(lum), col.rgb, uSat);
-
-    // Preserve the backdrop hue and detail. Compress only the luminance
-    // range that would put the sampled image in conflict with the glyphs.
-    // No painted container or constant overlay is stacked on the lens.
-    if (uDark > 0.5) {
-        // A dark photograph still keeps its colors. Over a nearly black
-        // canvas the top of the lens catches a cool reflected skylight.
-        float shade = 1.0 - smoothstep(0.0, 0.32, max(lum, 0.0));
-        float rise = 1.0 - clamp(p.y / max(uPanelSize.y, 1.0), 0.0, 1.0);
-        col.rgb /= 1.0 + 3.1 * max(lum - 0.20, 0.0);
-        col.rgb += float3(0.065, 0.077, 0.101) * shade * (0.76 + 0.64 * rise);
-    } else {
-        col.rgb = float3(1.0) - (float3(1.0) - col.rgb) / (1.0 + 3.1 * max(0.80 - lum, 0.0));
-        float paper = smoothstep(0.78, 1.0, lum);
-        col.rgb -= float3(0.045, 0.037, 0.022) * paper;
+    // Use the undispersed sample for color adaptation. An edge between two
+    // neutral objects should refract without coloring either side cyan.
+    float3 scene = col.rgb;
+    if (n_in < rh) {
+        scene = uBackdrop.eval(clamp(sPos, float2(0.0), safeMax)).rgb;
     }
+    float activity = glassChroma(scene);
+    col.rgb = adaptGlass(col.rgb, scene, activity, p.y / max(uPanelSize.y, 1.0));
 
     // ---- directional highlight (Kyant0) — light from the top-left, Plus ----
     float2 n = gradSdRRect(c, h, gradRadius);
     float dh = dot(n, normalize(float2(-0.60, -0.80)));
     // Fade to zero before the SDF normal changes direction in the center.
     float rim = 1.0 - smoothstep(0.0, min(0.55 * rh, 18.0), max(n_in, 0.0));
-    float hl = dh * dh * rim * uSpec;
+    float reflection = mix(1.0, 0.52, smoothstep(0.58, 0.98, glassLight(scene)));
+    float hl = dh * dh * rim * uSpec * reflection;
     // A thin counter-reflection defines edges on light wallpapers.
     col.rgb -= float3((1.0 - uDark) * rim * (0.10 - 0.05 * dh));
     col.rgb += float3(hl * 0.21);

@@ -18,6 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.draw.drawBehind
+import app.orubus.exwa.glass.LocalExwaGlass
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
@@ -139,6 +143,101 @@ internal fun Instrumentation.verifyGlassOptics(host: MainActivity, out: Bundle) 
         check(red(left) > blue(left)+50 && blue(right) > red(right)+50) { "Backdrop colors hidden" }
         if (Build.VERSION.SDK_INT >= 33) check(displacement > 30) { "No lens displacement ($displacement)" }
         out.putString("glassOptics", "passed")
+        // Reuse the controlled window and chart bounds. A neutral light
+        // backdrop must stay neutral through the entire refraction band.
+        val neutral=CountDownLatch(1)
+        val scene=androidx.compose.runtime.mutableStateOf(Color.White)
+        runOnMainSync {
+            host.setContent {
+                Dialog({},properties=DialogProperties(usePlatformDefaultWidth=false,
+                    securePolicy=SecureFlagPolicy.SecureOff)){
+                    source=(LocalView.current.parent as DialogWindowProvider).window
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+                        ExwaGlassRoot(Modifier.width(236.dp).height(192.dp).onGloballyPositioned {
+                            val b=it.boundsInWindow()
+                            bounds=Rect(b.left.roundToInt(),b.top.roundToInt(),b.right.roundToInt(),b.bottom.roundToInt())
+                            neutral.countDown()
+                        }){
+                            Canvas(Modifier.fillMaxSize()){drawRect(scene.value)}
+                            Box(Modifier.fillMaxSize().glassForeground().glassPanel(
+                                RoundedCornerShape(32.dp),dark=false,edgeWidth=16.dp,distort=11.dp))
+                        }
+                    }
+                }
+            }
+        }
+        check(neutral.await(8,TimeUnit.SECONDS))
+        Thread.sleep(700)
+        val copiedLight=CountDownLatch(1)
+        var lightResult=-1
+        runOnMainSync {
+            PixelCopy.request(source,Rect(bounds),pixels,{lightResult=it;copiedLight.countDown()},Handler(Looper.getMainLooper()))
+        }
+        check(copiedLight.await(4,TimeUnit.SECONDS) && lightResult==PixelCopy.SUCCESS)
+        val deviation=(3 until pixels.width/6).maxOf{
+            val c=sample(1,it)
+            maxOf(kotlin.math.abs(red(c)-blue(c)),kotlin.math.abs(red(c)-android.graphics.Color.green(c)))
+        }
+        out.putString("lightEdgeDelta",deviation.toString())
+        check(deviation<=5 && red(sample(1,pixels.width/2))>165)
+        out.putString("neutralRim","passed")
+        if(Build.VERSION.SDK_INT>=33){
+            fun underGlass(background:Color):Int{
+                runOnMainSync{scene.value=background}
+                waitForIdleSync()
+                Thread.sleep(260)
+                val pending=CountDownLatch(1)
+                var status=-1
+                runOnMainSync{
+                    PixelCopy.request(source,Rect(bounds),pixels,{status=it;pending.countDown()},Handler(Looper.getMainLooper()))
+                }
+                check(pending.await(4,TimeUnit.SECONDS) && status==PixelCopy.SUCCESS)
+                return sample(1,pixels.width/2)
+            }
+            val warm=underGlass(Color.Red)
+            val cool=underGlass(Color.Blue)
+            val night=underGlass(Color.Black)
+            out.putString("adaptationSamples",listOf(warm,cool,night).joinToString{Integer.toHexString(it)})
+            check(red(warm)>blue(warm)+35 && blue(cool)>red(cool)+35)
+            check(red(night) in 155..225 && kotlin.math.abs(red(night)-blue(night))<5)
+            out.putString("liveGlass","passed")
+        }
+
+        // Invalidating a child independently must never create a retained
+        // child -> backdrop -> child edge, including when the parent redraws.
+        val done=CountDownLatch(1)
+        val sampled=java.util.concurrent.atomic.AtomicBoolean()
+        val draws=java.util.concurrent.atomic.AtomicInteger()
+        runOnMainSync{
+            host.setContent{
+                ExwaGlassRoot(Modifier.fillMaxSize()){
+                    val state=checkNotNull(LocalExwaGlass.current)
+                    val view=LocalView.current
+                    val frame=androidx.compose.runtime.remember{androidx.compose.runtime.mutableIntStateOf(0)}
+                    val root=androidx.compose.runtime.remember{androidx.compose.runtime.mutableIntStateOf(0)}
+                    Canvas(Modifier.fillMaxSize()){
+                        drawRect(if(root.intValue%2==0)Color.Blue else Color.Red)
+                    }
+                    Box(Modifier.size(154.dp).graphicsLayer().drawBehind{
+                        if(state.canSample(view,drawContext.canvas.nativeCanvas))sampled.set(true)
+                        draws.incrementAndGet()
+                        drawCircle(Color.White,radius=(8+frame.intValue%8).dp.toPx())
+                    }.glassPanel(RoundedCornerShape(16.dp),dark=true))
+                    androidx.compose.runtime.LaunchedEffect(Unit){
+                        repeat(90){n->
+                            androidx.compose.runtime.withFrameNanos{}
+                            frame.intValue++
+                            if(n%3==0)root.intValue++
+                        }
+                        done.countDown()
+                    }
+                }
+            }
+        }
+        check(done.await(12,TimeUnit.SECONDS))
+        waitForIdleSync()
+        check(draws.get()>10 && !sampled.get())
+        out.putString("retainedGlass","passed")
     } finally {
         pixels.recycle()
         runOnMainSync {
