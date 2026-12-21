@@ -140,8 +140,21 @@ class ExwaSocket(val port: Int, internal val ipcKey: String) {
         if (!_events.tryEmit(obj)) kotlinx.coroutines.runBlocking { _events.emit(obj) }
     }
 
+    internal fun callFrames(token: String): suspend (JSONObject) -> JSONObject {
+        require(token.isNotBlank())
+        val live = checkNotNull(ws)
+        return { frame ->
+            if (!shouldRun || ws !== live) throw SocketStopped()
+            sendRequest(live, "calls.frame", frame.put("token", token))
+        }
+    }
+
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {
         awaitConnected()
+        return sendRequest(checkNotNull(ws) { "core socket disconnected before request" }, method, params)
+    }
+
+    private suspend fun sendRequest(socket: WebSocket, method: String, params: JSONObject): JSONObject {
         val id = "r${counter.incrementAndGet()}"
         val payload = JSONObject()
             .put("id", id)
@@ -149,15 +162,8 @@ class ExwaSocket(val port: Int, internal val ipcKey: String) {
             .put("params", params)
         val deferred = CompletableDeferred<JSONObject>()
         pending[id] = deferred
-        val socket = ws ?: run {
-            pending.remove(id)
-            throw IllegalStateException("core socket disconnected before request")
-        }
-        if (!socket.send(payload.toString())) {
-            pending.remove(id)
-            throw IllegalStateException("core socket rejected request")
-        }
         return try {
+            check(socket.send(payload.toString())) { "core socket rejected request" }
             val timeout=when(method){
                 "messages.voice","messages.media","status.post"->3900000L
                 // The one-use ticket is consumed before the engine serializes the

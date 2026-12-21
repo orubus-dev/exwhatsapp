@@ -119,6 +119,12 @@ object CoreBus {
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject =
         withPingRecovery(method) { requestOnce(method,params) }
 
+    // The start/accept response already established the account's socket.
+    // Pin that connection for this call instead of reopening the port file
+    // fifty times a second. Never replay media after the socket is replaced.
+    internal fun callFrames(token: String): suspend (JSONObject) -> JSONObject =
+        checkNotNull(attached).callFrames(token)
+
     private suspend fun requestOnce(method:String,params:JSONObject):JSONObject {
         // The engine runs in a separate process and publishes its port only
         // after the native server is listening. Wait for both that port and

@@ -12,17 +12,26 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-/** One non-trickle offer and answer per call. Only process direct live events.
+/** New calls start with a readable invitation. No caller SDP or ICE candidates
+ * are sent before a matching peer explicitly accepts. Keep legacy inbound offers.
  * The chat identity always comes from the authenticated envelope. */
 internal data class CallWire(val kind:String,val id:String,val video:Boolean,val sdp:String="") {
-    fun encode():String {
+    val invitation get()=kind=="offer" && sdp.isEmpty()
+    fun encode(plainEnd:Boolean=false):String {
+        if(invitation || (plainEnd && kind=="end" && sdp.isEmpty())){
+            val medium=if(video)"Video" else "Voice"
+            val state=if(invitation)"invitation" else "ended"
+            return PREFIX+"$medium call $state · $id"
+        }
         val raw=JSONObject().put("k",kind).put("i",id).put("v",video).put("s",sdp).toString()
         val stream=ByteArrayOutputStream()
         GZIPOutputStream(stream).use {it.write(raw.toByteArray())}
-        return PREFIX+Base64.encodeToString(stream.toByteArray(),Base64.NO_WRAP or Base64.URL_SAFE)
+        return ENCODED+Base64.encodeToString(stream.toByteArray(),Base64.NO_WRAP or Base64.URL_SAFE)
     }
     companion object {
-        const val PREFIX="exwa call · Open exwa to connect\nEXWA1."
+        const val PREFIX="exwa call · Open exwa to connect\n"
+        private const val ENCODED=PREFIX+"EXWA1."
+        private val readable=Regex("(Voice|Video) call (invitation|ended) · ([a-f0-9]{32})")
         fun direct(jid:String)=Regex("[0-9]{1,20}@(lid|s\\.whatsapp\\.net)").matches(jid)
         // A chat addressed by phone may answer under a linked id. Accept only
         // the exact account-local mapping received from the server, never a
@@ -48,7 +57,12 @@ internal data class CallWire(val kind:String,val id:String,val video:Boolean,val
         }
         fun decode(text:String):CallWire?=runCatching {
             require(text.length in 50..16000 && text.startsWith(PREFIX))
-            val bytes=Base64.decode(text.removePrefix(PREFIX),Base64.URL_SAFE or Base64.NO_WRAP)
+            if(!text.startsWith(ENCODED)){
+                val match=readable.matchEntire(text.removePrefix(PREFIX)) ?:return null
+                return CallWire(if(match.groupValues[2]=="invitation")"offer" else "end",
+                    match.groupValues[3],match.groupValues[1]=="Video")
+            }
+            val bytes=Base64.decode(text.removePrefix(ENCODED),Base64.URL_SAFE or Base64.NO_WRAP)
             val raw=ByteArrayOutputStream()
             GZIPInputStream(bytes.inputStream()).use {stream->
                 val buf=ByteArray(4096)
@@ -65,8 +79,8 @@ internal data class CallWire(val kind:String,val id:String,val video:Boolean,val
             val video=o.getBoolean("v")
             val sdp=o.getString("s")
             require(id.matches(Regex("[0-9a-f]{32}")))
-            require(kind in setOf("offer","answer","decline","end"))
-            if(kind=="offer" || kind=="answer") {
+            require(kind in setOf("offer","accept","answer","restart","resume","decline","end"))
+            if(kind!="decline" && kind!="end") {
                 require(sdp.startsWith("v=0\r\n") && sdp.length<=40000 && !sdp.contains('\u0000'))
                 val lines=sdp.lines()
                 val media=lines.filter{it.startsWith("m=")}
@@ -85,7 +99,8 @@ internal data class CallWire(val kind:String,val id:String,val video:Boolean,val
         }
         fun display(text:String)=if(text.startsWith(PREFIX))label(text) else text
         fun label(text:String)=when(decode(text)?.kind){
-            "end"->"Call ended"; "decline"->"Call declined";"answer"->"Call answered";else->"exwa call"
+            "end"->"Call ended"; "decline"->"Call declined";"accept","answer"->"Call answered"
+            "restart","resume"->"Connection update";else->"exwa call"
         }
     }
 }
@@ -103,12 +118,37 @@ internal object CallInbox {
         return true
     }
     private fun file(ctx:Context)=Accounts.files(ctx).resolve("call-inbox")
+    // Use a local token as the notification handle. The remote id stays
+    // in the private account directory and is rechecked against the engine.
+    fun native(ctx:Context, d:JSONObject):String? {
+        val id=d.optString("id")
+        if(id.isBlank() || id.length>160)return null
+        val old=load(ctx)
+        if(!d.optBoolean("ringing")){
+            if(old?.optString("nativeId")==id) {
+                val key=old.getString("call")
+                dismiss(ctx,key)
+            }
+            return null
+        }
+        val jid=d.optString("chatId")
+        if(!CallWire.direct(jid))return null
+        if(old?.optString("nativeId")==id && old.optString("chat")==jid)return old.getString("call")
+        val token=java.util.UUID.randomUUID().toString().replace("-","")
+        val pointer=JSONObject().put("chat",jid).put("nativeId",id).put("video",d.optBoolean("video"))
+            .put("call",token).put("time",System.currentTimeMillis()).put("ring",true)
+        write(AtomicFile(file(ctx)),pointer)
+        return token
+    }
     fun record(ctx:Context,d:JSONObject,s:CallWire) {
         val file=AtomicFile(file(ctx))
         val old=load(ctx)
         if(s.kind!="offer" && (s.kind!="end" || old?.optString("call")!=s.id || old.optString("chat")!=d.optString("chatId")))return
         val pointer=JSONObject().put("chat",d.getString("chatId")).put("id",d.getString("id"))
             .put("call",s.id).put("time",d.getLong("ts")).put("ring",s.kind=="offer")
+        write(file,pointer)
+    }
+    private fun write(file:AtomicFile,pointer:JSONObject){
         val stream=file.startWrite()
         try {stream.write(pointer.toString().toByteArray());file.finishWrite(stream)}
         catch(e:Exception){file.failWrite(stream);throw e}

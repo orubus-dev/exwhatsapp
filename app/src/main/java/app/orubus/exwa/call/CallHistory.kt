@@ -13,9 +13,9 @@ internal data class CallRecord(
 internal fun callHistory(log:List<CallRecord>,now:Long):List<Message> =
     log.groupBy { Triple(it.canonical,it.call,it.video) }.values.mapNotNull { entries ->
         val offer=entries.filter { it.kind=="offer" }.minByOrNull{it.timestamp} ?: return@mapNotNull null
-        val related=entries.filter { it.timestamp>=offer.timestamp }
+        val related=entries.filter { it.timestamp-offer.timestamp in -15000L..75000L }
         val result=when {
-            related.any{it.kind=="answer" && it.mine!=offer.mine}->"answered"
+            related.any{(it.kind=="answer" || it.kind=="accept") && it.mine!=offer.mine}->"answered"
             related.any{it.kind=="decline" && it.mine!=offer.mine}->"declined"
             related.any{it.kind=="end"} || now-offer.timestamp>=75000L->if(offer.mine)"unanswered" else "missed"
             else->"ringing"

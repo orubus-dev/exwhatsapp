@@ -41,6 +41,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+internal fun callDetail(call: Message):String {
+    if(call.body in listOf("exwa video","exwa voice"))return " · "+call.body
+    if(!call.id.startsWith("native-call-"))return ""
+    val meta=runCatching{JSONObject(call.meta)}.getOrNull() ?:return ""
+    val medium=if(meta.optBoolean("video"))"Video" else "Voice"
+    val seconds=meta.optLong("durationSeconds",-1)
+    return " · "+medium+if(seconds>=0)" · %d:%02d".format(seconds/60,seconds%60) else ""
+}
+
 @Composable
 fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa.data.ExwaPrefs.Options,onSettings: () -> Unit,vault:String?) {
     var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
@@ -68,6 +77,7 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
         loading=false
         CoreBus.events.collect { ev ->
             if(ev.optString("event") in setOf("socket.opened","history.progress"))refresh()
+            if(ev.optString("event")=="message.update" && ev.optJSONObject("data")?.optString("kind")=="call")refresh()
             if (ev.optString("event") == "message.new") {
                 val data = ev.optJSONObject("data") ?: return@collect
                 if(data.optString("body").startsWith(app.orubus.exwa.call.CallWire.PREFIX))refresh()
@@ -157,7 +167,7 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
                                         call.meta.contains("unanswered")->"no answer"
                                         call.fromMe -> "outgoing"
                                         else -> "incoming"
-                                    }) + (if(call.body in listOf("exwa video","exwa voice")) " · "+call.body else "") + " · " + TimeFmt.short(call.ts),
+                                    }) + callDetail(call) + " · " + TimeFmt.short(call.ts),
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

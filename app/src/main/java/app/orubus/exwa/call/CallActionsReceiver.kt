@@ -48,6 +48,12 @@ open class CallActionsReceiver:BroadcastReceiver() {
                         prefs.localMatches.first()+prefs.phoneAliases.first()
                     } ?:return@withTimeout
                     if(HistoryReader.base(chat) in hidden)return@withTimeout
+                    if(pointer.has("nativeId")){
+                        if(!CallInbox.claim(id))return@withTimeout
+                        CallInbox.dismiss(ctx,id)
+                        check(CoreBus.request("calls.reject",JSONObject().put("id",pointer.getString("nativeId"))).optBoolean("ok"))
+                        return@withTimeout
+                    }
                     val offer=HistoryReader(ctx).incoming(chat,pointer.getString("id")) ?:return@withTimeout
                     if(offer.id!=id || offer.kind!="offer" || !CallInbox.claim(id))return@withTimeout
                     CallInbox.dismiss(ctx,id)

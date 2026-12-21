@@ -70,7 +70,7 @@ internal fun CallPicker(contacts:List<Chat>) {
         (it.name.contains(search,true) || it.phone.orEmpty().contains(search)) }.distinctBy {it.id}
     AlertDialog(onDismissRequest={show=false},title={Text(if(favorites)"Favorites" else "Call in exwa")},text={
         Column {
-            Text("Both people need a compatible exwa app open.",fontSize=14.sp)
+            Text("Choose a person to review call options.",fontSize=14.sp)
             OutlinedTextField(search,{search=it.take(80)},singleLine=true,label={Text("Search names or numbers")})
             LazyColumn(Modifier.heightIn(max=380.dp)) {
                 if(choices.isEmpty()) item { Text(if(favorites && search.isEmpty())"Add a person to Favorites from the Chats menu." else "No matching verified phone numbers.") }
@@ -98,6 +98,7 @@ internal fun IncomingCallCard() {
         CoreBus.events.collect { ev->
             if(ev.optString("event")!="call.alert")return@collect
             val data=ev.optJSONObject("data")?:return@collect
+            if(data.optBoolean("native"))return@collect
             val id="call-"+data.optString("id")
             if(!data.optBoolean("ringing")) {
                 if(active?.first==id)active=null
@@ -118,7 +119,7 @@ internal fun IncomingCallCard() {
     if(visible)AlertDialog(onDismissRequest={active=null},
         icon={Icon(if(video)Icons.Filled.Videocam else Icons.Filled.Phone,null)},
         title={Text(if(video)"Incoming video call" else "Incoming voice call")},
-        text={Text("This incoming call uses an unsupported call format. EXWA calls work between compatible clients.")},
+        text={Text("This call type can’t be answered on this linked device.")},
         confirmButton={},
         dismissButton={TextButton(onClick={active=null}){Text("Dismiss")}})
 }

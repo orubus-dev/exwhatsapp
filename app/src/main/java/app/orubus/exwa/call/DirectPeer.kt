@@ -36,19 +36,17 @@ internal class DirectPeer(
     private var helper:SurfaceTextureHelper?=null
     private var egl:EglBase?=null
     private val context get()=requireNotNull(egl).eglBaseContext
-    private val sinks=mutableMapOf<SurfaceViewRenderer,VideoTrack>()
+    private val sinks=mutableMapOf<CallTexture,VideoTrack>()
     @Volatile private var capturing=false
 
     // Dialog disposal and the peer's DisposableEffect have independent lifetimes.
     // Drain sinks before disposing JNI tracks or releasing their shared EGL context.
-    fun attach(view:SurfaceViewRenderer,track:VideoTrack,self:Boolean):Boolean {
+    fun attach(view:CallTexture,track:VideoTrack,self:Boolean):Boolean {
         if(closed.get())return false
         return try {
-            view.init(context,null)
-            view.setMirror(self)
-            view.setZOrderMediaOverlay(self)
+            view.attach(context,self)
             sinks[view]=track
-            track.addSink(view)
+            track.addSink(view.renderer)
             true
         } catch(e:RuntimeException) {
             CrashNet.recordFailure("Call video surface",e)
@@ -56,13 +54,13 @@ internal class DirectPeer(
             false
         }
     }
-    fun detach(view:SurfaceViewRenderer) {
+    fun detach(view:CallTexture) {
         val track=sinks.remove(view) ?: return
-        runCatching{track.removeSink(view)}.onFailure{CrashNet.recordFailure("Call video detach",it)}
+        runCatching{track.removeSink(view.renderer)}.onFailure{CrashNet.recordFailure("Call video detach",it)}
         runCatching{view.release()}.onFailure{CrashNet.recordFailure("Call video release",it)}
     }
     private val closed=AtomicBoolean()
-    private val collected=CompletableDeferred<Unit>()
+    @Volatile private var collected=CompletableDeferred<Unit>()
     private val handler=android.os.Handler(android.os.Looper.getMainLooper())
     private val observer=object:PeerConnection.Observer {
         override fun onSignalingChange(s:PeerConnection.SignalingState){}
@@ -94,7 +92,10 @@ internal class DirectPeer(
         java.nio.ByteBuffer.wrap(json.toByteArray(Charsets.UTF_8)),false))==true
 
     fun open(relays:List<PeerConnection.IceServer>?=null,channelName:String?=null,receiveOnly:Boolean=false,
-             event:(String)->Unit={}){
+             event:(String)->Unit={},
+             testAudio:((Context)->org.webrtc.audio.JavaAudioDeviceModule)?=null){
+        if(testAudio!=null)require(labTest && relays==null &&
+            (android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.HARDWARE.startsWith("ranchu")))
         require((channelName==null)==(relays==null))
         if(relays!=null)require(relays.isNotEmpty() && !video)
         check(!closed.get() && peer==null)
@@ -112,7 +113,11 @@ internal class DirectPeer(
                     .setVideoDecoderFactory(DefaultVideoDecoderFactory(context))
             }
         }
-        val f=builder.createPeerConnectionFactory()
+        val module=testAudio?.invoke(ctx)
+        val f=try{
+            if(module!=null)builder.setAudioDeviceModule(module)
+            builder.createPeerConnectionFactory()
+        }finally{module?.release()}
         factory=f
         val servers=relays ?: if(labTest) emptyList() else listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
         val cfg=PeerConnection.RTCConfiguration(servers).apply {
@@ -129,9 +134,7 @@ internal class DirectPeer(
         pc.addTrack(voice,listOf("stream"))
         if(labTest){
             pc.setAudioPlayout(false)
-            if(!android.os.Build.FINGERPRINT.contains("generic") && !android.os.Build.HARDWARE.startsWith("ranchu")){
-                pc.setAudioRecording(false)
-            }
+            if(testAudio==null)pc.setAudioRecording(false)
         }
         if(receiveOnly){
             check(channelName!=null)
@@ -201,8 +204,15 @@ internal class DirectPeer(
             if(answer)SessionDescription.Type.ANSWER else SessionDescription.Type.OFFER,sdp))
         d.applied.await()
     }
-    suspend fun describe(answer:Boolean):String=withTimeout(15000L) {
+    suspend fun describe(answer:Boolean,restart:Boolean=false):String=withTimeout(15000L) {
         val pc=requireNotNull(peer)
+        if(restart){
+            // A restart is negotiated on the same authenticated media session.
+            // Never reuse the initial gather completion for a new ICE generation.
+            check(data==null && pc.localDescription!=null && pc.remoteDescription!=null)
+            collected=CompletableDeferred()
+            if(!answer)pc.restartIce()
+        }
         val d=Description()
         if(answer)pc.createAnswer(d,MediaConstraints()) else pc.createOffer(d,MediaConstraints())
         val sdp=d.created.await()
@@ -232,7 +242,12 @@ internal class DirectPeer(
     fun muted(value:Boolean){
         if(closed.get())return
         val track=mic ?:return
-        runCatching {check(track.setEnabled(!value))}.onFailure{
+        // This WebRTC build returns false when the requested state already
+        // matches. Verify the final state instead of treating a no-op as loss.
+        runCatching {
+            if(track.enabled()!= !value)track.setEnabled(!value)
+            check(track.enabled()== !value)
+        }.onFailure{
             CrashNet.recordFailure("Call microphone",it)
             observer.onConnectionChange(PeerConnection.PeerConnectionState.FAILED)
         }
@@ -309,12 +324,15 @@ internal class DirectPeer(
         })
         return withTimeout(2000){stats.await()}
     }
-    internal suspend fun testInbound():Set<String> {
+    internal suspend fun testInbound():Set<String> = testPackets().filterValues {it>0L}.keys
+    internal suspend fun testPackets():Map<String,Long> {
         check(labTest)
-        val stats=CompletableDeferred<Set<String>>()
+        val stats=CompletableDeferred<Map<String,Long>>()
         requireNotNull(peer).getStats(RTCStatsCollectorCallback { report->
-            stats.complete(report.statsMap.values.filter {it.type=="inbound-rtp" &&
-                ((it.members["packetsReceived"] as? Number)?.toLong()?:0)>0}.map { it.members["kind"].toString() }.toSet())
+            stats.complete(report.statsMap.values.filter{it.type=="inbound-rtp"}
+                .groupBy{it.members["kind"].toString()}.mapValues{(_,tracks)->
+                    tracks.sumOf{(it.members["packetsReceived"] as? Number)?.toLong() ?:0L}
+                })
         })
         return withTimeout(2000){stats.await()}
     }
