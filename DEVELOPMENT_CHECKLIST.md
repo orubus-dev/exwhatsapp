@@ -12,11 +12,11 @@ This combined build keeps version code 73 at the user's request. Identify the co
 - [x] Default to direct WhatsApp calling. Recover from a disconnected call session before an offer is created. Never automatically send an EXWA invitation or replay an uncertain offer.
 - [x] Limit local busy and timeout handling to the current ringing attempt. Keep fresh redeliveries answerable. Only explicit declines should end ringing across devices.
 - [x] Keep pending calls through sibling-only rejects. Wait for the caller’s termination or acceptance. Log call control categories without copying participant identifiers, arbitrary peer reasons or audio into these diagnostics.
-- [ ] Keep a live call ringing until the recipient answers. Two live voice attempts rang briefly and ended in about five seconds without audio. Android’s disconnect classification alone does not establish who ended the call.
+- [ ] Keep a live call ringing until the recipient answers. Three live attempts rang for about four to five seconds and ended before audio connected. The final test received three preaccept signals followed by a rejection. The receiving account saw a declined-elsewhere signal. No local hang-up or decline was requested. The originating device or service is unknown. Do not automatically retry or ignore a remote rejection.
 
 ### Verification
 
-The offline core suite passed 103 tests with the live pairing test ignored. The separate Samsung test application passed 168 Android checks and verified background playback and 2.5× speed restoration on service restart. The final native call handling changes were tested in the core suite. Android code and resources matched the tested APK across that last native update.
+The offline core suite passed 103 tests with the live pairing test ignored. The separate Samsung test application passed 168 Android checks and verified background playback and 2.5× speed restoration on service restart. The Samsung suite passed again with the final native library. The installed package hash matched the saved Lab APK, and both account identity markers and the active slot were preserved.
 
 # EXWA 0.3.32 · Drift
 
