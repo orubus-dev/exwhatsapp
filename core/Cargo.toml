@@ -10,7 +10,16 @@ repository = "https://github.com/orubus-dev/exwhatsapp"
 name = "exwa_core"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["native-calls"]
+native-calls = ["dep:whatsapp-rust", "dep:wacore", "dep:wacore-binary", "dep:async-trait", "dep:async-channel"]
+
 [dependencies]
+async-channel = { version = "2.5", optional = true }
+async-trait = { version = "0.1", optional = true }
+whatsapp-rust = { version = "=0.9.0", default-features = false, features = ["voip-mlow", "voip-relay-native", "tokio-native", "ring"], optional = true }
+wacore = { version = "=0.9.0", default-features = false, optional = true }
+wacore-binary = { version = "=0.9.0", default-features = false, optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 tokio-tungstenite = { version = "0.23", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", features = ["ring"], default-features = false }

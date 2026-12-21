@@ -264,6 +264,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             shared.emit("message.update",json!({"chatId":chat,"id":id,"opened":true}));
             Ok(json!({"kind":kind,"photo":crate::pipeline::b64(&bytes)}))
         }
+        "spaces.create" => crate::session::create::space(shared,params).await,
         "contacts.registration" => {
             crate::session::registration(shared, params["number"].as_str().ok_or("Missing number")?).await
         }
@@ -436,6 +437,10 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             Ok(json!({ "chats": arr }))
         }
 
+        "calls.capabilities" => Ok(json!({"native":cfg!(feature="native-calls"),"video":cfg!(feature="native-calls")})),
+        #[cfg(feature="native-calls")]
+        name if name.starts_with("calls.") && name!="calls.list" =>
+            crate::session::calls::request(shared, name, params).await,
         "calls.list" => {
             let db = shared.db.lock().unwrap();
             let msgs = db.messages_of_kind("call", 200).map_err(|_| "Store".to_string())?;

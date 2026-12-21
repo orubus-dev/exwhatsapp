@@ -32,6 +32,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod group;
+#[cfg(feature="native-calls")]
+pub(crate) mod calls;
+pub(crate) mod create;
 mod retry;
 mod delivery;
 mod action;
@@ -52,6 +55,10 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Commands the rest of the app (API router) can send into the live session.
 pub enum Cmd {
+    #[cfg(feature="native-calls")]
+    CallTask(Box<dyn FnOnce(&crate::store::Store, &Creds) + Send>),
+    #[cfg(feature="native-calls")]
+    CallNode { node:proto::Node, sent:oneshot::Sender<bool> },
     SendEncrypted {
         plan: Box<group::Plan>,
         reply: oneshot::Sender<Result<proto::Node, String>>,
@@ -325,6 +332,16 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
             }
             cmd = cmd_rx.recv() => {
                 match cmd {
+                    #[cfg(feature="native-calls")]
+                    Some(Cmd::CallTask(task)) => task(&db_of(shared), &creds),
+                    #[cfg(feature="native-calls")]
+                    Some(Cmd::CallNode{node,sent}) => {
+                        if !sent.is_closed() {
+                            let ok=send_node(&mut io, &mut transport, &node).await.is_ok();
+                            let _=sent.send(ok);
+                            if !ok {result=Err("Call transport closed".into());break}
+                        }
+                    }
                     Some(Cmd::SendEncrypted { plan, reply }) => {
                         if reply.is_closed() { continue; }
                         let sealed = plan.seal(&db_of(shared), &creds);
@@ -520,6 +537,8 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
     }
 
     shared.connected.store(false, Ordering::SeqCst);
+    #[cfg(feature="native-calls")]
+    calls::stop(shared);
     {
         let mut guard = shared.session_api.lock().unwrap();
         *guard = None;
@@ -621,6 +640,8 @@ async fn handle_node(
     match node.tag.as_str() {
         "iq" => handle_iq(shared, creds, io, transport, pending, pair_finish_tag, tag_epoch, tag_prefix, node).await,
         "success" => {
+            #[cfg(feature="native-calls")]
+            calls::start(shared,creds);
             shared.connected.store(true, Ordering::SeqCst);
             info!("CB:success — connection fully open");
             shared.emit("connection.state", json!({ "state": "open" }));
@@ -709,7 +730,14 @@ async fn handle_node(
             }
             Ok(())
         }
+        #[cfg(feature="native-calls")]
+        "ack" if node.attr("class")==Some("call") => {
+            calls::response(shared,node);
+            Ok(())
+        }
         "call" => {
+            #[cfg(feature="native-calls")]
+            if calls::ingress(shared,node) {return Ok(())}
             if let Some(data) = call_alert(node) { shared.emit("call.alert", data); }
             Ok(())
         }
@@ -734,6 +762,8 @@ async fn handle_node(
         }
         "ib" => Ok(()),
         "notification" => {
+            #[cfg(feature="native-calls")]
+            if node.attr("type")==Some("privacy_token"){ calls::learn_token(shared,node); }
             if node.child("link_code_companion_reg").is_some() {
                 companion_finish(shared, creds, io, transport, pending, pair_finish_tag, node, tag_epoch, tag_prefix).await
             } else {
@@ -761,6 +791,8 @@ async fn handle_iq(
 
     match iq_type {
         "result" | "error" => {
+            #[cfg(feature="native-calls")]
+            calls::response(shared,node);
             if iq_type == "error" {
                 let err_node = node.child("error");
                 let ecode = err_node.and_then(|e| e.attr("code")).unwrap_or("");
@@ -3448,6 +3480,8 @@ mod relay_handoff_tests {
         let store = Store::open(db_path.to_str().unwrap()).expect("store");
         let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<String>(8);
         let shared = std::sync::Arc::new(Shared {
+            #[cfg(feature="native-calls")]
+            calls: std::sync::Mutex::new(None),
             config: crate::EngineConfig {
                 ipc_key: String::new(),
                 db_path: String::new(),

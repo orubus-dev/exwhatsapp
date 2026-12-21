@@ -68,6 +68,8 @@ impl EngineConfig {
 }
 
 pub struct Shared {
+    #[cfg(feature="native-calls")]
+    pub(crate) calls: Mutex<Option<Arc<session::calls::Host>>>,
     pub config: EngineConfig,
     pub db: Mutex<store::Store>,
     pub privacy: std::sync::RwLock<PrivacyFlags>,
@@ -249,6 +251,8 @@ pub fn start(cfg: EngineConfig) -> i32 {
     let cfg_wa_version = cfg.wa_version;
 
     let shared = Arc::new(Shared {
+        #[cfg(feature="native-calls")]
+        calls: Mutex::new(None),
         config: cfg,
         db: Mutex::new(db),
         privacy: std::sync::RwLock::new(privacy),

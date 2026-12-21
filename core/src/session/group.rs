@@ -72,7 +72,7 @@ fn roster(group: &str, response: &Node, creds: &Creds) -> Result<(String, Vec<St
     Ok((mode.into(), members.into_iter().collect()))
 }
 
-fn devices_request(batch: &[String]) -> Node {
+pub(super) fn devices_request(batch: &[String]) -> Node {
     let sid = hex::encode(crypto::random_bytes(12));
     let query_node = children(
         "query",
@@ -144,7 +144,7 @@ fn registration_requires_primary_device_and_exact_requested_number() {
     assert!(registration_from(&Node::new("iq",vec![]),jid).is_err());
 }
 
-fn device_id(jid: &str, device: u32) -> String {
+pub(super) fn device_id(jid: &str, device: u32) -> String {
     let base = strip_device(jid);
     if device == 0 {
         return base;
@@ -152,7 +152,7 @@ fn device_id(jid: &str, device: u32) -> String {
     base.replacen('@', &format!(":{device}@"), 1)
 }
 
-fn devices(batch:&[String],response:&Node,creds:&Creds)->Result<BTreeSet<String>,String>{
+pub(super) fn devices(batch:&[String],response:&Node,creds:&Creds)->Result<BTreeSet<String>,String>{
     let (peers,missing)=device_batch(batch,response,creds)?;
     if !missing.is_empty(){return Err("Incomplete device list".into())}
     Ok(peers)
@@ -202,11 +202,20 @@ fn device_batch(batch: &[String], response: &Node, creds: &Creds) -> Result<(BTr
 
 // Audience checks resolve registered devices only. Do not request prekeys,
 // issue a media upload, encrypt a message or write anything to the timeline.
+pub(super) fn keys_request(batch:&[String])->Node {
+    let users=batch.iter().map(|id|Node::new("user",vec![("jid",id)])).collect();
+    query("@s.whatsapp.net","encrypt",children("key",vec![],users))
+}
+
+pub(super) fn valid_bundle(bundle:&signal::RemoteBundleWithSig)->bool{
+    let signed = [&[5u8][..], &bundle.signed_prekey].concat();
+    crypto::djb_verify(&bundle.identity, &signed, &bundle.signed_prekey_sig)
+}
+
 async fn status_query(shared:Arc<Shared>,batch:Vec<String>,key:bool)
     -> (Vec<String>,Result<Node,String>) {
     let request=if key {
-        let users=batch.iter().map(|id|Node::new("user",vec![("jid",id)])).collect();
-        query("@s.whatsapp.net","encrypt",children("key",vec![],users))
+        keys_request(&batch)
     } else {devices_request(&batch)};
     let result=send_iq(&shared,request).await;
     (batch,result)
@@ -480,8 +489,7 @@ pub(super) async fn deliver_pending(
                             if status {continue}
                             return Err("Invalid group key".into())
                         };
-                        let signed = [&[5u8][..], &bundle.signed_prekey].concat();
-                        if !crypto::djb_verify(&bundle.identity, &signed, &bundle.signed_prekey_sig) {
+                        if !valid_bundle(&bundle) {
                             if status {continue}
                             return Err("Group key verification failed".into());
                         }
@@ -599,7 +607,21 @@ impl Plan {
     // Run in the transport loop alongside incoming ratchet updates. A fresh
     // sender key per message prevents access by former members and avoids
     // relying on a stale list of devices that received earlier keys.
-    pub(super) fn seal(mut self, db: &crate::store::Store, creds: &Creds) -> Result<Node, String> {
+    pub(super) fn seal(self, db: &crate::store::Store, creds: &Creds) -> Result<Node, String> {
+        self.seal_payload(db,creds,None)
+    }
+
+    #[cfg(feature="native-calls")]
+    pub(super) fn call_envelope(db:&crate::store::Store, creds:&Creds, peer:String,
+        peers:BTreeSet<String>,bundles:HashMap<String,signal::RemoteBundleWithSig>, body:Vec<u8>) -> Result<Node,String>{
+        if !valid_member(&peer) || peers.is_empty() || peers.iter().any(|p|strip_device(p)!=peer) {
+            return Err("Invalid call recipients".into())
+        }
+        Self{group:peer,peers,bundles,mode:String::new(),identities:HashMap::new(),
+            message:proto::Message::default(),id:String::new()}.seal_payload(db,creds,Some(body))
+    }
+
+    fn seal_payload(mut self,db:&crate::store::Store,creds:&Creds,payload:Option<Vec<u8>>) -> Result<Node,String>{
         let grouped = self.group.ends_with("@g.us") || self.group == "status@broadcast";
         let media = media_type(&self.message);
         let mut key = signal::new_sender_key_state();
@@ -622,7 +644,7 @@ impl Plan {
             ..Default::default()
         }
         .encode_to_vec();
-        let direct = self.message.encode_to_vec();
+        let direct = payload.unwrap_or_else(||self.message.encode_to_vec());
         let own = proto::Message {
             device_sent_message: Some(proto::DeviceSentMessage {
                 destination_jid: Some(self.group.clone()),

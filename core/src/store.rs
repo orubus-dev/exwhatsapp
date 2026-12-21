@@ -249,6 +249,14 @@ impl Store {
         tx.commit()
     }
 
+    pub(crate) fn add_created_chat(&self, jid:&str, name:&str, ts:i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO chats (jid,name,ts) VALUES (?1,?2,?3) ON CONFLICT(jid) DO NOTHING",
+            params![jid,name,ts],
+        )?;
+        Ok(())
+    }
+
     pub fn upsert_chat(&self, chat: &ChatRow) -> Result<(), rusqlite::Error> {
         self.conn.execute(
             "INSERT INTO chats (jid, name, last_message, ts, unread, muted, pinned, archived)
@@ -737,6 +745,23 @@ impl Store {
             return false;
         }
         self.save_pref(&format!("number:{user}@lid"), &format!("{digits}@s.whatsapp.net")).is_ok()
+    }
+
+    #[cfg(feature="native-calls")]
+    pub(crate) fn call_lid(&self,phone:&str)->Option<String>{
+        // Ambiguous aliases require a new server lookup.
+        let mut st=self.conn.prepare("SELECT substr(k,8) FROM prefs WHERE k LIKE 'number:%@lid' AND v=? LIMIT 2").ok()?;
+        let mut rows=st.query([phone]).ok()?;
+        let first=rows.next().ok()??.get(0).ok()?;
+        rows.next().ok()?.is_none().then_some(first)
+    }
+
+    #[cfg(feature="native-calls")]
+    pub(crate) fn commit_incoming_call(&self,key:&str,session:&str,prekey:Option<u32>)->rusqlite::Result<()>{
+        let tx=self.conn.unchecked_transaction()?;
+        self.save_pref(key,session)?;
+        if let Some(id)=prekey {self.delete_pref(&format!("prekey:{id}"))?;}
+        tx.commit()
     }
 
     pub fn new_message_id(&self) -> String {
