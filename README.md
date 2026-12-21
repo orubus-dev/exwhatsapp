@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.3.24.1_Opaline-5865F2?style=flat-square"></a>
+  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.3.29_Sonar-5865F2?style=flat-square"></a>
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-14181F?style=flat-square">
   <img alt="core" src="https://img.shields.io/badge/core-Rust%20%2B%20JNI-DEA584?style=flat-square">
   <img alt="ui" src="https://img.shields.io/badge/UI-Jetpack%20Compose-5865F2?style=flat-square">
@@ -35,7 +35,7 @@
 exwa is an independent Android companion client. The Baileys relay opens
 a linked-device session, receives readable history, and transfers it to
 the phone. The Rust engine then connects directly to WhatsApp. The phone
-and relay need compatible versions. See the [Opaline release notes](RELEASE.md) for changes and upgrade instructions.
+and relay need compatible versions. See the [Sonar release notes](RELEASE.md) for changes and upgrade instructions.
 
 ## Use cases
 
@@ -91,7 +91,7 @@ one accent color, and a flowing wave that never stops moving.
 | Privacy pipeline | anti-delete, hidden reads, presence controls and Ghost mode |
 | Updates | Direct Status posting, queued uploads, privacy settings and variable playback speed |
 | Media | photo collages, video compression, offline English transcription and short MP4 sound clips |
-| Calls | direct foreground voice and video between compatible exwa clients |
+| Calls | experimental native one-to-one voice and video (MLow and H.264), plus explicit EXWA invitations |
 | Notifications | grouped message alerts, quick replies and timed mute |
 | Snapshot restore | chat drafts and settings persist across restarts |
 | OTA updates | sha256-pinned manifest, in-app PackageInstaller flow |

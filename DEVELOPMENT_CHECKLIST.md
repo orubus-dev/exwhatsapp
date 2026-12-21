@@ -1,6 +1,27 @@
-# EXWA 0.3.28 · Prismwave development checklist
+# EXWA 0.3.29 · Sonar development checklist
 
-[Current review of sections 2–23, including pending acceptance tests](PRISMWAVE.md)
+[Section 2–23 implementation and acceptance report](SONAR.md)
+
+- [x] Integrate the direct one-to-one call host with the current linked session and verify outgoing audio to a separate WhatsApp phone.
+- [x] Test H.264 encoding, decoding, media gating and a live video connection with frame transfer in both directions.
+- [x] Correct front-camera preview and transmitted orientation, prevent predictive frame corruption after a dropped reference and verify the corrected orientation in a second live video test.
+- [x] Confirm a microphone-enabled Orubus session with an audible provider response.
+- [x] Confirm sharp two-way pictures, 720p transmission and both thumbnail swaps in a two-phone test.
+- [ ] Run a controlled poor-link test and measure long-session stability.
+- [x] Verify Duck.ai voice, context and Read Aloud against the live service using synthetic text and measured incoming audio.
+- [x] Add group, community and channel creation with response validation and a duplicate submission guard.
+- [x] Add profile photo actions, animated sticker editing, album previews and status batch safety.
+- [x] Scope local automation history and recovery to each owner, with explicit review before restoring paused rules.
+- [ ] Verify incoming calls, Bluetooth transfers, call interruption and poor-network behavior on multiple device types.
+- [ ] Confirm live creation, status reactions, permissions, single-use media delivery and cross-client edits on test accounts.
+- [ ] Confirm an authorized Meta AI transport and an account-management server before enabling those integrations.
+- [ ] Complete remaining editor and accessibility tests in SONAR.md.
+
+## Earlier release history
+
+## EXWA 0.3.28 · Prismwave development checklist
+
+[Prismwave review of sections 2–23, including pending acceptance tests](PRISMWAVE.md)
 
 - [x] Search and open captioned documents, render two PDF pages and exclude deleted and single-use files.
 - [x] Check layer placement and export, forwarding retry boundaries, Status updates and a 2,200-message bookmark.

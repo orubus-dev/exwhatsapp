@@ -55,3 +55,11 @@ in Rust, inside the app. This file maps what exists and what remains.
 - Unit tests cover every primitive (11/11 green).
 - Protocol constants land behind `TODO(PROTOCOL)` and are verified with a
   paired test session before each release tag.
+
+## One-to-one calling in 0.3.29
+
+The default `native-calls` Cargo feature uses [whatsapp-rust 0.9.0](https://docs.rs/whatsapp-rust/0.9.0/whatsapp_rust/) and its direct-call host interface. Each host belongs to one live connection. It reuses that account's normal device, chat and session storage. It has no second login. Group calling and Opus-only media are outside this integration. EXWA’s existing WebRTC invitations are an explicit choice in the confirmation dialog. A failure in native mode never sends an invitation automatically.
+
+The local authenticated engine handles `calls.capabilities`, `calls.incoming`, `calls.start`, `calls.accept`, `calls.reject`, `calls.end`, `calls.mute` and `calls.frame`. A new call uses one opaque local handle. No audio or video enters the general event stream. Frames are dropped on disconnect and do not enter a send queue. The optional development counters report aggregate frame counts only. The video sender checks retransmission and sink-drop counters every second. A sink drop requests an independent frame. Sustained pressure reduces the encoder bitrate before the next slow ramp up. An alert on its own does not prove that a call can be answered.
+
+The native tests exchange real library offers in memory. They make no phone calls. Live testing requires an authorized recipient and confirmation of audible sound in each direction.
