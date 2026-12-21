@@ -37,7 +37,7 @@ private fun studioPhase(period: Int): State<Float> {
 }
 
 @Composable
-internal fun OrubusWaiting(task: AiTask) {
+internal fun OrubusWaiting(task: AiTask, preview:ByteArray?=null) {
     val phase = studioPhase(if (task == AiTask.Create) 6500 else 1450)
     val palette = LocalPal.current
     val accent = MaterialTheme.colorScheme.primary
@@ -63,11 +63,11 @@ internal fun OrubusWaiting(task: AiTask) {
     }
 
     val frame = RoundedCornerShape(24.dp)
-    val violet = Color(0xffae92ff)
-    val sea = Color(0xff72f2e3)
-    val glow = remember(accent) { listOf(lerp(accent, sea, .45f), violet, sea) }
+    val violet = lerp(accent,palette.text,.26f)
+    val sea = lerp(accent,palette.bg,.38f)
+    val glow = remember(accent, palette) { listOf(accent, violet, sea) }
     Box(Modifier.widthIn(max = 390.dp).fillMaxWidth().aspectRatio(1.37f)
-        .clip(frame).background(Color(0xff10121e)).semantics {
+        .clip(frame).background(palette.surfaceHi).semantics {
             progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
         }) {
         Canvas(Modifier.fillMaxSize()) {
@@ -81,7 +81,7 @@ internal fun OrubusWaiting(task: AiTask) {
                     position, w * .71f))
             }
             // Interlacing parametric waves, drawn without a blur buffer.
-            val brush = Brush.horizontalGradient(listOf(violet, Color.White, sea))
+            val brush = Brush.horizontalGradient(listOf(violet, palette.text, sea))
             val path = Path()
             repeat(29) { line ->
                 val q = line / 28f
@@ -95,13 +95,19 @@ internal fun OrubusWaiting(task: AiTask) {
                 drawPath(path, brush, alpha = .1f + .4f * sin(q * PI.toFloat()),
                     style = Stroke(width = .75.dp.toPx()))
             }
-            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xdf080a14)), h * .53f, h))
+            drawRect(Brush.verticalGradient(listOf(Color.Transparent, palette.surface.copy(alpha=.94f)), h * .53f, h))
+        }
+        if(preview!=null){
+            coil.compose.AsyncImage(preview,"Image in progress",Modifier.fillMaxSize(),
+                contentScale=androidx.compose.ui.layout.ContentScale.Fit)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+                Color.Transparent,Color.Transparent,palette.surface.copy(.96f)))))
         }
         Row(Modifier.align(Alignment.BottomStart).padding(18.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp), tint = Color.White)
+            Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp), tint = palette.text)
             Spacer(Modifier.width(10.dp))
-            Text("Creating image", color = Color.White, style = MaterialTheme.typography.titleSmall)
+            Text("Creating image", color = palette.text, style = MaterialTheme.typography.titleSmall)
         }
     }
 }
@@ -155,16 +161,16 @@ internal fun OrubusWelcome(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 pair({
                     choice("Create image", Icons.Outlined.Palette,
-                        if (palette.dark) Color(0xffc6a9ff) else Color(0xff7546c4), draw)
+                        MaterialTheme.colorScheme.primary, draw)
                 }, {
                     choice("Ask about photo", Icons.Outlined.Image,
-                        if (palette.dark) Color(0xff80decb) else Color(0xff067a66), see)
+                        MaterialTheme.colorScheme.primary, see)
                 })
                 pair({
-                    choice("Voice chat", Icons.Outlined.GraphicEq, MaterialTheme.colorScheme.primary, voice)
+                    choice("Voice call", Icons.Outlined.GraphicEq, MaterialTheme.colorScheme.primary, voice)
                 }, {
                     choice("Search web", Icons.Outlined.Language,
-                        if (palette.dark) Color(0xffffbb79) else Color(0xffac580a), search)
+                        MaterialTheme.colorScheme.primary, search)
                 })
             }
         }

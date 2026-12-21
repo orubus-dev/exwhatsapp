@@ -57,12 +57,14 @@ internal fun OrubusTurn(text:String,mine:Boolean,streaming:Boolean=false,retry:(
     val clipboard=LocalClipboardManager.current
     var menu by remember(text){mutableStateOf(false)}
     if(mine){
+        val accent=MaterialTheme.colorScheme.primary
+        val bubble=androidx.compose.ui.graphics.lerp(pal.bg,accent,if(pal.dark).35f else .17f)
         Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd){
             Box{
-                Text(text,color=if(pal.dark)Color.White else Color(0xff440128),style=MaterialTheme.typography.bodyLarge,
+                Text(text,color=pal.text,style=MaterialTheme.typography.bodyLarge,
                     fontSize=19.sp,lineHeight=27.sp,
                     modifier=Modifier.widthIn(max=310.dp).clip(RoundedCornerShape(23.dp))
-                        .background(if(pal.dark)Color(0xff430126) else Color(0xffffd9ee))
+                        .background(bubble)
                         .combinedClickable(onClick={},onLongClickLabel="Prompt options",onLongClick={menu=true;onHold()})
                         .padding(horizontal=16.dp,vertical=11.dp))
                 if(menu)OrubusMenu(text,true,time,{menu=false},null,ask)

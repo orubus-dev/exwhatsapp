@@ -97,6 +97,20 @@ internal fun voiceHistory(turns:List<Turn>, model:String):JSONObject? {
     return JSONObject().put("model",model).put("messages",messages)
 }
 
+// A connected data channel alone does not establish a voice call.
+// Reject answers with no remote audio before showing Listening.
+internal fun remoteSpeech(sdp:String):Boolean {
+    val lines=sdp.lineSequence().map{it.trim()}.toList()
+    val audio=lines.indexOfFirst{it.startsWith("m=audio ")}
+    if(audio<0)return false
+    val port=lines[audio].split(" ").getOrNull(1)?.toIntOrNull() ?: return false
+    if(port !in 1..65535)return false
+    val section=lines.drop(audio+1).takeWhile{!it.startsWith("m=")}
+    val directions=setOf("a=sendrecv","a=sendonly","a=recvonly","a=inactive")
+    val direction=section.firstOrNull{it in directions} ?: lines.takeWhile{!it.startsWith("m=")}.firstOrNull{it in directions}
+    return direction!="a=inactive" && direction!="a=recvonly"
+}
+
 internal class OrubusLive(private val host:Activity,private val silentTest:Boolean=false,
     private val phase:(LivePhase)->Unit,private val event:(String)->Unit){
     private var closed=false
@@ -104,11 +118,13 @@ internal class OrubusLive(private val host:Activity,private val silentTest:Boole
     private var peer:DirectPeer?=null
     private var muted=false
     private var connected=false
+    private var receiveOnly=false
     suspend fun connect(read:String?=null,history:JSONObject?=null)=withContext(Dispatchers.Main.immediate){
         check(!closed && peer==null)
         if(silentTest)check(host.packageName.endsWith(".checks64"))
         val session=OrubusPlugin.voice(host)
         signaling=session
+        receiveOnly=read!=null
         val ice=withContext(Dispatchers.IO){session.relays()}.map{
             PeerConnection.IceServer.builder(it.urls).setUsername(it.username).setPassword(it.credential).createIceServer()
         }
@@ -128,6 +144,7 @@ internal class OrubusLive(private val host:Activity,private val silentTest:Boole
         require(offer.lineSequence().none{it.startsWith("a=candidate:") && " typ relay" !in it})
         val answer=withContext(Dispatchers.IO){session.connect(offer,if(read==null)history else null)}
         check(!closed)
+        check(remoteSpeech(answer))
         rtc.remote(true,answer)
         rtc.awaitChannel()
         connected=true
@@ -139,7 +156,7 @@ internal class OrubusLive(private val host:Activity,private val silentTest:Boole
             check(rtc.sendEvent(request.toString()))
         }
     }
-    fun mute(value:Boolean){muted=value;peer?.muted(value || silentTest)}
+    fun mute(value:Boolean){muted=value;peer?.muted(value || silentTest || receiveOnly)}
     suspend fun energy():Double=peer?.receivedEnergy() ?: 0.0
     fun requestTestReply(){
         check(silentTest && connected)

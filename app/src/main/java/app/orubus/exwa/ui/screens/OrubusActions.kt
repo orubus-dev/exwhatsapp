@@ -31,13 +31,8 @@ import androidx.compose.ui.window.Dialog
 import app.orubus.exwa.ui.theme.LocalPal
 import android.speech.RecognizerIntent
 
-internal val orubusPink=Color(0xffff4fac)
-@Composable internal fun orubusSurface()=if(LocalPal.current.dark)Color(0xff2e2e2e) else Color(0xffededf0)
-@Composable internal fun orubusCanvas()=when {
-    LocalLiquidMode.current -> if(LocalPal.current.dark)Color(0xff101216) else Color(0xfff9fafc)
-    LocalPal.current.dark -> Color(0xff101216)
-    else -> Color.White
-}
+@Composable internal fun orubusSurface()=LocalPal.current.surfaceHi
+@Composable internal fun orubusCanvas()=LocalPal.current.bg
 
 // The background is drawn below the conversation. Keep the middle quiet for
 // reading, with restrained light around the header and the input controls.
@@ -52,7 +47,7 @@ internal fun Modifier.orubusBackdrop(canvas:Color):Modifier {
             listOf(accent.copy(if(dark).11f else .06f),Color.Transparent),
             Offset(size.width*.92f,0f),radius*.76f)
         val lower=Brush.radialGradient(
-            listOf(orubusPink.copy(if(dark).10f else .07f),Color.Transparent),
+            listOf(accent.copy(if(dark).09f else .025f),Color.Transparent),
             Offset(size.width*.16f,size.height),radius*.70f)
         onDrawBehind { drawRect(canvas);drawRect(header);drawRect(lower) }
     }
@@ -100,7 +95,7 @@ internal fun OrubusMenu(text:String,mine:Boolean,time:Long,close:()->Unit,retry:
     var select by remember{mutableStateOf(false)}
     if(select){
         Dialog(onDismissRequest=close){
-            Column(Modifier.orubusPanel(RoundedCornerShape(22.dp)).padding(18.dp)){
+            Column(Modifier.orubusPanel(app.orubus.exwa.glass.Squircle(24.dp)).padding(18.dp)){
                 var field by remember{mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text))}
                 androidx.compose.foundation.text.BasicTextField(field,{field=it},readOnly=true,
                     textStyle=MaterialTheme.typography.bodyLarge.copy(color=pal.text),
@@ -138,10 +133,10 @@ internal fun ResponseActions(text:String,more:()->Unit,voice:(()->Unit)?){
     var vote by remember(text){mutableIntStateOf(0)}
     @Composable fun action(icon:ImageVector,label:String,selected:Boolean=false,run:()->Unit){
         Box(Modifier.size(48.dp).clip(CircleShape)
-            .background(if(selected)orubusPink.copy(.13f) else Color.Transparent)
+            .background(if(selected)MaterialTheme.colorScheme.primary.copy(.13f) else Color.Transparent)
             .clickable(onClickLabel=label,onClick=run),
             contentAlignment=Alignment.Center){
-            Icon(icon,label,Modifier.size(19.dp),tint=if(selected){if(pal.dark)orubusPink else Color(0xffad1666)} else pal.textDim)
+            Icon(icon,label,Modifier.size(19.dp),tint=if(selected)MaterialTheme.colorScheme.primary else pal.textDim)
         }
     }
     Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){

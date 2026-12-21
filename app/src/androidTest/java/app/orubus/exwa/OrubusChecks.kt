@@ -40,7 +40,7 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
     try{
         val sample=targetContext.cacheDir.resolve("studio-document.md")
         sample.writeText("Project notes\n\n"+(1..60).joinToString("\n"){"Section $it · Review drawings and export a copy."})
-        for(mode in listOf("pictures","document","empty","thread","chat","image","light")){
+        for(mode in listOf("pictures","document","empty","thread","chat","image","light","ribbon","glassLight")){
 
             if(mode=="thread")runBlocking{
                 val turns=listOf(true to "Hey",false to "Hey. What’s on your mind?",true to "What’s up",
@@ -58,7 +58,7 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                 if(Build.VERSION.SDK_INT>=27)host.setShowWhenLocked(true)
                 host.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 host.setContent{
-                    ExwaTheme(darkMode=if(mode=="light")"light" else "dark"){
+                    ExwaTheme(darkMode=if(mode=="light" || mode=="glassLight")"light" else "dark"){
                         Dialog({},properties=DialogProperties(usePlatformDefaultWidth=false,
                             decorFitsSystemWindows=false,securePolicy=SecureFlagPolicy.SecureOff)){
                             source=(LocalView.current.parent as DialogWindowProvider).window
@@ -67,7 +67,17 @@ internal fun Instrumentation.exerciseOrubus(out:Bundle){
                                 out.putString("bounds"+mode,it.size.toString())
                                 if(it.size.width>0 && it.size.height>0)ready.countDown()
                             }){
-                                if(mode=="pictures"){
+                                if(mode=="ribbon"){
+                                    app.orubus.exwa.glass.ExwaGlassRoot(Modifier.fillMaxSize()){
+                                        Box(Modifier.fillMaxSize().background(orubusCanvas()))
+                                        IncomingPresentation(Invitation("demo","Sample caller","fixture",false,native=true),
+                                            null,false,app.orubus.exwa.call.CameraQuality.HD,false,{},{},{})
+                                    }
+                                }else if(mode=="glassLight"){
+                                    app.orubus.exwa.glass.ExwaGlassRoot(Modifier.fillMaxSize()){
+                                        OrubusScreen(prefs,""){}
+                                    }
+                                }else if(mode=="pictures"){
                                     Box(Modifier.fillMaxSize().padding(16.dp,52.dp)){
                                         CallPictures(true,true){self->
                                             androidx.compose.runtime.DisposableEffect(self){

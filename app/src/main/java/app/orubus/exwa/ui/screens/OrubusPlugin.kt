@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import app.orubus.exwa.data.rememberDeviceSave
 import android.app.Activity
 import android.content.Context
@@ -39,6 +41,40 @@ internal enum class AiTask(val label:String){
 }
 internal data class AiAnswer(val text:String,val image:ByteArray?=null)
 
+// Only switch tools on an explicit request. Never forward history, a selected
+// attachment or a vision prompt to the generation service.
+private val artIntent=Regex(
+    """^(?:(?:please|can you|could you|would you)\s+){0,2}(?:/imagine\b|(?:draw|paint|illustrate)\s+(?:me\s+)?(?:an?|the|my)\s+|(?:create|generate|make|render|design|draw|paint)\s+(?:me\s+)?(?:(?:an?|the|some|new|realistic|photorealistic|beautiful|digital|3d)\s+){0,4}(?:image|picture|photo|illustration|portrait|poster|logo|artwork|wallpaper)\b(?!\s+(?:prompt|generator|caption|description|editor|viewer|file|recognition)\b))""",
+    RegexOption.IGNORE_CASE)
+internal fun promptTask(task:AiTask,text:String):AiTask =
+    if(task==AiTask.Chat && artIntent.containsMatchIn(text.trimStart())) AiTask.Create else task
+
+private fun pictureBytes(raw:String):ByteArray {
+    require(raw.length in 1..24_000_000)
+    val bytes=Base64.decode(raw.substringAfter("base64,"),Base64.DEFAULT)
+    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+    BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+    require(bounds.outWidth in 1..8192 && bounds.outHeight in 1..8192 &&
+        bounds.outWidth.toLong()*bounds.outHeight <= 32_000_000)
+    return bytes
+}
+
+internal fun orubusFailure(task:AiTask,e:Exception):String {
+    val status=(e as? DuckEngine.DuckException)?.status
+    val reason=e.message.orEmpty().lowercase()
+    val problem=when {
+        status==429 || "rate-limit" in reason || "quota" in reason -> "Usage limit reached. Try again later."
+        status in setOf(401,403,418) || "challenge" in reason -> "The service declined this session. Try again later."
+        e is DuckEngine.NetworkDeadException -> "You’re offline. Reconnect and try again."
+        e is java.net.SocketTimeoutException -> "The request timed out. Check your connection."
+        "imggen:no-image" in reason -> "No picture was returned. Try describing the subject and setting."
+        e is DuckEngine.BusyException -> "Orubus is busy. Try again in a moment."
+        task==AiTask.Create -> "Couldn’t finish the image. Try a different description or retry later."
+        else -> "Couldn’t complete the request. Check your connection or try another model."
+    }
+    return "$problem Your draft is still here."
+}
+
 // SDK conversations are short-lived. Only EXWA's optional account-scoped store
 // can carry previous text into a new turn. Never replay an attachment implicitly.
 internal object OrubusPlugin {
@@ -54,7 +90,7 @@ internal object OrubusPlugin {
     }
 
     suspend fun ask(activity:Activity,task:AiTask,prompt:String,model:String,photo:ByteArray?,
-                    owner:String="",partial:(String)->Unit={}):AiAnswer=lock.withLock{
+                    owner:String="",preview:((ByteArray)->Unit)?=null,partial:(String)->Unit={}):AiAnswer=lock.withLock{
         require(prompt.isNotBlank() && prompt.length<=4000)
         require((task==AiTask.See)==(photo!=null))
         withContext(Dispatchers.Main.immediate){
@@ -64,7 +100,10 @@ internal object OrubusPlugin {
         }
         withContext(Dispatchers.IO){
             val lane=DuckAi.instance(scopeName)
-            val selected=DuckModels.defaults.firstOrNull{it.id==model}?:DuckModels.defaults.first()
+            // The chat picker also contains text-only models. Use the tested
+            // delegation model for art independently of that preference.
+            val selected=if(task==AiTask.Create)DuckModels.defaults.first()
+                else DuckModels.defaults.firstOrNull{it.id==model}?:DuckModels.defaults.first()
             val profile=if(owner.isNotBlank() && task in setOf(AiTask.Chat,AiTask.See))
                 app.orubus.exwa.features.FeatureStore(activity.applicationContext).assistantSettings(owner) else emptyList()
             val session=lane.session("temporary",selected,assistantPrelude(profile))
@@ -82,11 +121,16 @@ internal object OrubusPlugin {
                     AiTask.Web->AiAnswer(session.sendWithWeb(prompt,webSearch=true,onToken=chunk).text)
                     AiTask.See->AiAnswer(session.understand(Base64.encodeToString(requireNotNull(photo),Base64.NO_WRAP),prompt,onToken=chunk).text)
                     AiTask.Create->{
-                        val result=session.paint(prompt,save=false)
-                        val bytes=Base64.decode(result.b64.substringAfter("base64,"),Base64.DEFAULT)
-                        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
-                        check(bounds.outWidth>0 && bounds.outHeight>0)
+                        val job=currentCoroutineContext()
+                        val result=session.paint("Generate an image based on this description:\n"+prompt.removePrefix("/imagine").trim(),save=false){raw,_,_->
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            if(preview!=null && job.isActive && now-last>=600){
+                                last=now
+                                runCatching{pictureBytes(raw)}.getOrNull()?.let(preview)
+                            }
+                        }
+                        job.ensureActive()
+                        val bytes=pictureBytes(result.b64)
                         AiAnswer(result.text.ifBlank{"Generated image"},bytes)
                     }
                 }.also{check(it.text.isNotBlank())}

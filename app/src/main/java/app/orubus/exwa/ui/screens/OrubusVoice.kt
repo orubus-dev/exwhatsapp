@@ -149,7 +149,7 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
             catch(e:CancellationException){throw e}
             catch(e:VoiceChat.Rejected){
                 if(ticket==epoch)end(when(e.status){
-                    401,403->"The voice service declined this session. No audio was sent."
+                    401,403,418->"The voice service declined this session. No audio was sent."
                     429->"Voice usage limit reached. Try again later."
                     else->"The voice service is unavailable (HTTP ${e.status})."
                 })
@@ -192,7 +192,7 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
                     answering=phase==LivePhase.Speaking)
             }
             Text(label,color=palette.text,style=MaterialTheme.typography.headlineSmall)
-            Text(note.ifBlank{if(!active && readReply!=null)"Only this reply is sent to the voice service. Your microphone stays off." else if(!active)"Your microphone streams through Duck’s relay to OpenAI." else transcript},
+            Text(note.ifBlank{if(!active && readReply!=null)"Only this reply is sent to the voice service. Your microphone stays off." else if(!active)"Starting a call shares microphone audio with the voice service." else transcript},
                 Modifier.padding(16.dp),color=palette.textDim,textAlign=TextAlign.Center)
         }
         if(!active && readReply==null && history!=null){
@@ -204,7 +204,7 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
         if(!active)Button(onClick={
             if(readReply!=null || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)start()
             else permission.launch(Manifest.permission.RECORD_AUDIO)
-        },modifier=Modifier.heightIn(min=50.dp)){Text(if(readReply!=null)"Read aloud" else if(phase==LivePhase.Ready)"Start voice chat" else "Reconnect")}
+        },modifier=Modifier.heightIn(min=50.dp)){Text(if(readReply!=null)"Read aloud" else if(phase==LivePhase.Ready)"Start voice call" else "Reconnect")}
         Row(Modifier.fillMaxWidth().padding(vertical=16.dp),horizontalArrangement=Arrangement.SpaceEvenly){
             if(active){
                 if(readReply==null)FilledTonalIconButton({muted=!muted;call?.mute(muted)},Modifier.size(56.dp)){

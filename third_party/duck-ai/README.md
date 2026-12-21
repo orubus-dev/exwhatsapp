@@ -1,6 +1,6 @@
 # Orubus voice integration
 
-The Android module consumes `app/libs/duckai-0.2.0-orubus.aar`. The upstream MIT license is included. The fork replaces the operating-system synthesis loop with signaling for a WebRTC session. ExWA owns the audio tracks, permission request, routing, state and teardown. The SDK limits signaling to the provider origin and rejects redirects. It does not treat text responses as audio.
+The Android module consumes `app/libs/duckai-0.2.0-orubus.aar`. The upstream MIT license is included. The fork replaces the operating-system synthesis loop with signaling for a WebRTC session. ExWA owns the audio tracks, permission request, routing, state and teardown. The SDK limits signaling to the provider origin and rejects redirects. It does not treat text responses as audio. Voice requests use the same session lifetime as text. The image parser accepts event streams with or without a space after the data prefix. Quota errors and completed image responses without a picture are reported to the caller without resubmitting the prompt.
 
 ## Rebuild
 

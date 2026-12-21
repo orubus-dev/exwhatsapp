@@ -213,6 +213,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     var menu by remember{mutableStateOf(false)}
     var photo by remember(owner,plugin){mutableStateOf<ByteArray?>(null)}
     var streaming by remember{mutableStateOf("")}
+    var preview by remember(owner){mutableStateOf<ByteArray?>(null)}
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()){uri->
         if(uri!=null)scope.launch{
             busy=true
@@ -295,13 +296,17 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         val pending = retry ?: draft.trim().ifBlank{"Describe this photo."}
         busy = true
         error = null
+        val request=if(plugin && retry==null)promptTask(task,pending) else task
+        task=request
+        preview=null
         pendingTurn=if(retry==null)pending else null
         focusManager.clearFocus()
         sendingJob=scope.launch {
             try {
                 val prompt=guestPrompt(pending,if(retry==null)history else history.dropLast(2),opts?.on("guestContext")==true)
-                val response=if(plugin)OrubusPlugin.ask(requireNotNull(activity),task,
-                    if(task==AiTask.Chat || task==AiTask.See)prompt else pending,model.id,photo,owner){chunk->
+                val response=if(plugin)OrubusPlugin.ask(requireNotNull(activity),request,
+                    if(request==AiTask.Chat || request==AiTask.See)prompt else pending,model.id,photo,owner,
+                    preview={frame->launch(Dispatchers.Main.immediate){if(pendingTurn!=null)preview=frame}}){chunk->
                     launch(Dispatchers.Main.immediate){streaming=chunk}
                 }else AiAnswer(client.send(prompt))
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -320,16 +325,12 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                 persist()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: com.orubus.duckai.DuckEngine.BusyException) {
-                error = "Orubus is busy. Try again in a moment. Your draft is still here."
-            } catch (_: com.orubus.duckai.DuckEngine.NetworkDeadException) {
-                error = "You’re offline. Try again when connected. Your draft is still here."
             } catch (_: GuestLimit) {
                 error = "Daily guest limit reached. Your draft is still here."
-            } catch (_: Exception) {
-                error = if(plugin)"${task.label} unavailable. Check the network or choose another model. Your draft is still here."
-                    else "No reply received. Check your connection and try again."
+            } catch (e: Exception) {
+                error = if(plugin)orubusFailure(request,e) else "Couldn’t send the guest message. Your draft is still here."
             } finally {
+                preview=null
                 pendingTurn=null
                 streaming=""
                 busy = false
@@ -343,7 +344,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     val acknowledged=opts?.on("nativeAiNotice")==true
     if(enabled && plugin && !acknowledged){
         AlertDialog(onDismissRequest=back,title={Text("Orubus AI on this device")},
-            text={Text("AI can make mistakes. The Duck AI plugin receives prompts and selected photos. Voice mode streams your microphone to OpenAI through Duck’s relay. Include recent text only if you choose to. Save generated images to keep them.")},
+            text={Text("AI can make mistakes. Online services process your prompts and selected photos. Starting a voice call streams microphone audio to an external voice provider. Include recent text only if you choose to. Save generated images to keep them.")},
             confirmButton={TextButton(onClick={scope.launch{prefs.option("deviceNotice",true);prefs.option("aiNoticeSeen",true);prefs.option("nativeAiNotice",true)}}){Text("Continue")}},
             dismissButton={TextButton(onClick=back){Text("Cancel")}})
         return
@@ -398,7 +399,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         dismissButton={TextButton({confirmNew=false}){Text("Cancel")}})
     val canvas=orubusCanvas()
     val controls=orubusSurface()
-    val ink=if(palette.dark)Color.White else Color(0xff18181a)
+    val ink=palette.text
     val liquid=LocalLiquidMode.current
     val compact=LocalConfiguration.current.screenWidthDp<360 || LocalDensity.current.fontScale>1.2f
     val density=LocalDensity.current
@@ -464,7 +465,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         if(shareHint>0 && history.isNotEmpty())androidx.compose.ui.window.Popup(
             alignment=Alignment.TopCenter,onDismissRequest={shareHint=0},
             properties=androidx.compose.ui.window.PopupProperties(focusable=false)){
-            Row(Modifier.statusBarsPadding().widthIn(max=700.dp).fillMaxWidth().padding(16.dp).orubusPanel(RoundedCornerShape(22.dp))
+            Row(Modifier.statusBarsPadding().widthIn(max=700.dp).fillMaxWidth().padding(16.dp).orubusPanel(app.orubus.exwa.glass.Squircle(24.dp))
                 .clickable{shareHint=0;activity?.shareOrubus(history.joinToString("\n\n"){(if(it.mine)"You · " else "Orubus · ")+it.text})}
                 .padding(horizontal=20.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
@@ -517,7 +518,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             }
             pendingTurn?.let{message->item("submitted"){OrubusTurn(message,true)}}
             if(streaming.isNotBlank())item("stream"){OrubusTurn(streaming,false,true)}
-            if(waiting && streaming.isBlank())item("processing"){OrubusWaiting(task)}
+            if(waiting && streaming.isBlank())item("processing"){OrubusWaiting(task,preview)}
             else if(busy && pendingTurn==null && streaming.isBlank())item("busy"){OrubusWaiting(AiTask.Chat)}
             if(!ready && error==null)item{LoadingRows("Messages",3)}
             error?.let { message -> item("error") { Text(message,
@@ -582,7 +583,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
                 focus.requestFocus()
             }
             FilledIconButton(modifier=Modifier.size(36.dp),
-                colors=IconButtonDefaults.filledIconButtonColors(containerColor=orubusPink,contentColor=Color.White),
+                colors=IconButtonDefaults.filledIconButtonColors(containerColor=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary),
                 enabled=enabled && ready && (busy && sendingJob?.isActive==true ||
                 !busy && (canTalk || draft.isNotBlank() || task==AiTask.See && photo!=null)),
                 onClick={when{busy->sendingJob?.cancel();canTalk->openVoice();else->send()}}){
@@ -624,7 +625,7 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
                     }
                 }
                     Row(verticalAlignment=Alignment.CenterVertically){
-                        Text("Use Duck AI plugin",Modifier.weight(1f),color=palette.text)
+                        Text("Use full Orubus features",Modifier.weight(1f),color=palette.text)
                         app.orubus.exwa.features.GlassSwitch(checked=o.on("deviceAI",default=true),onCheckedChange={v->scope.launch{prefs.option("deviceAI",v)}})
                     }
                     if(o.on("deviceAI",default=true))AssistantInstructions(owner)
@@ -652,7 +653,7 @@ fun AiSettings(prefs: ExwaPrefs, back: () -> Unit) {
                     Text("Sends up to six recent exchanges from this conversation with each new question.",color=palette.textDim)
             }
             Text("Voice and privacy",style=MaterialTheme.typography.titleMedium,color=palette.text)
-            Text("Orubus uses the Duck AI plugin for chat, image generation, visual questions and voice replies. Voice streams directly through Duck’s relay to OpenAI. Voice context is off by default. Completed transcripts follow your chat history setting. Only send content you have permission to share.",color=palette.textDim)
+            Text("Online services process prompts and selected photos. During live calls, microphone audio is sent to a remote voice provider. Voice context is off by default. Completed transcripts follow your chat history setting. Only send content you have permission to share.",color=palette.textDim)
             Text("The optional guest service receives your prompts and may retain a copy. Automatic rewriting shares saved templates for chats you authorize. Turning off AI prevents new requests.",color=palette.textDim)
             TextButton(onClick = { uri.openUri("https://orubus-ai.pages.dev/legal") }) { Text("Read Orubus service policies") }
             Spacer(Modifier.height(12.dp))
