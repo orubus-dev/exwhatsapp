@@ -62,10 +62,9 @@ internal fun Modifier.documentPinch(zoom:DocumentZoom)=pointerInput(zoom){
 }
 
 @Composable
-internal fun DocumentZoomBar(zoom:DocumentZoom,dark:Boolean,modifier:Modifier){
+internal fun DocumentZoomBar(zoom:DocumentZoom,dark:Boolean,modifier:Modifier,tools:@Composable RowScope.()->Unit={}){
     Row(modifier.padding(vertical=6.dp)
-        .then(if(LocalLiquidMode.current)Modifier.glassForeground().glassPanel(CircleShape,dark)
-            else Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest,CircleShape))
+        .readerSurface(dark)
         .padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
         IconButton({zoom.update(zoom.scale-.25f)},enabled=zoom.scale>zoom.minimum){
             Icon(Icons.Default.ZoomOut,"Zoom out")
@@ -77,5 +76,6 @@ internal fun DocumentZoomBar(zoom:DocumentZoom,dark:Boolean,modifier:Modifier){
         IconButton({zoom.update(zoom.scale+.25f)},enabled=zoom.scale<zoom.maximum){
             Icon(Icons.Default.ZoomIn,"Zoom in")
         }
+        tools()
     }
 }

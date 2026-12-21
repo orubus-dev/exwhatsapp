@@ -107,7 +107,7 @@ fun ExwaTheme(
     content: @Composable () -> Unit
 ) {
     val dark = when (darkMode) {
-        "dark" -> true
+        "dark", "amoled" -> true
         "light" -> false
         else -> isSystemInDarkTheme()
     }
@@ -129,8 +129,9 @@ fun ExwaTheme(
         val b = background.luminance()
         if ((maxOf(a,b)+.05f)/(minOf(a,b)+.05f) < 4.5f) readable = lerp(readable,ink,.07f)
     }
-    val palette=styled ?: palFor(dark).let {if(ios && dark) it.copy(bg=Color(0xFF0C0D0C),pill=Color(0xFF212221),
+    val basePalette=styled ?: palFor(dark).let {if(ios && dark) it.copy(bg=Color(0xFF0C0D0C),pill=Color(0xFF212221),
         bubbleIn=Color(0xFF1D1D1C),textDim=Color(0xFFA5A6A5)) else it}
+    val palette=if(darkMode=="amoled") basePalette.copy(bg=Color.Black,surface=Color.Black) else basePalette
     val tinted = scheme.copy(
         background=palette.bg,
         onBackground=palette.text,

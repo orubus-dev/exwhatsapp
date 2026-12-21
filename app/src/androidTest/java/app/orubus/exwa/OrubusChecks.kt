@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit
 /** Only render synthetic text in a separate unlinked test application. */
 internal fun Instrumentation.exerciseOrubus(out:Bundle){
     check(targetContext.packageName.endsWith(".checks64"))
+    verifyOrubusCommands()
     val host=startActivitySync(Intent(targetContext, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
     check(host.packageName=="app.orubus.exwa.checks64")

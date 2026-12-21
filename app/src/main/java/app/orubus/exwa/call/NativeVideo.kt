@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -73,10 +76,12 @@ internal class NativeVideo(
     private var profile=initialQuality
     private var selected=initialQuality
     private var oversized=0
+    private var cameraAttempts=0
     fun changeQuality(value:CameraQuality)=post{
         if(selected!=value){
             selected=value
             profile=value
+            cameraAttempts=0
             stopCamera()
             openCamera()
         }
@@ -92,7 +97,67 @@ internal class NativeVideo(
             appliedRate=rate
         }
     }
+    // Screen frames use the negotiated video stream. A projection is never
+    // reused after revocation, camera changes, or closing this call.
+    private val projection=java.util.concurrent.atomic.AtomicReference<MediaProjection?>()
+    private var sharedDisplay:VirtualDisplay?=null
+    private var stopped:((String?)->Unit)?=null
+    private var callback:MediaProjection.Callback?=null
     private var encoder:MediaCodec?=null
+
+    fun shareScreen(source:MediaProjection,ended:(String?)->Unit){
+        if(closed.get() || !projection.compareAndSet(null,source)){
+            runCatching{source.stop()}
+            ended("Screen sharing unavailable.")
+            return
+        }
+        enabled.set(false)
+        out.clear()
+        post {
+            stopCamera()
+            stopped=ended
+            if(projection.get()!==source)return@post
+            try {
+                val listener=object:MediaProjection.Callback(){
+                    override fun onStop(){
+                        if(projection.get()===source)endSharing()
+                    }
+                }
+                callback=listener
+                source.registerCallback(listener,io)
+                val dm=context.resources.displayMetrics
+                val scale=minOf(1f,1280f/maxOf(dm.widthPixels,dm.heightPixels))
+                val w=((dm.widthPixels*scale).toInt()/16*16).coerceAtLeast(16)
+                val h=((dm.heightPixels*scale).toInt()/16*16).coerceAtLeast(16)
+                startEncoder(Size(w,h),screen=true)
+                sharedDisplay=checkNotNull(source.createVirtualDisplay("EXWA shared screen",w,h,
+                    (dm.densityDpi*scale).toInt().coerceAtLeast(1),
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,requireNotNull(input),null,io))
+                enabled.set(true)
+                syncFrame()
+            }catch(_:Exception){
+                endSharing("This device could not start screen sharing.")
+            }
+        }
+    }
+    fun stopSharing(){
+        enabled.set(false)
+        out.clear()
+        post{endSharing()}
+    }
+    private fun endSharing(error:String?=null){
+        val source=projection.getAndSet(null)?:return
+        enabled.set(false)
+        out.clear()
+        callback?.let {runCatching{source.unregisterCallback(it)}}
+        callback=null
+        runCatching{sharedDisplay?.release()}
+        sharedDisplay=null
+        runCatching{source.stop()}
+        stopCamera()
+        stopped?.let{action->notifyMain{action(error)}}
+        stopped=null
+    }
     private var decoder:MediaCodec?=null
     private var encoderStream=H264Access.Stream()
     private var decoderStream=H264Access.Stream()
@@ -116,12 +181,17 @@ internal class NativeVideo(
     fun setCamera(enabled:Boolean){
         this.enabled.set(enabled)
         if(!enabled)out.clear()
-        post{if(enabled)openCamera() else stopCamera()}
+        post{if(enabled){cameraAttempts=0;profile=selected;openCamera()} else stopCamera()}
     }
     fun switchCamera()=post{
+        if(projection.get()!=null || !enabled.get())return@post
         front=!front
+        profile=selected
+        cameraAttempts=0
         stopCamera()
-        openCamera()
+        // Samsung may keep the prior device in use briefly after close().
+        val turning=generation
+        io.postDelayed({if(turning==generation)openCamera()},180L)
     }
     fun requestKeyframe(){
         // An accepted call must never transmit queued pre-answer images.
@@ -183,6 +253,7 @@ internal class NativeVideo(
         if(au.brokenChain){awaitLocalKey=true;syncFrame();return}
         if(awaitLocalKey && !au.key)return
         val frame=NativeVideoFrame(Base64.encodeToString(au.bytes,Base64.NO_WRAP),0,au.key)
+        if(closed.get() || !enabled.get())return
         if(!out.offer(frame)){
             quality.congested()
             // Dropping a predictive frame requires a new dependency chain.
@@ -252,7 +323,10 @@ internal class NativeVideo(
             }
         }
         val codec=decoder?:return
-        val index=codec.dequeueInputBuffer(0)
+        // Reclaim rendered buffers before giving up the entire prediction chain.
+        // The first input buffer can take a few milliseconds after codec startup.
+        decodeOutput()
+        val index=codec.dequeueInputBuffer(if(au.key)8_000L else 3_000L)
         if(index<0){requestRemote();return}
         val buffer=requireNotNull(codec.getInputBuffer(index))
         buffer.clear()
@@ -297,7 +371,7 @@ internal class NativeVideo(
         },10)
     }
 
-    private fun startEncoder(size:Size){
+    private fun startEncoder(size:Size,screen:Boolean=false){
         val format=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,size.width,size.height)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         oversized=0
@@ -305,7 +379,11 @@ internal class NativeVideo(
         appliedRate=quality.rate
         format.setInteger(MediaFormat.KEY_BIT_RATE,appliedRate)
 
-        format.setInteger(MediaFormat.KEY_FRAME_RATE,20)
+        format.setInteger(MediaFormat.KEY_FRAME_RATE,if(screen)15 else 20)
+        if(screen){
+            if(Build.VERSION.SDK_INT>=29)format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,15f)
+            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,200_000L)
+        }
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1)
         format.setInteger(MediaFormat.KEY_PROFILE,MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
         if(Build.VERSION.SDK_INT>=29)format.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0)
@@ -322,21 +400,23 @@ internal class NativeVideo(
     }
 
     private fun cameraFailed(message:String){
+        if(projection.get()!=null){endSharing("Screen sharing stopped.");return}
         stopCamera()
-        // Dual streams can be rejected even when a device advertises
-        // both sizes separately. Retry once at HD without dropping audio.
-        if(profile==CameraQuality.FULL && enabled.get() && !closed.get()){
-            profile=CameraQuality.HD
-            val retry=generation
-            io.postDelayed({if(generation==retry && !closed.get())openCamera()},200L)
-        }else fail(message)
+        if(!enabled.get() || closed.get())return
+        // A transient in-use error is common during a lens swap. If the camera
+        // still cannot support its two surfaces, reduce resolution before failing.
+        cameraAttempts++
+        if(cameraAttempts>3){fail(message);return}
+        if(cameraAttempts>=2)profile=if(profile==CameraQuality.FULL)CameraQuality.HD else CameraQuality.SD
+        val retry=generation
+        io.postDelayed({if(generation==retry && !closed.get())openCamera()},250L*cameraAttempts)
     }
 
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     private fun openCamera(){
         val preview=local?:return
-        if(!started || !enabled.get() || encoder!=null || closed.get())return
+        if(!started || !enabled.get() || encoder!=null || closed.get() || projection.get()!=null)return
         if(context.checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
             fail("Camera permission is required to send video.")
             return
@@ -350,14 +430,16 @@ internal class NativeVideo(
             val settings=manager.getCameraCharacteristics(id)
             sensor=settings[CameraCharacteristics.SENSOR_ORIENTATION]?:0
             val config=requireNotNull(settings[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP])
-            val previewSizes=config.getOutputSizes(SurfaceTexture::class.java).toSet()
+            val previewSizes=config.getOutputSizes(SurfaceTexture::class.java).orEmpty()
             // Check the actual encoded orientation. Some chips support
             // landscape HD but expose only smaller portrait encodes.
             val sideways=outputRotation()%180!=0
             val codec=MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             val caps=try{codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities}
                 finally{codec.release()}
-            val size=config.getOutputSizes(MediaCodec::class.java).filter{it in previewSizes &&
+            // Both Camera2 targets are SurfaceTextures. The encoder only receives
+            // the rendered GL texture and need not appear in Camera2's codec list.
+            val size=previewSizes.filter{
                 profile.supports(it.width,it.height) &&
                 caps?.areSizeAndRateSupported(if(sideways)it.height else it.width,
                     if(sideways)it.width else it.height,20.0)==true}
@@ -392,12 +474,13 @@ internal class NativeVideo(
                                 if(!valid()){value.close();return}
                                 session=value
                                 try{
-                                    val request=device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply{
+                                    val request=device.createCaptureRequest(if(cameraAttempts>0)CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD).apply{
                                         addTarget(track);addTarget(preview.surface)
-                                        if(fps!=null)set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,fps)
+                                        if(fps!=null && cameraAttempts==0)set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,fps)
                                     }.build()
                                     value.setRepeatingRequest(request,null,io)
                                     syncFrame()
+                                    io.postDelayed({if(valid())cameraAttempts=0},3000L)
                                 }catch(_:Exception){cameraFailed("Couldn’t start the camera stream.")}
                             }
                             override fun onConfigureFailed(value:CameraCaptureSession){
@@ -480,6 +563,7 @@ internal class NativeVideo(
                     val target=Target(targetView,texture)
                     target.displayDegrees=degrees
                     if(self){
+                        if(projection.get()!=null){target.surface.release();return@postVideo}
                         stopCamera();local?.surface?.release()
                         local=target
                         openCamera()
@@ -497,7 +581,7 @@ internal class NativeVideo(
                     if(target.texture!==texture)return@postVideo
                     val changed=target.displayDegrees!=degrees
                     target.displayDegrees=degrees
-                    if(self && changed){
+                    if(self && changed && projection.get()==null){
                         stopCamera()
                         openCamera()
                         return@postVideo
@@ -511,7 +595,7 @@ internal class NativeVideo(
                 return !io.post{
                     val target=if(self)local else remote
                     if(target!=null && target.texture===texture){
-                        if(self){stopCamera();local=null}else{stopDecoder();remote=null}
+                        if(self){if(projection.get()==null)stopCamera();local=null}else{stopDecoder();remote=null}
                         target.surface.release()
                     }
                     texture.release()
@@ -526,7 +610,7 @@ internal class NativeVideo(
         if(!closed.compareAndSet(false,true))return
         out.clear()
         io.post{
-            stopCamera();stopDecoder()
+            endSharing();stopCamera();stopDecoder()
             local?.surface?.release();remote?.surface?.release()
             local=null;remote=null
             released=true

@@ -222,6 +222,27 @@ internal fun ForwardMessages(messages:List<Message>,close:()->Unit){
     var total by remember{mutableIntStateOf(0)}
     var completed by remember{mutableIntStateOf(0)}
     var remaining by remember{mutableStateOf(emptyList<ForwardJob>())}
+    var status by remember{mutableStateOf<StatusSeed?>(null)}
+    status?.let{seed->
+        val prefs=remember{ExwaPrefs(ctx)}
+        MediaWindow(close){StatusComposer(close,prefs,seed)}
+        return
+    }
+    val item=messages.singleOrNull()
+    val toStatus:(()->Unit)?=if(item==null || item.kind !in setOf("text","image","video","ptt"))null else {{
+        if(!busy){
+            busy=true
+            scope.launch{
+                try{
+                    val kind=if(item.kind=="ptt")"audio" else item.kind
+                    val file=if(kind=="text")null else withContext(Dispatchers.IO){StickerMedia.mediaFile(ctx,item)}
+                    status=prepareReshare(ctx,item,kind,file).copy(source=null,initialText=item.body)
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){ctx.notice("Couldn’t prepare this message for status.")}
+                finally{busy=false}
+            }
+        }
+    }}
     if(messages.isEmpty() || !messages.all(::canForward)){
         LaunchedEffect(Unit){ctx.notice("These messages can’t be forwarded.");close()}
         return
@@ -258,7 +279,7 @@ internal fun ForwardMessages(messages:List<Message>,close:()->Unit){
                 " chat(s). Check your connection and storage. Retrying skips items already queued.")},
             confirmButton={TextButton(onClick={submit(remaining)}){Text("Retry failed")}},
             dismissButton={TextButton(onClick=close){Text("Close")}})
-        else->Audience(close,messages=messages){ids->
+        else->Audience(close,messages=messages,toStatus=toStatus){ids->
             val jobs=forwardJobs(messages.size,ids)
             total=jobs.size
             submit(jobs)
@@ -292,5 +313,59 @@ internal fun ForwardStickers(files:List<File>,cancel:()->Unit,done:()->Unit){
             confirmButton={TextButton(onClick={send(pending)}){Text("Retry failed")}},
             dismissButton={TextButton(onClick=done){Text("Close")}})
         else->Audience(cancel,"Send "+chosen.size+" sticker(s)"){send(forwardJobs(chosen.size,it))}
+    }
+}
+
+@Composable
+internal fun ReviewIncomingShare(share:app.orubus.exwa.IncomingShare,prefs:ExwaPrefs,close:()->Unit){
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var busy by remember{mutableStateOf(false)}
+    var failed by remember{mutableStateOf(emptyList<ForwardJob>())}
+    var status by remember{mutableStateOf<StatusSeed?>(null)}
+    val types by produceState<List<String>?>(null,share){
+        value=withContext(Dispatchers.IO){
+            share.streams.map{runCatching{ctx.contentResolver.getType(it)}.getOrNull().orEmpty()}
+        }
+    }
+    val summary=buildList{
+        add("Account "+app.orubus.exwa.Accounts.slot)
+        if(share.streams.isNotEmpty())add(share.streams.size.toString()+" attachment(s)")
+        if(share.text.isNotBlank())add(share.text)
+    }.joinToString(" · ")
+    val offerStatus:(()->Unit)?=if(types?.all{it.startsWith("image/") || it.startsWith("video/")}==true) {{
+        status=StatusSeed(if(share.streams.isEmpty())"text" else "media",initialText=share.text,
+            uri=share.streams.firstOrNull(),extraUris=share.streams.drop(1))
+    }} else null
+    fun send(jobs:List<ForwardJob>){
+        if(busy)return
+        busy=true
+        scope.launch{
+            try{
+                failed=withContext(Dispatchers.IO){
+                    jobs.groupBy{it.item}.flatMap{(i,targets)->
+                        val source=try{
+                            if(share.streams.isEmpty()) ForwardSource(JSONObject().put("text",share.text),null,false)
+                            else{
+                                val meta=Uploads.stage(ctx,share.streams[i],if(i==0)share.text else "",hd=true)
+                                ForwardSource(meta,requireNotNull(Outbox.file(ctx,meta)),true)
+                            }
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){return@flatMap targets}
+                        source.use{failedForwards(targets){job->source.enqueue(ctx,job.target,job==targets.last())}}
+                    }
+                }
+                if(failed.isEmpty()){ctx.notice("Added to outbox");close()}
+            }finally{busy=false}
+        }
+    }
+    val seed=status
+    when{
+        seed!=null->MediaWindow(close){StatusComposer(close,prefs,seed)}
+        busy->AlertDialog(onDismissRequest={},title={Text("Preparing attachments")},text={LinearProgressIndicator()},confirmButton={})
+        failed.isNotEmpty()->AlertDialog(onDismissRequest=close,title={Text("Couldn’t queue "+failed.size+" item(s)")},
+            text={Text("Check file access and available storage. Only failed items will be retried.")},
+            confirmButton={TextButton({send(failed)}){Text("Retry")}},dismissButton={TextButton(close){Text("Close")}})
+        else->Audience(close,summary,toStatus=offerStatus){ids->send(forwardJobs(share.streams.size.coerceAtLeast(1),ids))}
     }
 }

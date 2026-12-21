@@ -21,8 +21,8 @@ internal class CameraBlit private constructor(private val egl:EglBase):Closeable
     private var input:Surface?=null
     private val drawer=GlRectDrawer()
     val surface:Surface get()=requireNotNull(input)
-    var framePeriodNs=44_000_000L
-    private var lastNs=0L
+    var framePeriodNs=50_000_000L
+    private var nextNs=0L
     private val transform=FloatArray(16)
 
     private fun setup(handler:Handler,output:Surface,size:Size,encoded:Size,
@@ -41,8 +41,10 @@ internal class CameraBlit private constructor(private val egl:EglBase):Closeable
                 val now=frame.timestamp
                 // Limit the encoder input, never drop individual P-frames
                 // after encoding. Allow jitter on 15 fps cameras.
-                if(now>lastNs && now-lastNs<framePeriodNs)return@setOnFrameAvailableListener
-                lastNs=now
+                if(nextNs>now && nextNs-now<500_000_000L)return@setOnFrameAvailableListener
+                // Retain the fractional cadence on a 30 fps camera instead of
+                // rounding every interval up to the next camera frame.
+                nextNs=if(now<nextNs || now-nextNs>framePeriodNs)now+framePeriodNs else nextNs+framePeriodNs
                 frame.getTransformMatrix(transform)
                 Matrix.translateM(transform,0,0.5f,0.5f,0f)
                 if(front)Matrix.scaleM(transform,0,-1f,1f,1f)

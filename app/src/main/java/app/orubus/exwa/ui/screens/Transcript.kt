@@ -96,15 +96,17 @@ internal object OfflineSpeech {
 }
 
 @Composable
-internal fun TranscriptButton(msg:Message) {
+internal fun TranscriptButton(msg:Message,review:((String)->Unit)?=null) {
     if(msg.deleted || msg.viewOnce || msg.kind !in listOf("audio","ptt"))return
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
+    var recognized by remember(msg.id){mutableStateOf(false)}
     var result by remember(msg.id){mutableStateOf<String?>(null)}
     var job by remember(msg.id){mutableStateOf<Job?>(null)}
     TextButton(onClick={
         if(job!=null)job?.cancel()
         else job=scope.launch {
+            recognized=false
             try {
                 val text=withContext(Dispatchers.IO) {
                     val wav=File.createTempFile("speech-",".wav",ctx.cacheDir)
@@ -113,6 +115,7 @@ internal fun TranscriptButton(msg:Message) {
                         OfflineSpeech.transcribe(ctx,wav)
                     } finally {wav.delete()}
                 }
+                recognized=text.isNotBlank()
                 result=text.ifEmpty{"No clear English speech found."}
             } catch(e:CancellationException){throw e}
             catch(_:LinkageError){result="Offline speech model unavailable on this device."}
@@ -125,6 +128,9 @@ internal fun TranscriptButton(msg:Message) {
             text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())) {
                 SelectionContainer {Text(text)}
                 Text("Automatic transcripts may contain mistakes.",style=MaterialTheme.typography.labelSmall)
+                if(recognized && review!=null)TextButton(onClick={result=null;review(text)}) {
+                    Text("Review in Orubus before sending")
+                }
             }},confirmButton={TextButton(onClick={result=null}){Text("Done")}})
     }
 }

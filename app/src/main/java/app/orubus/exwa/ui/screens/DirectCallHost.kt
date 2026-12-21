@@ -1,6 +1,10 @@
 package app.orubus.exwa.ui.screens
 
 import app.orubus.exwa.glass.liquidLens
+import app.orubus.exwa.glass.glassForeground
+import app.orubus.exwa.ui.components.ChatAvatar
+import app.orubus.exwa.ui.theme.LocalPal
+import androidx.compose.ui.text.style.TextOverflow
 import app.orubus.exwa.glass.liquidTint
 
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
@@ -71,6 +75,7 @@ internal fun matchesNativeOffer(pointer:JSONObject,offer:JSONObject):Boolean =
     offer.optBoolean("video")==pointer.optBoolean("video")
 
 internal object CallLaunch {
+    var minimizedId by mutableStateOf<String?>(null)
     var next by mutableStateOf<Invitation?>(null)
     fun start(chat:Chat,video:Boolean) {
         if(next!=null || chat.isGroup || chat.localMatch || !CallWire.direct(chat.id))return
@@ -107,6 +112,8 @@ internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:Hi
         val activity=ctx.exwaActivity()
         val listener=androidx.core.util.Consumer<android.content.Intent>{intent->
             review=intent.getStringExtra("reviewIncomingCall")
+            if(intent.getStringExtra("resumeActiveCall")==current?.id && current!=null)
+                CallLaunch.minimizedId=null
         }
         val watcher=LifecycleEventObserver {_,event->
             if(event==Lifecycle.Event.ON_START)openedAt=System.currentTimeMillis()
@@ -121,6 +128,7 @@ internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:Hi
     val names by rememberUpdatedState(rows)
     LaunchedEffect(CallLaunch.next) {
         val next=CallLaunch.next ?: return@LaunchedEffect
+        if(current!=null && CallLaunch.minimizedId==current?.id)CallLaunch.minimizedId=null
         if(current==null && next.expires>System.currentTimeMillis()){
             val support=withTimeoutOrNull(4000) {
                 try { CoreBus.request("calls.capabilities").optJSONObject("result") }
@@ -280,13 +288,44 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
     var media by remember{mutableStateOf<NativeMedia?>(null)}
     var videoFeed by remember{mutableStateOf<NativeVideo?>(null)}
     var startedNative by remember{mutableStateOf(false)}
+    var sharing by remember {mutableStateOf(false)}
+    var shareRequest by remember {mutableStateOf(false)}
+    val projections=remember { ctx.getSystemService(android.media.projection.MediaProjectionManager::class.java) }
+    val shareConsent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){ response ->
+        val requested=shareRequest
+        shareRequest=false
+        val engine=videoFeed
+        val grant=response.data
+        if(requested && grant!=null && response.resultCode==android.app.Activity.RESULT_OK &&
+            !lifetime.released && connected && engine!=null && !interrupted && !sharing){
+            if(!ActiveCallService.projection(item.id,true)){
+                ctx.notice("Enable ongoing call notifications before sharing your screen.")
+            }else{
+                val source=runCatching { projections?.getMediaProjection(response.resultCode,grant) }.getOrNull()
+                if(source==null){
+                    ActiveCallService.projection(item.id,false)
+                    ctx.notice("Couldn’t start screen sharing.")
+                }else{
+                    camera=false
+                    cameraPaused=true
+                    sharing=true
+                    engine.shareScreen(source){error->
+                        sharing=false
+                        ActiveCallService.projection(item.id,false)
+                        if(error!=null)ctx.notice(error)
+                    }
+                    CallLaunch.minimizedId=item.id
+                }
+            }
+        }
+    }
     fun nativeState(state:String,reason:String?=null){
         if(lifetime.released)return
         if(app.orubus.exwa.BuildConfig.DEBUG && state in setOf("connecting","connected","ended","failed"))
             android.util.Log.i("ExwaMedia","Call state $state")
         when(state){
             "connected"->{
-                if(!connected && camera && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
+                if(!connected && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
                     videoFeed?.start()
                 }
                 if(connectedAt==0L)connectedAt=android.os.SystemClock.elapsedRealtime()
@@ -296,6 +335,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
             "calling"->if(connectedAt==0L)phase="Calling…"
             "ringing"->if(connectedAt==0L)phase="Ringing…"
             "connecting"->{
+                if(sharing)videoFeed?.stopSharing()
                 connected=false
                 phase=if(connectedAt==0L)"Connecting…" else "Reconnecting…"
             }
@@ -354,6 +394,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                 if(focusHeld)when(change){
                     AudioManager.AUDIOFOCUS_LOSS->hangup()
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK->{
+                        if(sharing)videoFeed?.stopSharing()
                         interrupted=true
                         muted=true
                         media?.mute(true) ?: peer.muted(true)
@@ -375,6 +416,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
             }
         }
         lifetime.cleanup={
+            if(CallLaunch.minimizedId==item.id)CallLaunch.minimizedId=null
             acceptance.cancel()
             media?.close()
             videoFeed?.close()
@@ -562,9 +604,17 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                     if(!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
                         close(null,"Open EXWA to start video.");return@LaunchedEffect
                     }
-                    videoFeed=NativeVideo(ctx,initialQuality=profile,failure={close(null,it)},needKeyframe={media?.requestRemoteKeyframe()})
+                    videoFeed=NativeVideo(ctx,initialQuality=profile,failure={reason->
+                        // A busy or disconnected camera should never terminate audio.
+                        if(!lifetime.released && !sharing){
+                            camera=false
+                            cameraPaused=true
+                            videoFeed?.setCamera(false)
+                            ctx.notice(reason)
+                        }
+                    },needKeyframe={media?.requestRemoteKeyframe()})
                     if(!camera)videoFeed?.setCamera(false)
-                    else if(connected)videoFeed?.start()
+                    if(connected)videoFeed?.start()
                 }
                 if(lifetime.released)return@LaunchedEffect
                 val engine=NativeMedia(ctx,item.id,videoFeed,{
@@ -614,7 +664,54 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                 "Couldn’t set up the call. Check your connection and device permissions.")
         }
     }
-    Dialog(onDismissRequest={hangup()},properties=DialogProperties(usePlatformDefaultWidth=false,
+    fun toggleMute(){
+        if(interrupted || lifetime.released)return
+        muted=!muted
+        media?.mute(muted) ?: peer.muted(muted)
+    }
+    fun minimize(){
+        if(lifetime.released)return
+        // Never capture the camera invisibly while the user browses chats.
+        if(item.video && camera){
+            cameraPaused=true
+            camera=false
+            videoFeed?.setCamera(false) ?: peer.camera(false)
+        }
+        CallLaunch.minimizedId=item.id
+    }
+    val caption=if(sharing)"Sharing screen" else if(interrupted)"Audio interrupted" else if(connected)"%02d:%02d".format(elapsed/60,elapsed%60) else phase
+    if(CallLaunch.minimizedId==item.id){
+        val pal=LocalPal.current
+        Row(Modifier.glassForeground().zIndex(8f).safeDrawingPadding().padding(horizontal=10.dp,vertical=4.dp)
+            .fillMaxWidth().height(56.dp).liquidLens(CircleShape,pal.surface)
+            .background(liquidTint(pal.surface),CircleShape).clip(CircleShape)
+            .padding(horizontal=7.dp),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.weight(1f).fillMaxHeight().clickable(role=Role.Button,onClickLabel="Return to call"){
+                CallLaunch.minimizedId=null
+            },verticalAlignment=Alignment.CenterVertically){
+                ChatAvatar(contact ?: Chat(item.chat,item.name,"",0L,0),40.dp)
+                Spacer(Modifier.width(8.dp))
+                Column{
+                    Text(item.name,color=pal.text,maxLines=1,overflow=TextOverflow.Ellipsis,
+                        style=MaterialTheme.typography.titleSmall)
+                    Text(caption,color=if(pal.dark)Color(0xff69eea4) else Color(0xff006338),
+                        maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall)
+                }
+            }
+            if(sharing)IconButton(onClick={videoFeed?.stopSharing()}) {
+                Icon(Icons.Filled.StopScreenShare,"Stop screen sharing",tint=Color(0xFFDF3045))
+            }
+            IconButton(onClick=::toggleMute,enabled=!interrupted) {
+                Icon(if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,if(muted)"Unmute" else "Mute",tint=pal.text)
+            }
+            IconButton(onClick=::hangup) {
+                Icon(Icons.Filled.CallEnd,"End call",Modifier.size(40.dp).background(Color(0xFFBE233B),CircleShape)
+                    .padding(9.dp),tint=Color.White)
+            }
+        }
+        return
+    }
+    Dialog(onDismissRequest=::minimize,properties=DialogProperties(usePlatformDefaultWidth=false,
         securePolicy=SecureFlagPolicy.SecureOn,dismissOnClickOutside=false)){
         val callView=androidx.compose.ui.platform.LocalView.current
         DisposableEffect(callView,item.video){
@@ -634,8 +731,13 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
         }
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                Text(item.name,style=MaterialTheme.typography.headlineSmall,maxLines=2)
-                Text(if(interrupted)"Audio interrupted · Microphone muted" else if(connected)"%02d:%02d".format(elapsed/60,elapsed%60) else phase)
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    IconButton(onClick=::minimize){Icon(Icons.Filled.KeyboardArrowDown,"Minimize call")}
+                    Text(item.name,Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall,maxLines=2,
+                        overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    Spacer(Modifier.width(48.dp))
+                }
+                Text(caption)
                 if(bluetooth || headset)Text(if(bluetooth)"Bluetooth audio" else "Headset audio",
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
@@ -652,7 +754,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                             else (if(self)localTrack else remoteTrack)?.let{Feed(peer,it,self,Modifier.fillMaxSize())}
                         }
                     }
-                    if(connected && cameraPaused && !interrupted){
+                    if(connected && cameraPaused && !interrupted && !sharing){
                         FilledTonalButton(onClick=::toggleCamera,modifier=Modifier.align(Alignment.BottomCenter).padding(8.dp)){
                             Icon(Icons.Filled.VideocamOff,null)
                             Spacer(Modifier.width(8.dp))
@@ -662,12 +764,28 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
                     if(media!=null || local!=null || (!item.video && sent)){
-                    CallControl(if(muted)"Unmute" else "Mute",if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,muted){if(!interrupted){muted=!muted;media?.mute(muted) ?: peer.muted(muted)}}
+                    CallControl(if(muted)"Unmute" else "Mute",if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,muted,::toggleMute)
                     CallControl(if(speaker)"Earpiece" else "Speaker",if(speaker)Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,speaker){
                         if(route(false,!speaker)){speaker=!speaker;bluetooth=false}
                         else ctx.notice("Audio route unavailable.")
                     }
-                    if(item.video && (videoFeed!=null && connected || local!=null)){
+                    if(videoFeed!=null && (connected || sharing) && projections!=null){
+                        CallControl(if(sharing)"Stop sharing" else "Share screen",
+                            if(sharing)Icons.Filled.StopScreenShare else Icons.Filled.ScreenShare,sharing){
+                            if(sharing)videoFeed?.stopSharing()
+                            else if(!shareRequest && !interrupted && !lifetime.released){
+                                if(!ActiveCallService.ready(item.id))ctx.notice("Enable ongoing call notifications before sharing.")
+                                else try{
+                                    shareRequest=true
+                                    shareConsent.launch(projections.createScreenCaptureIntent())
+                                }catch(_:RuntimeException){
+                                    shareRequest=false
+                                    ctx.notice("Screen sharing isn’t available on this device.")
+                                }
+                            }
+                        }
+                    }
+                    if(!sharing && item.video && (videoFeed!=null && connected || local!=null)){
                         CallControl(if(camera)"Video off" else "Video on",if(camera)Icons.Filled.Videocam else Icons.Filled.VideocamOff,!camera,::toggleCamera)
                         CallQualityPicker(profile,live=true){quality->
                             if(!lifetime.released)videoFeed?.changeQuality(quality) ?: peer.selectProfile(quality)

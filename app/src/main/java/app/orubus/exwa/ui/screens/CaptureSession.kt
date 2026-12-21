@@ -21,7 +21,7 @@ internal class CaptureSession(
     private val ctx:Context, private val front:Boolean, private val degrees:Int,
     private val output:SurfaceTexture, private val ready:(Boolean,Size)->Unit,
     private val recording:(Boolean)->Unit, private val result:(File)->Unit,
-    private val error:(String)->Unit
+    private val error:(String)->Unit, private val attempt:Int=0
 ): Closeable {
     private val thread=HandlerThread("ExwaCapture").apply{start()}
     private val worker=Handler(thread.looper)
@@ -39,7 +39,39 @@ internal class CaptureSession(
     private var opening=false
     private var released=false
     private var flash=false
+    private var faceMode=CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+    private var activeArray:android.graphics.Rect?=null
+    private val faceListener=object:CameraCaptureSession.CaptureCallback(){
+        override fun onCaptureCompleted(session:CameraCaptureSession,request:CaptureRequest,result:TotalCaptureResult){
+            if(closed.get() || filter!=Lens.Charm)return
+            val bounds=result[CaptureResult.STATISTICS_FACES]?.maxByOrNull {it.bounds.width()*it.bounds.height()}?.bounds
+            val area=result[CaptureResult.SCALER_CROP_REGION]?:activeArray?:return
+            lens?.track(bounds,area)
+        }
+    }
+    private fun repeatPreview(){
+        val builder=request?:return
+        val live=session?:return
+        if(faceMode!=CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF){
+            val detect=filter==Lens.Charm
+            try {
+                builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE,
+                    if(detect)faceMode else CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF)
+                live.setRepeatingRequest(builder.build(),if(detect)faceListener else null,worker)
+                return
+            }catch(_:Exception){
+                faceMode=CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+                builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE,null)
+            }
+        }
+        live.setRepeatingRequest(builder.build(),null,worker)
+    }
     @Volatile var filter=Lens.Plain
+        set(value){
+            val update=(field==Lens.Charm)!=(value==Lens.Charm)
+            field=value
+            if(update && !closed.get())worker.post {if(!closed.get())runCatching{repeatPreview()}}
+        }
     @Volatile var note=false
 
     private fun report(block:()->Unit){main.post{if(!closed.get())block()}}
@@ -48,24 +80,40 @@ internal class CaptureSession(
     }
 
     fun open(){
-        worker.post{
-            if(closed.get())return@post
+        // The previous device closes asynchronously. Back off on contention,
+        // then retry with a preview template and smaller supported stream.
+        worker.postDelayed({
+            if(closed.get())return@postDelayed
             try{
                 check(ctx.checkSelfPermission(Manifest.permission.CAMERA)==PERMISSION_GRANTED)
                 val manager=requireNotNull(ctx.getSystemService(CameraManager::class.java))
                 val facing=if(front)CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-                val id=manager.cameraIdList.firstOrNull{manager.getCameraCharacteristics(it)[CameraCharacteristics.LENS_FACING]==facing}
-                    ?:return@post fail("Camera unavailable. Switch cameras or open the gallery.")
+                val ids=manager.cameraIdList.filter{runCatching {
+                    manager.getCameraCharacteristics(it)[CameraCharacteristics.LENS_FACING]==facing
+                }.getOrDefault(false)}
+                val id=ids.getOrNull((attempt-2).coerceAtLeast(0))?:ids.firstOrNull()
+                    ?:return@postDelayed fail("Camera unavailable. Switch cameras or open the gallery.")
                 val config=manager.getCameraCharacteristics(id)
                 val rotation=((config[CameraCharacteristics.SENSOR_ORIENTATION]?:0)+(if(front)degrees else -degrees)+360)%360
                 val map=requireNotNull(config[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP])
                 val sizes=map.getOutputSizes(SurfaceTexture::class.java)
-                val source=sizes.filter{it.width in 320..1920 && it.height in 240..1080 && it.width%2==0 && it.height%2==0}
+                val compatible=sizes.filter{it.width in 320..1920 && it.height in 240..1080 && it.width%2==0 && it.height%2==0}
+                val source=(if(attempt>=2)compatible.filter{it.width<=1280 && it.height<=720}.ifEmpty{compatible} else compatible)
                     .maxByOrNull{it.width*it.height}?:kotlin.error("Camera size unavailable")
+                activeArray=config[CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE]
+                val modes=config[CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES]
+                if(attempt==0 && modes!=null && activeArray!=null){
+                    faceMode=when{
+                        CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE in modes -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+                        CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL in modes -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
+                        else -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+                    }
+                }
                 size=if(rotation%180==0)source else Size(source.height,source.width)
                 flash=config[CameraCharacteristics.FLASH_INFO_AVAILABLE]==true
                 val engine=CaptureLens()
                 lens=engine
+                engine.faceRotation=rotation
                 val out=Surface(output)
                 preview=out
                 val input=engine.open(out,source,size,degrees,front,worker){
@@ -91,8 +139,8 @@ internal class CaptureSession(
                                     if(closed.get()){value.close();return}
                                     try{
                                         session=value
-                                        request=camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply{addTarget(input)}
-                                        value.setRepeatingRequest(requireNotNull(request).build(),null,worker)
+                                        request=camera.createCaptureRequest(if(attempt==0)CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW).apply{addTarget(input)}
+                                        repeatPreview()
                                     }catch(_:Exception){fail("Camera preview failed to start.")}
                                 }
                                 override fun onConfigureFailed(value:CameraCaptureSession){value.close();fail("Camera configuration unavailable.")}
@@ -104,7 +152,7 @@ internal class CaptureSession(
                 },worker)
                 opening=true
             }catch(_:Exception){fail("Couldn’t open the camera. Check access or select from the gallery.")}
-        }
+        },when(attempt){0->if(front)150L else 0L;1->280L;2->550L;else->850L})
     }
 
     fun light(enabled:Boolean){
@@ -113,7 +161,7 @@ internal class CaptureSession(
             runCatching{
                 val builder=requireNotNull(request)
                 builder.set(CaptureRequest.FLASH_MODE,if(enabled)CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
-                session?.setRepeatingRequest(builder.build(),null,worker)
+                repeatPreview()
             }.onFailure{fail("Flash unavailable. Try again with flash off.")}
         }
     }

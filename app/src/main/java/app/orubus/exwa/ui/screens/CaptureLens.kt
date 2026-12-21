@@ -23,7 +23,8 @@ internal enum class Lens(val label:String, val chip:Long) {
     Indie("Indie kid",0xffffb065), Mono("Mono",0xff888888), Arctic("Arctic",0xff91ceff),
     Sunset("Sunset",0xffff867a), Halo("Halo",0xfff8d2ef), Mirror("Mirror",0xffab8dcc),
     Midnight("Midnight",0xff294366), Paper("Paper",0xfff3ddaf),
-    Sky("Sky",0xff8aceee), Aurora("Aurora",0xff9660dd), Sand("Sand",0xfff9be82)
+    Sky("Sky",0xff8aceee), Aurora("Aurora",0xff9660dd), Sand("Sand",0xfff9be82),
+    Charm("Kitten freckles",0xffdb93aa), Grain("Silver grain",0xffb3cdc1)
 }
 
 // All three destinations use the same texture and fragment program. Keeping
@@ -44,6 +45,26 @@ internal class CaptureLens : Closeable {
     private val quad=GlUtil.createFloatBuffer(floatArrayOf(-1f,-1f,1f,-1f,-1f,1f,1f,1f))
     private val dimensions=IntArray(2)
     private var lastFrame=0L
+    var faceRotation=0
+    private var sourceAspect=1f
+    private val face=floatArrayOf(.5f,.5f,0f,0f)
+    private var seed=0f
+
+    // Camera2 face bounds use the sensor's active array, whereas the texture
+    // uses the largest matching center crop. Keep only the current rectangle.
+    fun track(bounds:android.graphics.Rect?,area:android.graphics.Rect){
+        if(bounds==null || bounds.isEmpty || area.isEmpty){
+            face[2]=0f
+            return
+        }
+        val w=minOf(area.width().toFloat(),area.height()*sourceAspect)
+        val h=minOf(area.height().toFloat(),area.width()/sourceAspect)
+        val mix=if(face[2]>0f).4f else 1f
+        face[0]+=mix*(.5f+(bounds.exactCenterX()-area.exactCenterX())/w-face[0])
+        face[1]+=mix*(.5f+(bounds.exactCenterY()-area.exactCenterY())/h-face[1])
+        face[2]+=mix*(bounds.width()/w-face[2])
+        face[3]+=mix*(bounds.height()/h-face[3])
+    }
 
     fun open(output:Surface,sensor:Size,upright:Size,degrees:Int,front:Boolean,worker:Handler,frame:()->Unit):Surface {
         check(eglInitialize(display,null,0,null,0))
@@ -57,6 +78,7 @@ internal class CaptureLens : Closeable {
         preview=window(output)
         bind(preview)
         size=upright
+        sourceAspect=sensor.width.toFloat()/sensor.height
         rotation=if(front) degrees.toFloat() else -degrees.toFloat()
         program=GlShader("attribute vec2 p; varying vec2 uv; void main(){uv=p*.5+.5; gl_Position=vec4(p,0.,1.);}",fragment)
         textureId=GlUtil.generateTexture(GL_TEXTURE_EXTERNAL_OES)
@@ -93,6 +115,11 @@ internal class CaptureLens : Closeable {
         glUniform2f(shader.getUniformLocation("crop"),minOf(1f,ratio/source),minOf(1f,source/ratio)*(if(flip)-1f else 1f))
         glUniform1f(shader.getUniformLocation("aspect"),ratio)
         glUniform1i(shader.getUniformLocation("style"),effect.ordinal)
+        if(effect==Lens.Charm){
+            glUniform4fv(shader.getUniformLocation("face"),1,face,0)
+            glUniform1i(shader.getUniformLocation("turn"),faceRotation)
+        }
+        if(effect==Lens.Grain)glUniform1f(shader.getUniformLocation("grainPhase"),seed)
         glUniform1i(shader.getUniformLocation("roundNote"),if(note)1 else 0)
         glDrawArrays(GL_TRIANGLE_STRIP,0,4)
         GlUtil.checkNoGLES2Error("Camera render")
@@ -102,6 +129,7 @@ internal class CaptureLens : Closeable {
         val stream=requireNotNull(texture)
         bind(preview)
         stream.updateTexImage()
+        seed=(stream.timestamp/50_000_000L%127L).toFloat()
         stream.getTransformMatrix(matrix)
         Matrix.translateM(matrix,0,.5f,.5f,0f)
         Matrix.rotateM(matrix,0,rotation,0f,0f,1f)
@@ -167,6 +195,11 @@ internal class CaptureLens : Closeable {
         private const val fragment="""
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            #define GRAIN_PRECISION highp
+            #else
+            #define GRAIN_PRECISION mediump
+            #endif
             varying vec2 uv;
             uniform samplerExternalOES imageTex;
             uniform mat4 transform;
@@ -174,6 +207,27 @@ internal class CaptureLens : Closeable {
             uniform float aspect;
             uniform int style;
             uniform int roundNote;
+            uniform int turn;
+            uniform vec4 face;
+            uniform float grainPhase;
+            float disk(vec2 p,float r){
+                return 1.-smoothstep(r-.035,r+.035,length(p));
+            }
+            vec3 charm(vec3 c,vec2 p) {
+                // Mirrored rows of tiny hand-drawn cats, leaving the eyes clear.
+                vec2 grid=(p+vec2(0.,.02))*vec2(3.5,3.);
+                vec2 u=(fract(grid+.5)-.5)*2.35;
+                vec2 v=vec2(abs(u.x),u.y);
+                float edge=max(disk(v*vec2(.85,1.12),.64),disk(v-vec2(.46,-.39),.24));
+                float inner=max(disk(v*vec2(.85,1.12),.57),disk(v-vec2(.46,-.39),.17));
+                vec3 ink=vec3(.08,.055,.08);
+                vec3 cat=mix(ink,vec3(.9,.88,.89),inner);
+                cat=mix(cat,ink,max(disk(v-vec2(.28,.0),.075),disk(v-vec2(0.,.17),.065)));
+                cat=mix(cat,vec3(.88,.15,.32),disk(v-vec2(.4,.20),.085));
+                float marks=1.-smoothstep(.43,.51,length(p*vec2(1.,.9)));
+                marks*=smoothstep(.02,.1,abs(p.y+.13));
+                return mix(c,cat,edge*marks*.84);
+            }
             void main() {
                 vec2 p=uv*2.-1.;
                 vec2 q=p*vec2(max(aspect,1.),max(1./aspect,1.));
@@ -197,7 +251,24 @@ internal class CaptureLens : Closeable {
                 if(style==7)c+=vec3(.23,.11,.2)*smoothstep(.4,1.1,r);
                 if(style==9)c=c*vec3(.7,.83,1.)*(1.-.47*smoothstep(.2,1.1,r));
                 if(style==10)c=vec3(1.,.91,.75)*smoothstep(.05,.85,l);
-                if(style>=11){
+                if(style==14){
+                    c=vec3(.1+.89*l);
+                    vec2 f=(pos-face.xy)/max(face.zw,vec2(.01));
+                    if(turn==90)f=vec2(-f.y,f.x);
+                    else if(turn==270)f=vec2(f.y,-f.x);
+                    else if(turn==180)f=-f;
+                    if(face.z==0.)f=q*.68;
+                    c=charm(c,f);
+                }
+                if(style==15){
+                    GRAIN_PRECISION vec2 cell=floor(pos*vec2(940.,1250.))+grainPhase;
+                    GRAIN_PRECISION vec3 n=fract(vec3(cell.xyx)*.1031);
+                    n+=dot(n,n.yzx+33.33);
+                    float grain=fract((n.x+n.y)*n.z)-.5;
+                    c=mix(vec3(.16,.126,.14),vec3(.86,.91,.85),l)+grain*.136;
+                    mask*=1.-smoothstep(.83,.835,max(abs(q.x),abs(q.y)*.76));
+                }
+                if(style>=11 && style<=13){
                     vec3 bg=mix(vec3(.20,.61,.94),vec3(.81,.93,.98),uv.y);
                     if(style==12)bg=mix(vec3(.24,.07,.52),vec3(.25,.91,.73),.5+.5*sin(3.*p.y+4.*p.x));
                     if(style==13)bg=mix(vec3(.91,.61,.37),vec3(.98,.94,.82),.5+.5*cos(8.*p.y+sin(3.*p.x)));

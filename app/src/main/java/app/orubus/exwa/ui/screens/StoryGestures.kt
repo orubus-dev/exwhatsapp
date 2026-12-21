@@ -28,8 +28,21 @@ internal class StoryGestures {
     var edge by mutableStateOf(false)
     var boost by mutableFloatStateOf(0f)
     var latched by mutableStateOf(false)
+    var rewind by mutableFloatStateOf(0f)
+        private set
+    var seeking by mutableStateOf(false)
+        private set
+    fun scrub(fraction:Float) {
+        if(!edge || latched)return
+        seeking=true
+        rewind=fraction.coerceIn(0f,1f)
+        boost=0f
+        hint=false
+    }
+    fun settle(){seeking=false;rewind=0f}
     val rate get()=if(boost>0f)boost else locked
     fun down(x:Float,enabled:Boolean){
+        settle()
         held=true
         hint=false
         edge=enabled && (x<.40f || x>.60f)
@@ -37,7 +50,7 @@ internal class StoryGestures {
         boost=0f
     }
     fun tick(ms:Long){
-        if(held && edge && !latched && ms>=2000)boost=boostRate(ms,locked)
+        if(held && edge && !seeking && !latched && ms>=2000)boost=boostRate(ms,locked)
     }
     fun lock(){
         if(boost>0f && !latched){locked=boost;latched=true}
@@ -51,8 +64,14 @@ internal fun StoryViewport(enabled:Boolean, step:(Int)->Unit, content:@Composabl
     val move by rememberUpdatedState(step)
     val feedback=LocalHapticFeedback.current
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE){state.release()}
-    LaunchedEffect(state,state.held,state.edge,state.latched){
-        if(!state.held || state.latched)return@LaunchedEffect
+    LaunchedEffect(state,state.held,state.seeking) {
+        if(state.seeking && !state.held) {
+            delay(180)
+            state.settle()
+        }
+    }
+    LaunchedEffect(state,state.held,state.edge,state.latched,state.seeking){
+        if(!state.held || state.latched || state.seeking)return@LaunchedEffect
         delay(350)
         if(!state.held)return@LaunchedEffect
         state.hint=true
@@ -86,6 +105,15 @@ internal fun StoryViewport(enabled:Boolean, step:(Int)->Unit, content:@Composabl
                     val ms=change.uptimeMillis-first.uptimeMillis
                     if((change.position-start).getDistance()>viewConfiguration.touchSlop)moved=true
                     val y=change.position.y
+                    // A lateral pull on either side rewinds. A vertical pull still
+                    // latches the accelerated speed. Keep the last seek for release.
+                    val dx=kotlin.math.abs(change.position.x-start.x)
+                    val dy=kotlin.math.abs(y-start.y)
+                    if(state.edge && !state.latched && change.pressed &&
+                        (state.seeking || (ms>=350 && dx>viewConfiguration.touchSlop && dx>dy*1.25f))){
+                        if(!state.seeking)feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        state.scrub(dx/(size.width.coerceAtLeast(1)*.55f))
+                    }
                     if(state.boost==0f && ms<2000L)anchor=y
                     if(!state.latched && state.boost>0f && y-(anchor?:start.y)>=lockDistance){
                         state.lock()
@@ -96,7 +124,7 @@ internal fun StoryViewport(enabled:Boolean, step:(Int)->Unit, content:@Composabl
                         change.consume()
                         break
                     }
-                    if(state.boost>0f)change.consume()
+                    if(state.boost>0f || state.seeking)change.consume()
                 }
             }finally{state.release()}
         }

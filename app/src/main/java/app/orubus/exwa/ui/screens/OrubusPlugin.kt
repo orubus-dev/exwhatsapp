@@ -1,5 +1,8 @@
 package app.orubus.exwa.ui.screens
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.clickable
 import app.orubus.exwa.glass.ExwaField as OutlinedTextField
 
 import app.orubus.exwa.data.rememberDeviceSave
@@ -182,8 +185,10 @@ internal fun GeneratedArt(bytes:ByteArray){
             catch(_:Exception){ctx.notice("Couldn’t save the image")}
         }
     }
+    var expanded by androidx.compose.runtime.remember(bytes){androidx.compose.runtime.mutableStateOf(false)}
+    if(expanded)OrubusPhotoViewer(bytes){expanded=false}
     Column{
-        coil.compose.AsyncImage(bytes,"Generated image",Modifier.fillMaxWidth().heightIn(max=330.dp))
+        coil.compose.AsyncImage(bytes,"Generated image",Modifier.fillMaxWidth().heightIn(max=330.dp).clickable{expanded=true})
         TextButton(onClick={save.launch("Orubus-"+System.currentTimeMillis()+"."+when(mime){"image/png"->"png";"image/webp"->"webp";else->"jpg"})}){
             Text("Save image")
         }

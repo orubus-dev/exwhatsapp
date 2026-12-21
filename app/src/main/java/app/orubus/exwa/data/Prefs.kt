@@ -215,7 +215,8 @@ class ExwaPrefs(private val context: Context) {
 
     class Options(raw: String="{}") {
         private val data = org.json.JSONObject(raw)
-        fun get(key:String, chat:String="") = data.optString("$chat|$key","")
+        fun get(key:String, chat:String="") = data.optString("$chat|$key",
+            if(key=="interface" && chat.isEmpty() && !data.has("|rightControls")) "ios" else "")
         fun on(key:String, chat:String="", default:Boolean=false) =
             get(key,chat).toBooleanStrictOrNull() ?: default
         // The original setting belongs to ExWhatsApp. The iOS composer has its own layout.

@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.style.TextOverflow
 import android.content.Intent
 import android.os.Bundle
@@ -139,6 +142,11 @@ internal fun android.content.Context.exwaActivity():MainActivity?{
 
 open class MainActivity : ComponentActivity() {
 
+    internal var incomingShare by mutableStateOf<IncomingShare?>(null)
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent)
+        intent.reviewShare(this)?.let{incomingShare=it}
+    }
     private var unlocked by mutableStateOf(false)
     private var checking = false
     internal var immersiveEnabled=false
@@ -244,6 +252,7 @@ open class MainActivity : ComponentActivity() {
         }
 
         check(javaClass==Accounts.activity())
+        if(savedInstanceState==null)incomingShare=intent.reviewShare(this)
         prefs = ExwaPrefs(this)
         lifecycleScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.flow.combine(prefs.phone,prefs.linked) {phone,linked->phone to linked}
@@ -442,7 +451,12 @@ private fun LinkCelebration(summary: String, onDone: () -> Unit) {
 private fun MainNav(prefs: ExwaPrefs, uiMode: String) {
     val portraits = remember { app.orubus.exwa.ui.components.Portraits() }
     androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.ui.components.LocalPortraits provides portraits) {
+        val active=LocalContext.current.exwaActivity()
+        val share=active?.incomingShare
         LinkedScreens(prefs, uiMode)
+        if(share!=null)key(share){
+            app.orubus.exwa.ui.screens.ReviewIncomingShare(share,prefs){active.incomingShare=null}
+        }
     }
 }
 
@@ -453,6 +467,10 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     var restoredTab by remember { mutableStateOf(false) }
     var messageTarget by remember { mutableStateOf<String?>(null) }
     var openChatId by remember { mutableStateOf<String?>(null) }
+    var localReply by remember(prefs) { mutableStateOf<Pair<String,Pair<String,String>>?>(null) }
+    LaunchedEffect(openChatId) {
+        if(localReply?.first!=openChatId)localReply=null
+    }
     var focusPage by remember { mutableStateOf(false) }
     val selectedPost=androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<String?>(null)}
     var accountPhoto by remember { mutableStateOf("") }
@@ -666,10 +684,22 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     if(opts.on("callBanner",default=true))app.orubus.exwa.ui.screens.IncomingCallCard()
     androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.features.LocalMotion provides opts.on("motion",default=true),app.orubus.exwa.ui.screens.LocalIos provides ios,app.orubus.exwa.ui.screens.LocalImmersive provides immersive) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        val dark = darkMode == "dark" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
-        Box(Modifier.fillMaxSize().then(if(inChat || focusPage)Modifier else Modifier.displayCutoutPadding())){
+        val dark = darkMode == "dark" || darkMode == "amoled" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
+        Box(Modifier.fillMaxSize().padding(top=if(app.orubus.exwa.ui.screens.CallLaunch.minimizedId!=null)64.dp else 0.dp).then(if(inChat || focusPage)Modifier else Modifier.displayCutoutPadding())){
         when {
-            aiDraft != null -> OrubusScreen(prefs, aiDraft.orEmpty()) { aiDraft = null }
+            aiDraft != null -> {
+                val publicChats=remember(rows,privateAuthors,opts) {
+                    rows.filter { c -> !opts.concealed(c.id) &&
+                        privateAuthors?.contains(app.orubus.exwa.data.HistoryReader.base(c.id))==false }
+                }
+                OrubusScreen(prefs,aiDraft.orEmpty(),publicChats,accountPhoto,{ id,reply ->
+                    if(publicChats.any { it.id==id }) {
+                        localReply=reply?.let { id to it }
+                        aiDraft=null
+                        navigateTo(id)
+                    }
+                }) { aiDraft=null }
+            }
             privateList -> app.orubus.exwa.features.FeatureScreen("Hidden chats",{privateList=false}) {
                 val hidden=allRows.filter {opts.on("hidden",it.id)}
                 if(hidden.isEmpty()) Text("Tap a chat name to hide a conversation.")
@@ -679,7 +709,8 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             }
             inChat -> androidx.compose.runtime.key(openChatId) { androidx.compose.runtime.CompositionLocalProvider(
                 app.orubus.exwa.ui.screens.LocalPosters provides remember{app.orubus.exwa.ui.screens.ConversationPosters()},
-                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, authorLinks, privateAuthors, prefs, opts, globalWallpaper, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null},::navigateTo) } }
+                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, authorLinks, privateAuthors, prefs, opts, globalWallpaper, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null},::navigateTo,
+                    localReply?.takeIf{it.first==openChatId}?.second,{localReply=null}) } }
             else -> {
                 val sectionMotion=sectionEntrance(current)
                 stash.SaveableStateProvider(current) {
@@ -820,8 +851,12 @@ private fun FloatingTabBar(
             }
             val labels = showLabels && labelsFit(tabs, itemW, if(itemW<62.dp)10.sp else 11.sp)
             val tabH = if(labels) 58.dp else 52.dp
+            var dragPx by remember(itemW,selected,tabs.size){mutableStateOf<Float?>(null)}
+            val slotPx=with(density){itemW.toPx()}.coerceAtLeast(1f)
+            val direction=if(androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
+            val choose by rememberUpdatedState(onSelect)
             val blobX = animateDpAsState(
-                targetValue = itemW * selected,
+                targetValue = itemW * ((dragPx ?: (slotPx*selected))/slotPx),
                 animationSpec = if(app.orubus.exwa.features.LocalMotion.current) spring(dampingRatio = 0.72f, stiffness = 380f) else androidx.compose.animation.core.snap(),
                 label = "tab-blob"
             )
@@ -829,7 +864,7 @@ private fun FloatingTabBar(
             Box(Modifier.fillMaxWidth().height(tabH).clip(shape).horizontalScroll(scroll)){
             Box(
                 Modifier
-                    .offset { IntOffset(blobX.value.roundToPx(),0) }
+                    .offset { IntOffset(dragPx?.roundToInt() ?: blobX.value.roundToPx(),0) }
                     .width(itemW).height(tabH)
                     .clip(selectionShape)
                     .background(if(glass)MaterialTheme.colorScheme.primary.copy(alpha=if(darkTheme).24f else .15f)
@@ -847,6 +882,20 @@ private fun FloatingTabBar(
                             .width(itemW)
                             .height(tabH)
                             .clip(RoundedCornerShape(18.dp))
+                            .then(if(isSel)Modifier.pointerInput(selected,slotPx,direction,tabs.size){
+                                detectHorizontalDragGestures(
+                                    onDragStart={dragPx=slotPx*selected},
+                                    onDragCancel={dragPx=null},
+                                    onDragEnd={
+                                        val destination=((dragPx ?: slotPx*selected)/slotPx).roundToInt().coerceIn(tabs.indices)
+                                        dragPx=null
+                                        if(destination!=selected)choose(destination)
+                                    }
+                                ){change,delta->
+                                    change.consume()
+                                    dragPx=((dragPx ?: slotPx*selected)+direction*delta).coerceIn(0f,slotPx*tabs.lastIndex)
+                                }
+                            }else Modifier)
                             .semantics {if(!labels && tab.label=="You" && photo.isNotBlank()) contentDescription=tab.label}
                             .selectable(selected = isSel, role = Role.Tab, onClick = { onSelect(i) }),
                         contentAlignment = Alignment.Center

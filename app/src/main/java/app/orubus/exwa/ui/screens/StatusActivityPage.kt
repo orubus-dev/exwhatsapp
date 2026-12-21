@@ -88,6 +88,39 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
     val likes=reactions.count{it.reaction.startsWith("❤") || it.reaction.startsWith("💚")}
     val unreported=reactions.filter{it.seen==0L}
     val ctx=LocalContext.current
+    val deletionScope=rememberCoroutineScope()
+    var confirmDelete by remember(post.id){mutableStateOf(false)}
+    var deleting by remember{mutableStateOf(false)}
+    if(confirmDelete || deleting){
+        AlertDialog(onDismissRequest={if(!deleting)confirmDelete=false},
+            title={Text(if(deleting)"Deleting status…" else "Delete this status?")},
+            text={
+                if(deleting)LinearProgressIndicator(Modifier.fillMaxWidth())
+                else Text("This requests removal for everyone you shared it with. People may already have saved a copy.")
+            },
+            dismissButton={if(!deleting)TextButton(onClick={confirmDelete=false}){Text("Cancel")}},
+            confirmButton={if(!deleting)TextButton(onClick={
+                if(deleting)return@TextButton
+                val id=post.id
+                deleting=true
+                deletionScope.launch{
+                    try{
+                        val response=CoreBus.request("status.delete",JSONObject().put("id",id))
+                        if(response.optBoolean("ok")){
+                            ctx.notice("Status deleted")
+                            close()
+                        }else ctx.notice(when(response.optString("error")){
+                            "Status audience unavailable" -> "Original audience unavailable. Delete this post from the phone that published it."
+                            "No reachable contacts","Incomplete status audience" -> "Couldn’t reach everyone. Status kept. Try again later."
+                            "Offline" -> "Offline. Reconnect to delete this status."
+                            else -> "Deletion unconfirmed. Check your status before retrying."
+                        })
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){ctx.notice("Deletion unconfirmed. Check your status before retrying.")}
+                    finally{deleting=false;confirmDelete=false}
+                }
+            }){Text("Delete",color=MaterialTheme.colorScheme.error)}})
+    }
     val progress=remember(ctx){StoryProgress(ctx)}
     val mode=remember(post.id,post.ts){progress.audience(post)}
     val audience=mode?.let{StatusPrivacy(it)}?:StatusPrivacy.parse(options.get("statusAudience"))
@@ -199,6 +232,12 @@ internal fun StatusActivityPage(posts:List<Message>,start:String,reader:HistoryR
                         HorizontalDivider()
                         DropdownMenuItem(text={Text("Refresh views")},onClick={menu=false;update++})
                         DropdownMenuItem(text={Text("Privacy for future statuses")},onClick={menu=false;privacy()})
+                        if(post.fromMe && !post.deleted && !post.viewOnce){
+                            HorizontalDivider()
+                            DropdownMenuItem(text={Text("Delete status",color=MaterialTheme.colorScheme.error)},
+                                leadingIcon={Icon(Icons.Filled.Delete,null,tint=MaterialTheme.colorScheme.error)},
+                                onClick={menu=false;confirmDelete=true})
+                        }
                     }
                 }
             }

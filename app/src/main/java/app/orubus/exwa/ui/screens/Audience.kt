@@ -63,7 +63,7 @@ internal fun filterForwardTargets(rows:List<ForwardTarget>,term:String,filter:St
 }
 
 @Composable
-internal fun Audience(close:()->Unit,preview:String="",messages:List<Message> = emptyList(),submit:(List<String>)->Unit){
+internal fun Audience(close:()->Unit,preview:String="",messages:List<Message> = emptyList(),toStatus:(()->Unit)?=null,submit:(List<String>)->Unit){
     val ctx=LocalContext.current
     var confirm by remember{mutableStateOf(false)}
     var filter by remember{mutableStateOf("All")}
@@ -125,7 +125,6 @@ internal fun Audience(close:()->Unit,preview:String="",messages:List<Message> = 
                 failed -> "Couldn’t load contacts."
                 rows?.isEmpty()==true -> "No eligible contacts synced yet."
                 rows!=null && visible.isEmpty() -> "No matching contacts"
-                selected.size==5 -> "5 selected · Deselect a chat to add another"
                 else -> null
             }
             Surface(shape=RoundedCornerShape(if(compact)18.dp else 26.dp),
@@ -155,18 +154,30 @@ internal fun Audience(close:()->Unit,preview:String="",messages:List<Message> = 
                     }
                     if(rows==null)LoadingRows("Recipients",3)
                     LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth(),state=list){
+                        if(toStatus!=null && term.isBlank() && selected.isEmpty())item("send-to-status"){
+                            Row(Modifier.fillMaxWidth().clickable{keyboard?.hide();toStatus()}
+                                .padding(horizontal=8.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
+                                LineSymbol("Updates",MaterialTheme.colorScheme.primary,"My status",modifier=Modifier.size(34.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column{
+                                    Text("My status",style=MaterialTheme.typography.titleMedium)
+                                    Text("Review audience and edit",style=MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            HorizontalDivider()
+                        }
                         if (message!=null) item {
                             Text(message,Modifier.padding(10.dp),style=MaterialTheme.typography.bodySmall)
                             if(failed)TextButton(onClick={attempt++}){Text("Retry")}
                         }
                         else if(selected.isNotEmpty()) item {
-                            Text(selected.size.toString()+" of 5 selected",Modifier.padding(horizontal=10.dp,vertical=4.dp),
+                            Text(selected.size.toString()+" selected",Modifier.padding(horizontal=10.dp,vertical=4.dp),
                                 style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
                         }
                         items(visible,key={it.id}) { target ->
                             val id=target.id
                             val checked=id in selected
-                            val enabled=checked || selected.size<5
+                            val enabled=true
                             Row(Modifier.fillMaxWidth().toggleable(value=checked,enabled=enabled,role=Role.Checkbox){
                                 keyboard?.hide()
                                 selected=if(checked)selected-id else selected+id

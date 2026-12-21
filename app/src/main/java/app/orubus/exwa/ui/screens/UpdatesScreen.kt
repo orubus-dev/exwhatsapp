@@ -77,6 +77,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: () -> Unit, openChat:(String)->Unit, contacts:List<Chat>,ownPhoto:String,excluded:Set<String>?,fullScreen:(Boolean)->Unit,selection:MutableState<String?>,launchComposer:(StatusSeed)->Unit) {
     var loading by remember { mutableStateOf(true) }
@@ -192,6 +193,27 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     var mutedOnly by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val muted=remember(live,options){live.filter{!it.fromMe && options.on("mutedStatus",it.ownerKey())}}
     val feed=remember(live,mutedOnly,muted){if(mutedOnly)muted else live.filterNot{!it.fromMe && options.on("mutedStatus",it.ownerKey())}}
+    var hideFor by remember { mutableStateOf<String?>(null) }
+    val hidePost=live.firstOrNull{!it.fromMe && it.ownerKey()==hideFor}
+    if(hidePost!=null){
+        val owner=hidePost.ownerKey()
+        val restore=options.on("mutedStatus",owner)
+        AlertDialog(onDismissRequest={hideFor=null},
+            title={Text((if(restore)"Show updates from " else "Hide updates from ")+hidePost.displayName()+"?")},
+            text={Text(if(restore)"Their status will appear in Updates again."
+                else "Their statuses will move to Muted updates. You can show them again there.")},
+            dismissButton={TextButton(onClick={hideFor=null}){Text("Cancel")}},
+            confirmButton={TextButton(onClick={
+                hideFor=null
+                scope.launch {
+                    try{
+                        prefs.saveOption("mutedStatus",if(restore)"" else "true",owner)
+                        if(restore && muted.all{it.ownerKey()==owner})mutedOnly=false
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){ctx.notice("Couldn’t change status visibility.")}
+                }
+            }){Text(if(restore)"Show" else "Hide")}})
+    }
     val groups=remember(feed){storyGroups(feed)}
     val timeline=options.on("timeline")
     var listOpen by rememberSaveable{mutableStateOf(false)}
@@ -253,7 +275,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                 },
                 step=move,
                 close={viewing=null},chat={openChat(current.ownerKey())},
-                activity={viewing=null;activityPost=current.id})
+                activity={viewing=null;activityPost=current.id},nextPost=queue.getOrNull(index+1))
         }
         }
     }else if(viewing!=null && !loading && !failed && excluded!=null && statuses.isNotEmpty()){
@@ -420,7 +442,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                         }
                         items(fresh,key={it.last().ownerKey()}){batch->
                             val m=batch.last()
-                            StatusTile(m,addressBook[m.ownerKey()],"",false,true,request,{open(batch)}){}
+                            StatusTile(m,addressBook[m.ownerKey()],"",false,true,request,{open(batch)},hide={hideFor=m.ownerKey()}){}
                         }
                         if(watched.isNotEmpty())item("viewed-header"){
                             Column(Modifier.width(74.dp).height(if(LocalIos.current)182.dp else 160.dp),horizontalAlignment=Alignment.CenterHorizontally,
@@ -431,7 +453,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                         }
                         items(watched,key={it.last().ownerKey()}){batch->
                             val m=batch.last()
-                            StatusTile(m,addressBook[m.ownerKey()],"",false,false,request,{open(batch)}){}
+                            StatusTile(m,addressBook[m.ownerKey()],"",false,false,request,{open(batch)},hide={hideFor=m.ownerKey()}){}
                         }
                     }
                     if(query.isNotBlank() && visible.isEmpty())Text("No matching updates",Modifier.padding(16.dp),color=p.textDim)
@@ -470,7 +492,11 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                         var point by remember {mutableStateOf<DpOffset?>(null)}
                         val selected=m.storyKey() in chosen
                         fun tap(){if(m.deleted && chosen.isNotEmpty())pickRetained(m) else open(batch)}
-                        val press=if(!m.deleted)Modifier.clickable{tap()} else Modifier
+                        val press=if(!m.deleted) {
+                            if(m.fromMe || m.sender.isBlank())Modifier.clickable{tap()}
+                            else Modifier.combinedClickable(onClick={tap()},onLongClickLabel=if(mutedOnly)"Show updates" else "Hide updates",
+                                onLongClick={hideFor=m.ownerKey()})
+                        }else Modifier
                             .semantics {
                                 onClick {tap();true}
                                 onLongClick {point=DpOffset(12.dp,0.dp);true}
@@ -571,8 +597,9 @@ internal fun storyCover(m:Message?,refresh:Int):Any?{
     return preview
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen:Boolean,refresh:Int,open:()->Unit,add:()->Unit){
+private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen:Boolean,refresh:Int,open:()->Unit,hide:(()->Unit)?=null,add:()->Unit){
     val p=LocalPal.current
     val kind=remember(m?.meta){runCatching{JSONObject(m?.meta.orEmpty()).optString("mimetype").substringBefore('/')}.getOrNull()}
     val preview=storyCover(m,refresh)
@@ -583,7 +610,8 @@ private fun StatusTile(m:Message?,contact:Chat?,photo:String,self:Boolean,unseen
     val width=(100+28*(scale-1f)).dp
     val height=((if(ios)182 else 160)+40*(scale-1f)).dp
     val nameSpace=(16+30*scale).dp
-    Box(Modifier.size(width,height).clip(RoundedCornerShape(if(ios)13.dp else 17.dp)).background(if(m==null)p.pill else storyColor(m)).clickable{open()}){
+    Box(Modifier.size(width,height).clip(RoundedCornerShape(if(ios)13.dp else 17.dp)).background(if(m==null)p.pill else storyColor(m))
+        .combinedClickable(onClick=open,onLongClickLabel="Hide updates",onLongClick=hide?.takeIf{!m?.sender.isNullOrBlank()})){
         if(m!=null){
             if(preview!=null)coil.compose.AsyncImage(preview,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)
             else if(kind in listOf("image","video","audio")){

@@ -63,6 +63,7 @@ internal fun ExwaCamera(video:Boolean,close:()->Unit,gallery:()->Unit,picked:(Li
     var seconds by remember{mutableIntStateOf(0)}
     var aspect by remember{mutableFloatStateOf(9f/16)}
     var revision by remember{mutableIntStateOf(0)}
+    var retries by remember{mutableIntStateOf(0)}
     val orientation=androidx.compose.ui.platform.LocalConfiguration.current.orientation
     var configured by remember{mutableIntStateOf(orientation)}
     val camera=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted=it}
@@ -87,7 +88,18 @@ internal fun ExwaCamera(video:Boolean,close:()->Unit,gallery:()->Unit,picked:(Li
             revision++
         }
     }
-    fun failed(reason:String){reset();failure=reason}
+    fun failed(reason:String){
+        val retry=granted && foreground && !ready && !busy && !recording && retries<3
+        reset()
+        if(retry){retries++;revision++}else{retries=0;failure=reason}
+    }
+    fun flip(){
+        if(busy || recording)return
+        reset()
+        retries=0
+        failure=null
+        front=!front
+    }
     DisposableEffect(owner){
         val observer=LifecycleEventObserver{_,event->
             if(event==Lifecycle.Event.ON_RESUME){granted=allowed(Manifest.permission.CAMERA);foreground=true}
@@ -152,13 +164,13 @@ internal fun ExwaCamera(video:Boolean,close:()->Unit,gallery:()->Unit,picked:(Li
                                 override fun onSurfaceTextureAvailable(texture:SurfaceTexture,w:Int,h:Int){
                                     val degrees=(display?.rotation?:0)*90
                                     val connection=CaptureSession(c.applicationContext,front,degrees,texture,
-                                        {hasFlash,size->ready=true;flash=hasFlash;aspect=size.width.toFloat()/size.height},
+                                        {hasFlash,size->ready=true;flash=hasFlash;retries=0;aspect=size.width.toFloat()/size.height},
                                         {started->busy=false;recording=started},
                                         {file->
                                             val uri=runCatching{exportUri(ctx,file)}.getOrNull()
                                             if(uri==null){file.delete();failed("Couldn’t open the capture. Try again.")}
                                             else {reset();captured(file,uri)}
-                                        },::failed)
+                                        },::failed,retries)
                                     active=connection
                                     session=connection
                                     connection.filter=lens
@@ -183,7 +195,7 @@ internal fun ExwaCamera(video:Boolean,close:()->Unit,gallery:()->Unit,picked:(Li
                             if(!granted)camera.launch(Manifest.permission.CAMERA)
                             else {failure=null;revision++}
                         }){Text(if(!granted)"Allow camera" else "Retry",color=Color.White)}
-                        if(granted)TextButton(onClick={reset();front=!front;failure=null}){Text("Switch camera",color=Color.White)}
+                        if(granted)TextButton(onClick=::flip){Text("Switch camera",color=Color.White)}
                         TextButton(onClick=gallery){Text("Choose from gallery",color=Color.White)}
                     }
                 }
@@ -220,9 +232,9 @@ internal fun ExwaCamera(video:Boolean,close:()->Unit,gallery:()->Unit,picked:(Li
                     if(effects && unlocked){
                         Text(lens.label,Modifier.background(Color.Black.copy(.65f),CircleShape).padding(horizontal=12.dp,vertical=4.dp),color=Color.White)
                         val choices=when(group){
-                            "Effects"->listOf(Lens.Fisheye,Lens.TV,Lens.Mirror)
+                            "Effects"->listOf(Lens.Charm,Lens.Grain,Lens.Fisheye,Lens.TV,Lens.Mirror)
                             "Backgrounds"->listOf(Lens.Sky,Lens.Aurora,Lens.Sand)
-                            else->listOf(Lens.Indie,Lens.Arctic,Lens.Mono,Lens.Sunset,Lens.Fisheye,Lens.TV,Lens.Halo,Lens.Midnight,Lens.Paper)
+                            else->listOf(Lens.Grain,Lens.Charm,Lens.Indie,Lens.Arctic,Lens.Mono,Lens.Sunset,Lens.Fisheye,Lens.TV,Lens.Halo,Lens.Midnight,Lens.Paper)
                         }
                         LazyRow(Modifier.fillMaxWidth(),contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
                             items(listOf(Lens.Plain)+choices){entry->
@@ -254,7 +266,7 @@ internal fun ExwaCamera(video:Boolean,close:()->Unit,gallery:()->Unit,picked:(Li
                                     androidx.compose.foundation.shape.RoundedCornerShape(if(recording)7.dp else 36.dp)))
                         }
                         Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                            if(unlocked)LensControl(Icons.Default.Cameraswitch,"Switch camera"){reset();front=!front}
+                            if(unlocked)LensControl(Icons.Default.Cameraswitch,"Switch camera",ready,::flip)
                             if(recording)LensControl(Icons.Default.DeleteOutline,"Discard recording",!busy){reset();revision++}
                         }
                     }

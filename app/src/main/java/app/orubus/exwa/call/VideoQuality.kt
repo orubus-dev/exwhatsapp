@@ -29,7 +29,7 @@ internal class VideoQuality(private val pixels:Int) {
     val framePeriodNs get()=when{
         rate<480_000->91_000_000L
         rate<820_000->60_000_000L
-        else->44_000_000L
+        else->50_000_000L
     }
     private var steady=0
     private var previous=0L

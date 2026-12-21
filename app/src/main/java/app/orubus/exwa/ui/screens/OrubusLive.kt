@@ -3,6 +3,8 @@ package app.orubus.exwa.ui.screens
 import android.app.Activity
 import app.orubus.exwa.call.DirectPeer
 import com.orubus.duckai.VoiceChat
+import com.orubus.duckai.VoiceEvents
+import com.orubus.duckai.VoiceWire
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.webrtc.PeerConnection
@@ -25,7 +27,8 @@ internal class OrubusTranscript(private val exchange:(String,String)->Unit) {
         }
     }
     fun receive(raw:String):LivePhase?{
-        val e=runCatching{JSONObject(raw)}.getOrNull() ?:return null
+        if(raw.length>512_000)return null
+        val e=VoiceEvents.parse(raw) ?:return null
         val type=e.optString("type")
         // The text for an interrupted reply can finish arriving after the
         // next microphone turn. Never attach that reply to a different user.
@@ -48,17 +51,27 @@ internal class OrubusTranscript(private val exchange:(String,String)->Unit) {
                 LivePhase.Hearing
             }
             "input_audio_buffer.speech_stopped"->LivePhase.Thinking
-            "conversation.item.input_audio_transcription.completed"->{
+            VoiceEvents.USER_TRANSCRIPT_DELTA->{
+                val item=e.optString("item_id")
+                if(!finished && (speechId.isEmpty() || speechId==item))
+                    heard=(heard+VoiceEvents.userTranscriptDelta(e).orEmpty()).take(4000)
+                null
+            }
+            VoiceEvents.USER_TRANSCRIPT_DONE->{
                 val item=e.optString("item_id")
                 if(speechId.isNotEmpty() && item.isNotEmpty() && speechId!=item)return null
-                heard=e.optString("transcript").trim().take(4000)
+                heard=VoiceEvents.userTranscriptDone(e).orEmpty().trim().take(4000)
                 flush();null
             }
             "response.output_audio_transcript.delta","response.audio_transcript.delta"->{
                 if(!finished)reply=(reply+e.optString("delta")).take(16000)
                 null
             }
-            "response.output_audio_transcript.done","response.audio_transcript.done"->{
+            VoiceEvents.OUTPUT_ITEM_DONE->{
+                if(!finished)VoiceEvents.assistantText(e)?.let{reply=it.take(16000)}
+                null
+            }
+            VoiceEvents.ASSISTANT_DONE,"response.audio_transcript.done"->{
                 reply=e.optString("transcript").ifBlank{reply}.take(16000)
                 null
             }
@@ -94,7 +107,7 @@ internal fun voiceHistory(turns:List<Turn>, model:String):JSONObject? {
     while(messages.length()>2 && messages.toString().length>60000){
         messages.remove(0);messages.remove(0)
     }
-    return JSONObject().put("model",model).put("messages",messages)
+    return VoiceWire.contextJson(model,messages,null)
 }
 
 // A connected data channel alone does not establish a voice call.

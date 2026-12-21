@@ -82,6 +82,7 @@ fun Section(name:String) {
 @Composable
 fun PrivacyOptions(prefs:ExwaPrefs) {
     OptionRow(prefs,"inactive","Inactive delivery receipts","Acknowledge new messages as inactive. Other devices and WhatsApp can still show two ticks.",true)
+    OptionRow(prefs,"clear_display","Clear display","Float chat controls over the wallpaper and hide document controls while reading.",false)
     OptionRow(prefs,"contactPresence","Contact activity","Show online and last seen in open chats when shared by WhatsApp.",true)
     OptionRow(prefs,"typing","Hide typing","Keep text composition private.",true)
     OptionRow(prefs,"recording","Hide recording","Keep microphone activity private.",true)

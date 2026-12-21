@@ -76,7 +76,7 @@ internal fun decodeProtectedPhoto(bytes:ByteArray):android.graphics.Bitmap {
 }
 
 @Composable
-internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
+internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,opened:()->Unit){
     if(photo.fromMe || photo.deleted || !photo.viewOnce ||
         runCatching{JSONObject(photo.meta).optBoolean("opened")}.getOrDefault(false)){
         LaunchedEffect(photo.chatId,photo.id){close()}
@@ -111,7 +111,7 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
                 failure="This type of view-once attachment isn’t supported on this device."
                 return@LaunchedEffect
             }
-            val answer=CoreBus.request("photo.open",JSONObject().put("chatId",photo.chatId).put("id",photo.id))
+            val answer=CoreBus.request("photo.open",JSONObject().put("chatId",photo.chatId).put("id",photo.id).put("shareOpened",shareOpened))
             if(!answer.optBoolean("ok")){
                 retryable=answer.optString("error")=="Download failed"
                 failure=when(answer.optString("error")){

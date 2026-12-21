@@ -6,6 +6,7 @@ import app.orubus.exwa.R
 
 internal val families=linkedMapOf(
     "System" to 0,
+    "Bellota" to R.font.bellota,
     "Poppins" to R.font.poppins,
     "Karla" to R.font.karla,
     "Quicksand" to R.font.quicksand,

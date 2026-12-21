@@ -13,7 +13,13 @@ import app.orubus.exwa.engine.CrashNet
 open class ActiveCallService : Service() {
     companion object {
         private const val CHANNEL = "exwa_ongoing_calls"
+        private var owner: ActiveCallService? = null
         private var current: String? = null
+        // Only upgrade the already active call service after explicit system consent.
+        fun projection(id:String,enabled:Boolean):Boolean {
+            val service=owner?.takeIf{ready(id) && it.owned==id} ?: return false
+            return runCatching { service.publish(enabled); true }.getOrDefault(false)
+        }
         private var active: String? = null
         private var hangup: (() -> Unit)? = null
         private fun service(context: Context) = Intent(context, when (Accounts.slot) {
@@ -52,6 +58,17 @@ open class ActiveCallService : Service() {
     }
 
     private var owned: String? = null
+    private var ongoing:Notification?=null
+    private fun publish(sharing:Boolean){
+        val key=840+Accounts.slot
+        val notice=requireNotNull(ongoing)
+        if(android.os.Build.VERSION.SDK_INT>=29){
+            var types=if(android.os.Build.VERSION.SDK_INT>=30)
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            if(sharing)types=types or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            startForeground(key,notice,types)
+        }else startForeground(key,notice)
+    }
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = current
@@ -63,7 +80,8 @@ open class ActiveCallService : Service() {
             val key = 840 + Accounts.slot
             try {
                 val open = PendingIntent.getActivity(this, key, Intent(this, Accounts.activity())
-                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+                    .putExtra("resumeActiveCall",id)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 val end = PendingIntent.getService(this, key, service(this).setAction("end.$id"),
                     PendingIntent.FLAG_IMMUTABLE)
                 val notice = Notification.Builder(this, CHANNEL)
@@ -73,7 +91,9 @@ open class ActiveCallService : Service() {
                     .setContentIntent(open)
                     .addAction(Notification.Action.Builder(null, "End call", end).build())
                     .build()
-                startForeground(key, notice)
+                ongoing=notice
+                publish(false)
+                owner=this
                 active = id
                 owned = id
             } catch (e: RuntimeException) {
@@ -84,6 +104,8 @@ open class ActiveCallService : Service() {
         return START_NOT_STICKY
     }
     override fun onDestroy() {
+        if(owner===this)owner=null
+        ongoing=null
         if (owned != null && owned == current) {
             active = null
             hangup?.invoke()

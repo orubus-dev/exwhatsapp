@@ -1,3 +1,25 @@
+# EXWA 0.3.32 · Drift
+
+## Implemented
+
+- [x] Hide and restore status authors, rewind on a side hold and horizontal drag, and prefetch the next eligible post within a network budget.
+- [x] Offer status deletion from the eye menu for eligible posts with a recorded original audience. Check authorship, expiration and deletion before sending.
+- [x] Preserve incoming reactions and support toggling your own. Show opened receipts for supported view-once items and keep protected replies free of media and captions.
+- [x] Accept Android text and media shares, review destinations and offer Status for supported content. Remove the five-recipient picker cap, deduplicate recipients and preserve per-item retry tracking.
+- [x] Add Bellota, AMOLED black, quieter glass highlights, draggable navigation, rounded content clipping, and optional clear display. Preserve existing appearance choices.
+- [x] Add voice note speeds, quick reply scope and immediate send, document auto-scroll, reading controls, and a choice of device speech or optional Azure Speech with a session token.
+- [x] Minimize direct calls into a banner, request Android consent to share the screen in supported direct video calls, adjust video pacing, retry camera switching and add Kitten freckles and Silver grain.
+- [x] Use the upstream 0.5 voice event parser with the existing WebRTC implementation. Open AI images in a zoomable viewer and allow an offline English transcript to become a draft for user review.
+- [x] Open a visible chat, prepare a reply or open automation and account settings from a local Orubus command.
+
+## Boundaries and follow-up
+
+- [ ] Verify both endpoints on a new live video call, including minimization, camera switching and consent-based screen sharing. Group calling requires a separate multiparty implementation.
+- [ ] Verify deletion on a recipient device. Older posts without their original audience cannot use remote deletion.
+- [ ] Check real-world attachment startup latency. Prefetch still authenticates complete files before playback. Protocol limits still apply to mentions and forwarding.
+- [ ] Test a configured Azure voice. Reading aloud requires extractable text. Chat transcripts require the offline model.
+- [ ] Expand automation workflows with explicit user review. Commands do not authorize unattended bulk messages or new account access.
+
 # EXWA 0.3.31 · Delivery
 
 - [x] Preserve the database and write-ahead log on repeated startup errors.

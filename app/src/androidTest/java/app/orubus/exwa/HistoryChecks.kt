@@ -263,6 +263,7 @@ class HistoryChecks : Instrumentation() {
         check(clampPhotoPan(far,400f,800f,2f,2f)==androidx.compose.ui.geometry.Offset(200f,0f))
         val tallPan=clampPhotoPan(far,800f,400f,.5f,2f)
         check(tallPan.x==0f && tallPan.y== -200f)
+        check(ExwaPrefs.Options().get("interface")=="ios")
         val migrated=ExwaPrefs.Options("""{"|rightControls":"true","|interface":"ios"}""")
         check(!migrated.rightComposer() && migrated.rightComposer(false))
         val separate=ExwaPrefs.Options("""{"|rightControls":"false","|iosRightControls":"true"}""")
@@ -337,6 +338,11 @@ class HistoryChecks : Instrumentation() {
             val direct=ForwardTarget("12025550115@s.whatsapp.net","Second name")
             val group=ForwardTarget("11223@g.us","Design")
             val all=listOf(linked,direct,group)
+            val many=(1..12).map{"$it@lid"}
+            val dispatch=app.orubus.exwa.ui.screens.forwardJobs(3,many+many.first())
+            check(dispatch.size==36 && dispatch.map{it.target}.distinct()==many)
+            check(dispatch.filter{it.target==many.last()}.map{it.item}==listOf(0,1,2))
+            out.putString("largeForwardBatch","passed")
             check(forwardTargets(all,""){false}==listOf(group,linked))
             check(forwardTargets(all,""){it==linked.id}==listOf(group))
             check(forwardTargets(all,""){it==direct.id}==listOf(group))
@@ -515,8 +521,8 @@ class HistoryChecks : Instrumentation() {
         check(choices["*"]=="read" && choices["7@lid"]=="quiet" && choices["2@lid"]=="delivery")
         check(listOf("3@lid","4@lid","6@lid").all{choices[it]=="inactive"})
         out.putString("selectiveReceipts","passed")
-        check(generateSequence(1f){app.orubus.exwa.ui.screens.nextSpeed(it)}.take(5)
-            .map{app.orubus.exwa.ui.screens.speedLabel(it)}.toList()==listOf("1×","1.5×","2×","3×","1×"))
+        check(generateSequence(1f){app.orubus.exwa.ui.screens.nextSpeed(it)}.take(7)
+            .map{app.orubus.exwa.ui.screens.speedLabel(it)}.toList()==listOf("1×","1.5×","2×","2.5×","3×","0.5×","1×"))
         out.putString("voiceRates","passed")
         out.putString("interfaceChecks","passed")
     }
@@ -916,6 +922,15 @@ class HistoryChecks : Instrumentation() {
             live.receive("""{"type":"conversation.item.input_audio_transcription.completed","transcript":"Hi"}""")
             live.receive("""{"type":"response.done"}""")
             check(turns==1)
+            var completed72=""
+            val partial72=OrubusTranscript{ask,answer->completed72="$ask/$answer"}
+            partial72.receive("""{"type":"input_audio_buffer.speech_started","item_id":"a"}""")
+            partial72.receive("""{"type":"conversation.item.input_audio_transcription.delta","item_id":"a","delta":"Hel"}""")
+            check(partial72.heard=="Hel")
+            partial72.receive("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"Hello"}""")
+            partial72.receive("""{"type":"response.output_item.done","item":{"type":"message","content":[{"type":"audio","transcript":"Hi"}]}}""")
+            partial72.receive("""{"type":"response.done"}""")
+            check(completed72=="Hello/Hi")
             val interrupted69=OrubusTranscript{_,_->error("Mixed interrupted voice turns")}
             interrupted69.receive("""{"type":"input_audio_buffer.speech_started","item_id":"1"}""")
             interrupted69.receive("""{"type":"response.created","response":{"id":"old"}}""")

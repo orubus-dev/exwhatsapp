@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import app.orubus.exwa.ui.theme.LocalPal
 import android.speech.RecognizerIntent
+import kotlinx.coroutines.flow.first
 
 @Composable internal fun orubusSurface()=LocalPal.current.surfaceHi
 @Composable internal fun orubusCanvas()=LocalPal.current.bg
@@ -147,4 +148,94 @@ internal fun ResponseActions(text:String,more:()->Unit,voice:(()->Unit)?){
         action(Icons.Outlined.Share,"Share reply"){ctx.shareOrubus(text)}
         action(Icons.Outlined.MoreVert,"Response options",run=more)
     }
+}
+
+// Commands resolve locally against the current account's public conversations only.
+// The user picks a row even when just one looks like a match.
+@Composable
+internal fun ReviewConversation(
+    action: LocalCommand.Conversation,
+    chats: List<app.orubus.exwa.data.Chat>,
+    prefs: app.orubus.exwa.data.ExwaPrefs,
+    close: () -> Unit,
+    open: (String, Pair<String,String>?) -> Unit
+) {
+    val matches=remember(chats,action) {
+        chats.mapNotNull { c ->
+            val rank=LocalCommand.score(c.name,action)
+            if(rank>0) rank to c else null
+        }.sortedByDescending { it.first }.map { it.second }
+    }
+    var selected by remember(action){mutableStateOf<String?>(null)}
+    val chat=matches.firstOrNull { it.id==selected }
+    var text by remember(action,chat?.id){mutableStateOf(action.body)}
+    var quote by remember(action,chat?.id){mutableStateOf<app.orubus.exwa.data.Message?>(null)}
+    var problem by remember(action,chat?.id){mutableStateOf<String?>(null)}
+    val ctx=LocalContext.current.applicationContext
+    val options by prefs.options.collectAsState(initial=null)
+    val hidden by prefs.hiddenPreviews.collectAsState(initial=true)
+    val preview=!hidden && chat?.let{options?.on("previews",it.id)==false && options?.concealed(it.id)==false}==true
+    LaunchedEffect(action,chat?.id,preview) {
+        quote=null
+        problem=null
+        if(chat==null || !action.reply || !preview)return@LaunchedEffect
+        try {
+            val recent=app.orubus.exwa.data.HistoryReader(ctx).page(chat.id)
+            val item=recent.messages.lastOrNull{!it.fromMe && it.kind !in setOf("call","reaction","system")}
+            if(item==null || item.deleted || item.viewOnce)problem="No recent message available to quote."
+            else if(prefs.chatDraft(chat.id).first().isNotBlank())problem="This chat already has a draft. Open it to continue."
+            else quote=item
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){problem="Couldn’t load the conversation. Try again from Chats."}
+    }
+    app.orubus.exwa.glass.LiquidAlertDialog(
+        onDismissRequest=close,
+        title={Text(chat?.name ?: if(action.reply)"Reply to a message" else "Open chat",maxLines=2)},
+        text={
+            Column(Modifier.fillMaxWidth().heightIn(max=380.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement=Arrangement.spacedBy(8.dp)){
+                if(chat==null){
+                    if(matches.isEmpty())Text("No visible chat matches “"+action.name.take(80)+"”. Try the saved name.")
+                    if(matches.size>32)Text("Showing the first 32 matches. Use a longer name to narrow the list.")
+                    matches.take(32).forEach { c ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            if(action.reply)selected=c.id else open(c.id,null)
+                        }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
+                            app.orubus.exwa.ui.components.Avatar(c.name,40.dp,imageUrl=c.photoUri.orEmpty())
+                            Column(Modifier.padding(start=12.dp)){
+                                Text(c.name)
+                                Text(if(c.isGroup)"Group" else c.phone?.takeIf{it.isNotBlank()} ?: "Direct chat",
+                                    style=MaterialTheme.typography.bodySmall,color=LocalPal.current.textDim)
+                            }
+                        }
+                    }
+                }else if(!preview)Text("Message previews are private. Open this chat to reply.")
+                else if(problem!=null)Text(problem.orEmpty())
+                else if(quote==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+                else quote?.let { item ->
+                    Text(if(item.kind=="text")item.body.take(320) else item.kind.replaceFirstChar{it.uppercase()},
+                        maxLines=4,color=LocalPal.current.textDim)
+                    OutlinedTextField(text,{text=it.take(4000)},label={Text("Reply draft")},
+                        minLines=2,maxLines=5,modifier=Modifier.fillMaxWidth())
+                    if(text.isBlank())Row(Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        suggestion(if(item.kind=="text")item.body else "").forEach { hint ->
+                            SuggestionChip(onClick={text=hint},label={Text(hint)})
+                        }
+                    }
+                    Text("Review your draft in the chat. Tap Send there to deliver it.",
+                        style=MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton={
+            if(chat!=null)TextButton(onClick={
+                val draft=quote?.takeIf{preview && problem==null}?.let{it.id to text.trim()}
+                open(chat.id,draft)
+            },enabled=!preview || problem!=null || (quote!=null && text.isNotBlank())){
+                Text(if(quote==null || !preview)"Open chat" else "Review in chat")
+            }
+        },
+        dismissButton={TextButton(onClick=close){Text("Cancel")}}
+    )
 }

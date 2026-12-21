@@ -54,7 +54,7 @@ internal fun playStory(ready:Boolean,foreground:Boolean,holding:Boolean,paused:B
 
 @Composable
 internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,options:ExwaPrefs.Options,contact:app.orubus.exwa.data.Chat?,
-                       reshare:(StatusSeed)->Unit,mute:()->Unit,prefs:ExwaPrefs,viewed:()->Unit, step:(Int)->Unit,close:()->Unit,chat:()->Unit,activity:(()->Unit)?=null,allowShare:Boolean=true) {
+                       reshare:(StatusSeed)->Unit,mute:()->Unit,prefs:ExwaPrefs,viewed:()->Unit, step:(Int)->Unit,close:()->Unit,chat:()->Unit,activity:(()->Unit)?=null,allowShare:Boolean=true,nextPost:Message?=null) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val meta=remember(m.meta){runCatching{JSONObject(m.meta)}.getOrNull()}
@@ -69,7 +69,10 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     var error by remember {mutableStateOf(false)}
     var attempt by remember {mutableIntStateOf(0)}
     var progress by remember {mutableFloatStateOf(0f)}
-    val holding=gestures.held && !gestures.edge
+    val seeking=gestures.seeking && ready && !error
+    val holding=seeking || (gestures.held && !gestures.edge)
+    val origin=remember(seeking){if(seeking)progress else 0f}
+    val target=if(seeking)(origin-gestures.rewind).coerceIn(0f,1f) else null
     var paused by remember {mutableStateOf(m.body.length>350 || m.deleted)}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var foreground by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
@@ -151,6 +154,34 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             last=now
         }
         finished=true
+    }
+    LaunchedEffect(target){
+        if(target!=null){
+            progress=target
+            finished=false
+        }
+    }
+    // Resolve the next item only after this one can play. Authentication
+    // finishes in the private cache before a player may use the file.
+    LaunchedEffect(ready,error,foreground,nextPost?.storyKey(),nextPost?.meta){
+        val next=nextPost ?: return@LaunchedEffect
+        if(!ready || error || !foreground || next.deleted || next.viewOnce)return@LaunchedEffect
+        delay(180)
+        try {
+            withContext(Dispatchers.IO) {
+                if(System.currentTimeMillis()-next.ts !in 0L until 86400000L)return@withContext
+                val net=ctx.getSystemService(android.net.ConnectivityManager::class.java) ?:return@withContext
+                if(net.restrictBackgroundStatus==android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)
+                    return@withContext
+                val info=JSONObject(next.meta)
+                val budget=storyPreviewBudget(next,info,!net.isActiveNetworkMetered)
+                if(budget<=0)return@withContext
+                val item=next.copy(kind=info.optString("mimetype").substringBefore('/'))
+                if(StickerMedia.cached(ctx,item,info)==null)
+                    StickerMedia.mediaFile(ctx,item,previewOnly=true,previewBudget=budget)
+            }
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+          catch(_:Exception){ /* Opening the post retries through the normal player. */ }
     }
     val peer=m.ownerKey()
     val canReply=!m.fromMe && !m.deleted && app.orubus.exwa.call.CallWire.direct(peer)
@@ -255,7 +286,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             }
             if(media && data!=null && !error){
                 if(clip){
-                    key(data){StoryPlayer(m,data,kind=="audio",playing,speed,
+                    key(data){StoryPlayer(m,data,kind=="audio",playing,speed,target,
                         {ready=true},{progress=it},{error=true},{finished=true})}
                 }else coil.compose.AsyncImage(data,"Image status",Modifier.fillMaxSize(),
                     onSuccess={ready=true},onError={error=true})
@@ -289,7 +320,10 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             if(error)Button(onClick={attempt++},modifier=Modifier.align(Alignment.Center)){Text("Unavailable · Retry")}
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Top))
                 .navigationBarsPadding().padding(horizontal=6.dp,vertical=8.dp)){
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(if(count>35)1.dp else 3.dp)) {
+                if(target!=null) {
+                    LinearProgressIndicator(progress={target},modifier=Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                        color=Color.White,trackColor=Color.White.copy(.32f))
+                }else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(if(count>35)1.dp else 3.dp)) {
                     repeat(count){n->
                         // Progress changes invalidate only this strip, never the media layout.
                         Box(Modifier.weight(1f).height(3.dp).clip(CircleShape)
@@ -375,12 +409,19 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                     }
                 }
             }
-            if(gestures.hint && gestures.boost==0f && !replying && !menu){
+            if(target!=null){
+                Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=72.dp)
+                    .background(Color.Black.copy(.72f),CircleShape).padding(horizontal=14.dp,vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically){
+                    Icon(Icons.Filled.FastRewind,"Rewind",Modifier.size(18.dp),tint=Color.White)
+                    Text("  "+(target*100).toInt()+"%",color=Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                }
+            }else if(gestures.hint && gestures.boost==0f && !replying && !menu){
                 Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=72.dp)
                     .background(Color.Black.copy(.72f),CircleShape).padding(horizontal=14.dp,vertical=8.dp),
                     verticalAlignment=Alignment.CenterVertically){
                     Icon(if(gestures.edge)Icons.Filled.FastForward else Icons.Filled.Pause,null,Modifier.size(17.dp),tint=Color.White)
-                    Text(if(gestures.edge)"  Hold for "+speedLabel(boostRate(2000,gestures.locked)) else "  Paused",
+                    Text(if(gestures.edge)"  Hold for "+speedLabel(boostRate(2000,gestures.locked))+" · Drag to rewind" else "  Paused",
                         color=Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
                 }
             }else if(speed!=1f && !replying){
@@ -546,7 +587,7 @@ private fun RoundAction(label:String,icon:androidx.compose.ui.graphics.vector.Im
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun StoryPlayer(post:Message,data:java.io.File,audio:Boolean,playing:Boolean,speed:Float,
+private fun StoryPlayer(post:Message,data:java.io.File,audio:Boolean,playing:Boolean,speed:Float,target:Float?,
                         ready:()->Unit,progress:(Float)->Unit,failed:()->Unit,ended:()->Unit){
     val ctx=LocalContext.current
     val bookmarks=remember(ctx){StoryProgress(ctx)}
@@ -580,6 +621,11 @@ private fun StoryPlayer(post:Message,data:java.io.File,audio:Boolean,playing:Boo
         player.setMediaItem(androidx.media3.common.MediaItem.fromUri(android.net.Uri.fromFile(data)),start)
         player.prepare()
         onDispose {keepPosition();player.removeListener(listener);player.release()}
+    }
+    LaunchedEffect(player,target){
+        if(target!=null && player.duration>0){
+            player.seekTo((player.duration*target).toLong().coerceIn(0L,player.duration-1))
+        }
     }
     LaunchedEffect(speed){player.setPlaybackSpeed(speed)}
     LaunchedEffect(playing){

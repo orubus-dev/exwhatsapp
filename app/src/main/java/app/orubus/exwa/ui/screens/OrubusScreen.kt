@@ -151,7 +151,8 @@ internal fun guestPrompt(input:String,history:List<Turn>,share:Boolean):String{
 }
 
 @Composable
-fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
+fun OrubusScreen(prefs: ExwaPrefs, initial: String, chats: List<app.orubus.exwa.data.Chat> = emptyList(),
+                 accountPhoto: String = "", openLocal: ((String,Pair<String,String>?) -> Unit)? = null, back: () -> Unit) {
     val enabled by prefs.aiEnabled.collectAsStateWithLifecycle(initialValue = false)
     var settings by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(initial.take(4000)) }
@@ -211,6 +212,8 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
     var task by remember(plugin,owner){mutableStateOf(AiTask.Chat)}
     var model by remember(owner){mutableStateOf(DuckModels.defaults.first())}
     var menu by remember{mutableStateOf(false)}
+    var inspectedPhoto by remember(owner){mutableStateOf<ByteArray?>(null)}
+    inspectedPhoto?.let{OrubusPhotoViewer(it){inspectedPhoto=null}}
     var photo by remember(owner,plugin){mutableStateOf<ByteArray?>(null)}
     var streaming by remember{mutableStateOf("")}
     var preview by remember(owner){mutableStateOf<ByteArray?>(null)}
@@ -291,9 +294,18 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             focus.requestFocus()
         }
     }
+    var local by remember(owner,enabled){mutableStateOf<LocalCommand?>(null)}
     fun send(retry:String?=null){
         if(busy || !ready || !enabled || opts==null)return
         val pending = retry ?: draft.trim().ifBlank{"Describe this photo."}
+        if(retry==null && task==AiTask.Chat && photo==null && openLocal!=null) {
+            LocalCommand.parse(pending)?.let {
+                focusManager.clearFocus()
+                error=null
+                local=it
+                return
+            }
+        }
         busy = true
         error = null
         val request=if(plugin && retry==null)promptTask(task,pending) else task
@@ -349,8 +361,21 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
             dismissButton={TextButton(onClick=back){Text("Cancel")}})
         return
     }
+    when(val action=local) {
+        LocalCommand.Schedules,LocalCommand.Access -> {
+            androidx.activity.compose.BackHandler { local=null }
+            if(action==LocalCommand.Schedules)app.orubus.exwa.features.AutomationScreen(storage,prefs){local=null}
+            else AiAccountAccess(prefs,"",accountPhoto){local=null}
+            return
+        }
+        is LocalCommand.Conversation -> if(openLocal!=null) {
+            ReviewConversation(action,chats,prefs,{ local=null },openLocal)
+        }
+        null -> Unit
+    }
     if(voice && enabled && ready && plugin){
-        OrubusVoice(exit={voice=false;readReply=null},readReply=readReply,history=if(readReply==null)voiceHistory(history,model.id) else null,exchange={words,reply->
+        OrubusVoice(exit={voice=false;readReply=null},readReply=readReply,
+            allowMicrosoft=opts?.on("export",default=true)==true,history=if(readReply==null)voiceHistory(history,model.id) else null,exchange={words,reply->
             history.add(Turn(true,words))
             history.add(Turn(false,reply))
             canRegenerate=false
@@ -533,7 +558,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, back: () -> Unit) {
         }
         if(plugin && enabled && task!=AiTask.Chat && !waiting){
             Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
-                photo?.let{coil.compose.AsyncImage(it,"Selected photo",Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)),contentScale=ContentScale.Crop)}
+                photo?.let{coil.compose.AsyncImage(it,"Selected photo",Modifier.size(76.dp).clip(RoundedCornerShape(14.dp)).clickable{inspectedPhoto=it},contentScale=ContentScale.Crop)}
                 Text(task.label,Modifier.weight(1f).padding(start=10.dp),color=palette.text)
                 IconButton(enabled=!busy,onClick={photo=null;task=AiTask.Chat}){Icon(Icons.Filled.Close,"Remove tool")}
             }

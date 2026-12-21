@@ -122,7 +122,7 @@ internal fun voicePayload(chat:String, seconds:Int, quote:app.orubus.exwa.data.M
     val payload=JSONObject().put("kind","voice").put("seconds",seconds).put("mime","audio/ogg; codecs=opus")
     if(quote==null)return payload
     val story=quote.chatId=="status@broadcast" && quote.kind=="status" && !quote.fromMe
-    require((quote.chatId==chat || story) && quote.id.isNotBlank() && !quote.deleted && !quote.viewOnce)
+    require((quote.chatId==chat || story) && quote.id.isNotBlank() && !quote.deleted && (!quote.viewOnce || (!story && quote.kind=="view_once")))
     if(story){
         require(System.currentTimeMillis()-quote.ts in 0L until 86400000L)
         return payload.put("quoteId",quote.id).put("quoteAuthor",chat)

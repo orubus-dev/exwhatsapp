@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.filled.*
 import androidx.compose.foundation.layout.*
@@ -451,8 +452,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("dark", "light", "system").forEach { mode ->
+                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("dark", "amoled", "light", "system").forEach { mode ->
                                 val sel = darkMode == mode
                                 Box(
                                     Modifier
@@ -465,7 +466,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                                         .padding(horizontal = 14.dp, vertical = 8.dp)
                                 ) {
                                     Text(
-                                        mode,
+                                        if(mode=="amoled")"AMOLED" else mode,
                                         fontSize = 13.sp,
                                         color = if (sel) MaterialTheme.colorScheme.onPrimary
                                                 else MaterialTheme.colorScheme.onSurfaceVariant

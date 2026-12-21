@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.pdf.PdfDocument
 import app.orubus.exwa.ui.screens.documentPreview
 import app.orubus.exwa.ui.screens.DocumentZoom
+import app.orubus.exwa.ui.screens.readerChunkEnd
+import app.orubus.exwa.ui.screens.MicrosoftReader
 import androidx.compose.ui.geometry.Offset
 import app.orubus.exwa.ui.screens.pdfPage
 import app.orubus.exwa.ui.screens.documentSuffix
@@ -14,6 +16,22 @@ import java.io.File
 import java.util.zip.*
 
 internal fun checkDocumentViewer(ctx:Context) {
+    val long="a".repeat(599)+"📚"+" tail".repeat(250)
+    val parts=mutableListOf<String>()
+    var start=0
+    while(start<long.length){
+        val end=readerChunkEnd(long,start)
+        check(end>start && end-start<=600 && !long[end-1].isHighSurrogate())
+        parts.add(long.substring(start,end))
+        start=end
+    }
+    check(parts.joinToString("")==long)
+    val token="synthetic-test-only".repeat(3)
+    check(!MicrosoftReader.valid("eastus.example.org","en-US-JennyNeural",token))
+    check(!MicrosoftReader.valid("eastus","en-US-'Neural",token))
+    check(!MicrosoftReader.valid("eastus","en-US-JennyNeural",""))
+    val ssml=MicrosoftReader("eastus","en-US-JennyNeural",token).ssml("One & <two>",1.5f,.8f)
+    check("&amp;" in ssml && "&lt;two" in ssml && "+50%" in ssml && "-20%" in ssml && token !in ssml)
     val textZoom=DocumentZoom(true)
     textZoom.update(99f,Offset(2f,2f))
     check(textZoom.scale==3f && textZoom.offset==Offset.Zero)

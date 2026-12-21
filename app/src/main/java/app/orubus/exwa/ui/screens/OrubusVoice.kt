@@ -72,7 +72,8 @@ private class LiveOutput(private val manager:AudioManager,interrupted:()->Unit){
 }
 
 @Composable
-internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.JSONObject?=null,exchange:(String,String)->Unit){
+internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.JSONObject?=null,
+                         allowMicrosoft:Boolean=false,exchange:(String,String)->Unit){
     val context=LocalContext.current
     val host=context.exwaActivity()
     val palette=LocalPal.current
@@ -90,8 +91,12 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
     var foreground by remember{mutableStateOf(true)}
     var energy by remember{mutableFloatStateOf(0f)}
     var epoch by remember{mutableIntStateOf(0)}
+    var chooseReader by remember(readReply){mutableStateOf(false)}
+    var reader by remember(readReply){mutableStateOf<MicrosoftReader?>(null)}
+    var reading by remember{mutableStateOf(false)}
     fun end(message:String=""){
         epoch++
+        reading=false
         job?.cancel();job=null
         call?.close();call=null
         output?.close();output=null
@@ -100,7 +105,7 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
         note=message
     }
     fun start(){
-        if(!foreground || host==null || call!=null)return
+        if(!foreground || host==null || call!=null || reading)return
         if(readReply==null && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             note="Allow microphone access to talk.";return
         }
@@ -109,6 +114,28 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
         muted=false
         transcript=""
         note=""
+        // The optional reader only receives this explicit Read aloud selection.
+        // Never open a microphone, connect a live session or send chat history here.
+        val selected=reader
+        if(readReply!=null && selected!=null){
+            if(!allowMicrosoft){end("Enable exporting to use Microsoft Speech.");return}
+            reading=true
+            job=scope.launch{
+                try{
+                    readMicrosoftReply(context,selected,readReply,
+                        interrupt={if(ticket==epoch)end("Reading interrupted.")},
+                        playing={passage->if(ticket==epoch){
+                            phase=LivePhase.Speaking
+                            transcript=passage
+                        }})
+                    if(ticket==epoch)end("Reading complete.")
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){
+                    if(ticket==epoch)end((e as? DocumentSpeechProblem)?.message?:"Microsoft Speech could not read this reply.")
+                }
+            }
+            return
+        }
         val text=OrubusTranscript{q,a->if(readReply==null && ticket==epoch)complete(q,a)}
         fun update(next:LivePhase){
             if(ticket!=epoch)return
@@ -161,10 +188,25 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
         if(it)start()else note="Microphone permission is needed for live voice."
     }
     DisposableEffect(Unit){onDispose{foreground=false;end()}}
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP){foreground=false;if(call!=null)end("Voice stopped while EXWA was in the background.")}
+    LaunchedEffect(allowMicrosoft){
+        if(!allowMicrosoft){
+            if(reading)end("Reading stopped.")
+            reader=null
+            chooseReader=false
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP){foreground=false;if(call!=null || reading)end("Voice stopped while EXWA was in the background.")}
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME){foreground=true}
     BackHandler{end();exit()}
-    val active=call!=null
+    val active=call!=null || reading
+    if(chooseReader && readReply!=null && allowMicrosoft){
+        CloudReaderSettings(reader,true,true,dismiss={chooseReader=false},choose={
+            reader=it
+            chooseReader=false
+            note=""
+            phase=LivePhase.Ready
+        })
+    }
     val accent by animateColorAsState(if(muted)palette.textDim else MaterialTheme.colorScheme.primary,label="Voice accent")
     val scale by animateFloatAsState(if(LocalMotion.current)1f+.13f*energy else 1f,label="Voice level")
     val label=when(phase){
@@ -175,7 +217,7 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
         LivePhase.Hearing->"Listening"
         LivePhase.Thinking->"Thinking"
         LivePhase.Speaking->"Speaking"
-        LivePhase.Ended->"Call ended"
+        LivePhase.Ended->if(readReply==null)"Call ended" else "Read aloud"
     }
     Column(Modifier.fillMaxSize().background(palette.bg).safeDrawingPadding().padding(20.dp),
         horizontalAlignment=Alignment.CenterHorizontally){
@@ -192,7 +234,12 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
                     answering=phase==LivePhase.Speaking)
             }
             Text(label,color=palette.text,style=MaterialTheme.typography.headlineSmall)
-            Text(note.ifBlank{if(!active && readReply!=null)"Only this reply is sent to the voice service. Your microphone stays off." else if(!active)"Starting a call shares microphone audio with the voice service." else transcript},
+            Text(note.ifBlank{when{
+                !active && readReply!=null && reader!=null->"Read aloud sends this reply to Microsoft Azure Speech. Your microphone stays off."
+                !active && readReply!=null->"Only this reply is sent to the voice service. Your microphone stays off."
+                !active->"Starting a call shares microphone audio with the voice service."
+                else->transcript
+            }},
                 Modifier.padding(16.dp),color=palette.textDim,textAlign=TextAlign.Center)
         }
         if(!active && readReply==null && history!=null){
@@ -201,12 +248,19 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
                 Switch(checked=share,onCheckedChange={share=it})
             }
         }
+        if(!active && readReply!=null && allowMicrosoft){
+            TextButton({chooseReader=true}){
+                Icon(Icons.Default.Settings,"Choose reader")
+                Spacer(Modifier.width(8.dp))
+                Text(if(reader==null)"Orubus Voice" else "Microsoft Speech")
+            }
+        }
         if(!active)Button(onClick={
             if(readReply!=null || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)start()
             else permission.launch(Manifest.permission.RECORD_AUDIO)
         },modifier=Modifier.heightIn(min=50.dp)){Text(if(readReply!=null)"Read aloud" else if(phase==LivePhase.Ready)"Start voice call" else "Reconnect")}
         Row(Modifier.fillMaxWidth().padding(vertical=16.dp),horizontalArrangement=Arrangement.SpaceEvenly){
-            if(active){
+            if(active && !reading){
                 if(readReply==null)FilledTonalIconButton({muted=!muted;call?.mute(muted)},Modifier.size(56.dp)){
                     Icon(if(muted)Icons.Default.MicOff else Icons.Default.Mic,if(muted)"Unmute" else "Mute")
                 }
@@ -219,8 +273,32 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
             }
             FilledIconButton({end();exit()},Modifier.size(56.dp),
                 colors=IconButtonDefaults.filledIconButtonColors(containerColor=MaterialTheme.colorScheme.error)){
-                Icon(if(active)Icons.Default.CallEnd else Icons.Default.Close,"Close voice chat")
+                Icon(when{reading->Icons.Default.Stop;active->Icons.Default.CallEnd;else->Icons.Default.Close},
+                    if(readReply!=null)"Close Read aloud" else "Close voice chat")
             }
         }
+    }
+}
+
+private suspend fun readMicrosoftReply(context:android.content.Context,reader:MicrosoftReader,text:String,
+                                       interrupt:()->Unit,playing:(String)->Unit){
+    val audio=context.getSystemService(AudioManager::class.java)
+        ?:throw DocumentSpeechProblem("Audio output is unavailable.")
+    val focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(readingAudio)
+        .setOnAudioFocusChangeListener({if(it<0)interrupt()},android.os.Handler(android.os.Looper.getMainLooper())).build()
+    if(audio.mode!=AudioManager.MODE_NORMAL || audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        throw DocumentSpeechProblem("Audio is in use. Finish the other call first.")
+    try{
+        var index=0
+        while(index<text.length){
+            currentCoroutineContext().ensureActive()
+            val end=readerChunkEnd(text,index)
+            val passage=text.substring(index,end)
+            if(passage.isNotBlank())reader.read(passage,1f,1f,1f){playing(passage)}
+            index=end
+        }
+    }finally{
+        audio.abandonAudioFocusRequest(focus)
     }
 }

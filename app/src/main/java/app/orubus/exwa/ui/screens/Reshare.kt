@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 
 internal data class StatusSeed(val mode:String,val source:Message?=null,val file:File?=null,
-    val uri:Uri?=null,val audio:OpusNote.Clip?=null)
+    val uri:Uri?=null,val audio:OpusNote.Clip?=null,val initialText:String="",val extraUris:List<Uri> = emptyList())
 
 internal fun Message.canReshare(opts:ExwaPrefs.Options,now:Long)=
     kind=="status" && !deleted && !viewOnce && now-ts in 0 until 86400000L &&

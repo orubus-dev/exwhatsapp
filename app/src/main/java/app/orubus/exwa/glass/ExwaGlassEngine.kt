@@ -279,7 +279,7 @@ fun Modifier.exwaLiquidGlass(
                     drawPath(path,shine)
                     drawPath(path,shine,style=Stroke(width=2.dp.toPx()))
                 }
-                drawPath(path, Color.White.copy(alpha = 0.18f), style = Stroke(width = 0.9.dp.toPx()))
+                drawPath(path, Color.White.copy(alpha = 0.055f), style = Stroke(width = 0.6.dp.toPx()))
                 drawContent()
             }
         }
@@ -475,14 +475,15 @@ float4 main(float2 fragCoord) {
     // Fade to zero before the SDF normal changes direction in the center.
     float rim = 1.0 - smoothstep(0.0, min(0.55 * rh, 18.0), max(n_in, 0.0));
     float reflection = mix(1.0, 0.52, smoothstep(0.58, 0.98, glassLight(scene)));
-    float hl = dh * dh * rim * uSpec * reflection;
+    float glint = smoothstep(0.62, 0.99, abs(dh));
+    float hl = dh * dh * rim * uSpec * reflection * glint * mix(0.7, 0.28, uDark);
     // A thin counter-reflection defines edges on light wallpapers.
     col.rgb -= float3((1.0 - uDark) * rim * (0.10 - 0.05 * dh));
     col.rgb += float3(hl * 0.21);
 
     // bright hairline just inside the rim — the glass thickness cue
     float hairDistance = (n_in - 1.6) * 1.1;
-    float hair = exp(-hairDistance * hairDistance) * 0.16 * uSpec;
+    float hair = exp(-hairDistance * hairDistance) * 0.09 * uSpec * glint * mix(1.0, 0.38, uDark);
     col.rgb += float3(hair);
 
     // ---- inner shadow along the top seam (light enters from the top) ------

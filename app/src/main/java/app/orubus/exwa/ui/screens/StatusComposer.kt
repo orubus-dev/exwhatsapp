@@ -87,8 +87,8 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     val gallery=remember{GalleryState()}
     var handedOff by remember{mutableStateOf(false)}
     DisposableEffect(seed){onDispose{if(!handedOff)seed.file?.delete()}}
-    var draft by remember { mutableStateOf(if(seed.mode=="text")seed.source?.body.orEmpty() else "") }
-    var selection by remember{mutableStateOf(listOfNotNull(seed.uri))}
+    var draft by remember { mutableStateOf(if(seed.mode=="text")(seed.source?.body ?: seed.initialText) else "") }
+    var selection by remember{mutableStateOf((listOfNotNull(seed.uri)+seed.extraUris).distinct())}
     var index by remember{mutableIntStateOf(0)}
     var editing by remember{mutableStateOf(seed.uri!=null)}
     val edits=remember{mutableStateMapOf<android.net.Uri,UploadEdit>()}
@@ -96,7 +96,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     var friends by remember{mutableStateOf(false)}
     var editFriends by remember{mutableStateOf(false)}
     var mention by remember{mutableStateOf(false)}
-    val captions=remember{mutableStateMapOf<android.net.Uri,String>().apply{seed.uri?.let{put(it,seed.source?.body.orEmpty())}}}
+    val captions=remember{mutableStateMapOf<android.net.Uri,String>().apply{seed.uri?.let{put(it,(seed.source?.body ?: seed.initialText))}}}
     fun start(items:List<android.net.Uri>){
         if(items.isEmpty())return
         edits.keys.retainAll(items.toSet())
@@ -109,7 +109,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     val attachment=if(editing && mode=="media")selection.getOrNull(index) else null
     val text=when(mode){"media"->attachment?.let{captions[it]}.orEmpty();"voice"->"";else->draft}
     val options=prefs.options.collectAsStateWithLifecycle(initialValue=null).value
-    val enabled=seed.source==null && options?.on("drafts",default=true)==true
+    val enabled=seed.source==null && seed.initialText.isEmpty() && seed.uri==null && options?.on("drafts",default=true)==true
     var ready by remember { mutableStateOf(false) }
     LaunchedEffect(enabled) {
         if(enabled && draft.isEmpty()) draft=prefs.draftStatus.first()

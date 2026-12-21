@@ -200,5 +200,5 @@ internal fun PlaybackStrip(modifier:Modifier,header:Color=LocalPal.current.bg){
     }
 }
 
-internal fun nextSpeed(rate:Float)=when(rate){1f->1.5f;1.5f->2f;2f->3f;else->1f}
+internal fun nextSpeed(rate:Float)=when(rate){1f->1.5f;1.5f->2f;2f->2.5f;2.5f->3f;3f->.5f;else->1f}
 internal fun speedLabel(rate:Float)=rate.toString().removeSuffix(".0")+"×"

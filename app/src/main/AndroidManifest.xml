@@ -22,6 +22,7 @@
 
     <!-- always-on ex engine -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -58,6 +59,14 @@
         android:theme="@style/Theme.Exwa.Starting"
         tools:targetApi="34">
 
+        <activity android:name=".ReceiveShare" android:exported="true" android:noHistory="true" android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <activity android:name=".ui.screens.ClipPlayer" android:exported="false"
             android:supportsPictureInPicture="true" android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
         <activity
@@ -99,9 +108,9 @@
         <receiver android:name=".call.CallActionsReceiver" android:exported="false" />
         <receiver android:name=".call.SecondCallActions" android:process=":account2" android:exported="false" />
         <receiver android:name=".call.ThirdCallActions" android:process=":account3" android:exported="false" />
-        <service android:name=".call.ActiveCallService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="microphone"/>
-        <service android:name=".call.ActiveCallService2" android:exported="false" android:stopWithTask="true" android:process=":account2" android:foregroundServiceType="microphone"/>
-        <service android:name=".call.ActiveCallService3" android:exported="false" android:stopWithTask="true" android:process=":account3" android:foregroundServiceType="microphone"/>
+        <service android:name=".call.ActiveCallService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="microphone|mediaProjection"/>
+        <service android:name=".call.ActiveCallService2" android:exported="false" android:stopWithTask="true" android:process=":account2" android:foregroundServiceType="microphone|mediaProjection"/>
+        <service android:name=".call.ActiveCallService3" android:exported="false" android:stopWithTask="true" android:process=":account3" android:foregroundServiceType="microphone|mediaProjection"/>
         <service android:name=".ui.screens.NotePlayback" android:exported="false" android:foregroundServiceType="mediaPlayback"/>
         <service android:name=".ui.screens.NotePlayback2" android:exported="false" android:process=":account2" android:foregroundServiceType="mediaPlayback"/>
         <service android:name=".ui.screens.NotePlayback3" android:exported="false" android:process=":account3" android:foregroundServiceType="mediaPlayback"/>
