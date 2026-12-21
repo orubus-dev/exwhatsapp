@@ -25,13 +25,14 @@ internal fun AiAccountAccess(prefs: ExwaPrefs, name: String, photo: String, back
         value = withContext(Dispatchers.IO) { Accounts.profiles(ctx) }
     }
     var consent by remember { mutableStateOf<Accounts.Profile?>(null) }
+    var reviewOnly by remember{mutableStateOf(true)}
     var saving by remember { mutableStateOf(false) }
     var activity by remember { mutableIntStateOf(Accounts.slot) }
     fun grant(profile:Accounts.Profile,allow:Boolean) {
         saving = true
         scope.launch {
             try {
-                prefs.setAccountAccess(profile,allow)
+                prefs.setAccountAccess(profile,allow,reviewOnly)
                 activity=profile.number
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { ctx.notice("Couldn’t change access. Check the account link, lock and AI settings.") }
@@ -55,11 +56,18 @@ internal fun AiAccountAccess(prefs: ExwaPrefs, name: String, photo: String, back
                             Column(Modifier.weight(1f).padding(horizontal=10.dp)){
                                 Text(title)
                                 Text("•••• "+profile.last,style=MaterialTheme.typography.bodySmall)
-                                if(state!=null)TextButton(onClick={activity=profile.number}){Text("History")}
+                                if(state!=null){
+                                    if(state.approved)Text(if(state.reviewOnly)"Approval required" else "Uses chat settings",
+                                        style=MaterialTheme.typography.bodySmall)
+                                    TextButton(onClick={activity=profile.number}){Text("History")}
+                                    if(state.approved)TextButton(enabled=!saving,onClick={
+                                        reviewOnly=state.reviewOnly;consent=profile
+                                    }){Text("Reply permissions")}
+                                }
                             }
                             if(state!=null){
                                 Checkbox(checked=state.approved,enabled=!saving && (state.approved || state.enabled),
-                                    onCheckedChange={if(it)consent=profile else grant(profile,false)})
+                                    onCheckedChange={if(it){reviewOnly=true;consent=profile}else grant(profile,false)})
                             }else if(!active)TextButton(onClick={Accounts.switch(ctx,profile.number)}){Text("Switch")}
                         }
                     }
@@ -78,7 +86,15 @@ internal fun AiAccountAccess(prefs: ExwaPrefs, name: String, photo: String, back
     consent?.let { profile ->
         AlertDialog(onDismissRequest={consent=null},
             title={Text("Allow AI replies for •••• "+profile.last+"?")},
-            text={Text("When an exact keyword matches, EXWA sends the saved template to the Orubus server for rewriting and can send the result automatically. Existing rewrite rules will resume. Incoming text stays on this phone.")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("An exact match sends only the saved template to Orubus for rewriting. Incoming message text stays on this phone.")
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(checked=reviewOnly,onCheckedChange={reviewOnly=it})
+                    Text("Require approval for every AI reply")
+                }
+                Text(if(reviewOnly)"Suggestions wait in the chat until you review them."
+                    else "Chat rules can send replies automatically. Existing rules will resume.")
+            }},
             confirmButton={TextButton(onClick={consent=null; grant(profile,true)}){Text("Save and allow")}},
             dismissButton={TextButton(onClick={consent=null}){Text("Cancel")}})
     }

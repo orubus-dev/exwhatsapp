@@ -22,7 +22,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
 @Composable
-internal fun SchedulePanel(refreshLogs: () -> Unit) {
+internal fun SchedulePanel(ledger:WorkflowLedger) {
+    val owner=ledger.owner
     val context = LocalContext.current
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
@@ -33,16 +34,15 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var linked by remember { mutableStateOf(false) }
 
-    suspend fun refresh(manual: String? = null, change: (List<LocalJob>) -> List<LocalJob> = { it }) {
+    suspend fun refresh(manual: String? = null, fire: Boolean = manual == null, change: (List<LocalJob>) -> List<LocalJob> = { it }) {
         if (busy) return
         busy = true
         try {
             linked = withContext(Dispatchers.IO) {
-                Accounts.profiles(app).any { it.number == Accounts.slot && it.linked }
+                Accounts.profiles(app).any { it.number == Accounts.slot && it.linked && it.fingerprint==owner }
             }
             check(linked)
-            jobs = LocalJobs.update(app, change, manual, fire = manual == null)
-            refreshLogs()
+            jobs = LocalJobs.update(app, change, manual, fire = fire,expectedOwner=owner)
             editing = null
             status = ""
         } catch (e: CancellationException) {
@@ -63,15 +63,17 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                 else -> FeatureStore.fmtTime(job.due)
             }
             val details = listOfNotNull(timing, if (job.every == 0) "Once" else "Every ${job.every} min",
-                job.theme.ifEmpty { null }, if(job.recipient.isNotEmpty()) "Scheduled text" else null, if (job.notifyUser) "Reminder" else null).joinToString(" · ")
+                job.theme.ifEmpty { null }, if(job.backup) "Local backup" else null, if(job.recipient.isNotEmpty()) "Scheduled text" else null, if (job.notifyUser) "Reminder" else null).joinToString(" · ")
             FeatureRow(job.title, details + if (job.last.isBlank()) "" else "\n" + job.last)
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton(enabled = !busy, onClick = { editing = job }) { Text("Edit") }
                 if(job.recipient.isEmpty() || job.last.isBlank())TextButton(enabled = !busy, onClick = {
                     scope.launch {
                         refresh { list -> list.map {
-                            if (it.id != job.id) it else it.copy(enabled = !it.enabled,
-                                due = if (!it.enabled) maxOf(it.due, System.currentTimeMillis()+60000) else it.due)
+                            if (it.id != job.id) it else {
+                                check(it==job)
+                                it.copy(enabled=!it.enabled,due=if(!it.enabled)maxOf(it.due,System.currentTimeMillis()+60000)else it.due)
+                            }
                         } }
                     }
                 }) { Text(if (job.enabled) "Pause" else "Resume") }
@@ -80,9 +82,25 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
             }
         }
         if (editing == null) {
+            if(jobs.isNotEmpty())ScheduleCommands(jobs,busy){command->
+                val job=command.job
+                when(command.verb){
+                    "edit"->editing=job
+                    "delete"->removing=job
+                    "run"->scope.launch{refresh(job.id)}
+                    "pause","resume"->scope.launch{
+                        refresh{list->
+                            check(job in list)
+                            list.map{if(it!=job)it else it.copy(enabled=command.verb=="resume",
+                                due=if(command.verb=="resume")maxOf(job.due,System.currentTimeMillis()+60000)else job.due)}
+                        }
+                    }
+                }
+            }
             OutlinedButton(enabled = linked && !busy && jobs.size < 24, onClick = {
                 editing = LocalJob(title = "Reminder", due = System.currentTimeMillis()+3600000)
             }) { Text("New schedule") }
+            BackupPanel(ledger, jobs, busy || !linked) { refresh(fire = false) }
         }
         editing?.let { base ->
             key(base.id) {
@@ -91,6 +109,7 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                 var repeat by remember { mutableStateOf(base.every.toString()) }
                 var theme by remember { mutableStateOf(base.theme) }
                 var alert by remember { mutableStateOf(base.notifyUser) }
+                var backup by remember { mutableStateOf(base.backup) }
                 var recipient by remember { mutableStateOf(base.recipient) }
                 var message by remember { mutableStateOf(base.body) }
                 var sendText by remember { mutableStateOf(recipient.isNotEmpty()) }
@@ -101,8 +120,9 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                     if(sendText) choices=runCatching {
                         val prefs=ExwaPrefs(app)
                         val opts=prefs.options.first()
-                        val hidden=org.json.JSONArray(prefs.vaultChats.first())
-                        val skip=(0 until hidden.length()).map{HistoryReader.base(hidden.getString(it))}.toSet()
+                        val skip=requireNotNull(opts.privateAuthors(prefs.vaultChats.first()){
+                            prefs.localMatches.first()+prefs.phoneAliases.first()
+                        })
                         HistoryReader(app).chats().filter{ c ->
                             !c.localMatch && CallWire.direct(c.id) &&
                                 HistoryReader.base(c.id) !in skip && !opts.concealed(c.id) && !opts.on("private",c.id)
@@ -125,9 +145,11 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                                 status = "Enable the device plugin and open Orubus to review its data notice first."
                                 return@launch
                             }
-                            val prompt = """Plan a local reminder or theme change. Return just JSON with these five fields.
+                            val prompt = """Draft a reminder, theme change or local automation backup. Return only JSON.
                                 title (short string), minutes (integer delay from now, 1 to 525600), repeat (0 once or 15 to 525600 minutes),
-                                theme (empty string, light, dark or system), notify (boolean). No other actions. If unsupported return {}.
+                                theme (empty string, light, dark or system), notify (boolean), backup (boolean, default false).
+                                Backup means reminders, themes and message rules only, at most hourly. No chat or cloud backups.
+                                Return {} for unsupported tasks. No other fields.
                                 Local time is ${java.util.Date()}. Request: $request"""
                             val answer = OrubusPlugin.ask(requireNotNull(context.exwaActivity()), AiTask.Chat, prompt, "", null)
                             val now = System.currentTimeMillis()
@@ -137,6 +159,8 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                             repeat = draft.every.toString()
                             theme = draft.theme
                             alert = draft.notifyUser
+                            // An assistant-generated reminder can never inherit a text recipient.
+                            sendText=false;recipient="";message="";backup=draft.backup;confirmation=null
                             status = ""
                         } catch (e: CancellationException) {
                             throw e
@@ -150,7 +174,7 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                 FeatureInput(delay, { delay = it.take(6) }, "Minutes", true)
                 FeatureToggle("Schedule a text", "One time only · expires one hour after the scheduled time", sendText) {
                     sendText=it
-                    if(it)repeat="0"
+                    if(it){repeat="0";backup=false}
                 }
                 val target=choices?.firstOrNull{it.id==recipient}
                 if(sendText){
@@ -166,7 +190,11 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                     Text("Review delivery in the chat. After queueing, deleting a schedule will not recall the message.",
                         style=MaterialTheme.typography.bodySmall)
                 } else {
-                    Text("Repeat every · 0 for once, otherwise at least 15 minutes")
+                    FeatureToggle("Back up automations", "Save rules, reminders and themes on this phone. Excludes texts, contact rules and chats.", backup) {
+                        backup=it
+                        if(it && (repeat.toIntOrNull() ?: 0) in 1..59)repeat="60"
+                    }
+                    Text("Repeat every · 0 for once, otherwise at least "+(if(backup)"60" else "15")+" minutes")
                     FeatureInput(repeat, { repeat = it.take(6) }, "Minutes", true)
                 }
                 FeatureToggle("Show reminder", "Uses the EXWA system notification channel", alert) { alert = it }
@@ -179,21 +207,43 @@ internal fun SchedulePanel(refreshLogs: () -> Unit) {
                     require(delay.toInt() in 1..525600)
                     base.copy(title = title.trim(), due = System.currentTimeMillis()+delay.toLong()*60000,
                         every = if(sendText)0 else repeat.toInt(), notifyUser = alert, theme = theme, enabled = true, last = "",
-                        recipient = if(sendText)requireNotNull(target).id else "",body = if(sendText)message.trim() else "")
+                        recipient = if(sendText)requireNotNull(target).id else "",body = if(sendText)message.trim() else "",
+                        backup = backup && !sendText)
                 }.getOrNull()
+                val original = remember(base.id) { jobs.singleOrNull { it.id == base.id } }
+                fun save(job: LocalJob) {
+                    scope.launch { refresh { list ->
+                        check(list.singleOrNull { it.id == base.id } == original)
+                        list.filterNot { it.id == base.id } + job
+                    } }
+                }
                 Row {
                     Button(enabled = draft != null && !busy && !planning, onClick = {
                         val approved = draft?.copy(due = System.currentTimeMillis()+delay.toLong()*60000) ?: return@Button
-                        if(sendText)confirmation=approved
-                        else scope.launch { refresh { list -> list.filterNot { it.id == base.id } + approved } }
-                    }) { Text(if(sendText)"Review text" else "Save and enable") }
+                        if(sendText || approved.backup)confirmation=approved else save(approved)
+                    }) { Text(when { sendText -> "Review text"; backup -> "Review backup"; else -> "Save and enable" }) }
                     confirmation?.let { pending ->
-                        AlertDialog(onDismissRequest={confirmation=null},title={Text("Schedule one text?")},
-                            text={Text("To "+target?.name.orEmpty()+"  "+target?.phone.orEmpty()+"\n"+
-                                FeatureStore.fmtTime(pending.due)+"\n\n"+pending.body)},
-                            confirmButton={TextButton(enabled=!busy && pending.recipient==target?.id,onClick={
+                        AlertDialog(onDismissRequest={confirmation=null},
+                            title={Text(if(pending.backup)"Schedule local backup?" else "Schedule one text?")},
+                            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                if(pending.backup){
+                                    Text("Keep three encrypted versions of rules, reminders and themes on this phone. No conversations or scheduled texts.")
+                                    Text(if(pending.every==0)"Once" else "Every ${pending.every} minutes")
+                                } else {
+                                    Text("To "+target?.name.orEmpty()+"  "+target?.phone.orEmpty())
+                                    Text(pending.body)
+                                }
+                                Text(FeatureStore.fmtTime(pending.due))
+                                if(pending.theme.isNotEmpty())Text("Theme · "+pending.theme)
+                                if(pending.notifyUser)Text("Reminder · "+pending.title)
+                            }},
+                            confirmButton={TextButton(enabled=!busy && (pending.backup || pending.recipient==target?.id),onClick={
+                                if(pending.due<=System.currentTimeMillis()){
+                                    confirmation=null;status="That time has passed. Review the new time before scheduling."
+                                    return@TextButton
+                                }
                                 confirmation=null
-                                scope.launch { refresh { list -> list.filterNot{it.id==base.id}+pending } }
+                                save(pending)
                             }){Text("Schedule")}},
                             dismissButton={TextButton(onClick={confirmation=null}){Text("Back")}})
                     }

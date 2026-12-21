@@ -2,6 +2,9 @@ package app.orubus.exwa.data
 
 import kotlinx.coroutines.flow.first
 import app.orubus.exwa.Accounts
+import app.orubus.exwa.features.WorkflowLedger
+import app.orubus.exwa.features.WorkflowVault
+import kotlinx.coroutines.flow.flowOn
 
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -70,6 +73,8 @@ class ExwaPrefs(private val context: Context) {
         val accessPhoto = stringPreferencesKey("ai_access_photo")
         val aiReplies = booleanPreferencesKey("authorize_ai_replies")
         val aiAudit = stringPreferencesKey("ai_reply_events")
+        val aiReviewOnly=booleanPreferencesKey("ai_review_only")
+        val aiGrant=stringPreferencesKey("ai_grant_id")
         val aiEnabled = booleanPreferencesKey("ai_enabled")
         val wallpaper = stringPreferencesKey("wallpaper")
         val localMatches = stringPreferencesKey("local_matches")
@@ -147,6 +152,41 @@ class ExwaPrefs(private val context: Context) {
             .onFailure { e ->
                 CrashNet.log("prefs.write: ${e.javaClass.simpleName}: ${e.message ?: "-"}")
             }
+    }
+
+    private fun owner(data:Preferences):String?{
+        if(data[K.linked]!=true)return null
+        val number=data[K.phone].orEmpty().filter(Char::isDigit)
+        return if(number.length in 1..20)Accounts.hash(number) else null
+    }
+    internal val automationOwner=safeData.map(::owner).distinctUntilChanged()
+    private val vault by lazy{WorkflowVault(context.applicationContext)}
+    private fun ledgerKey(owner:String)=stringPreferencesKey("automation_v1_"+owner)
+    internal val automation=safeData.map{v->owner(v)?.let{it to v[ledgerKey(it)]}}
+        .distinctUntilChanged().map{pair->pair?.let{vault.read(it.first,it.second)}}
+        .flowOn(kotlinx.coroutines.Dispatchers.IO).catch{emit(null)}
+    internal suspend fun updateAutomation(expected:String,category:Pair<String,String>?=null,change:(WorkflowLedger)->WorkflowLedger){
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            context.dataStore.edit{data->
+                check(owner(data)==expected)
+                val key=ledgerKey(expected)
+                val old=vault.read(expected,data[key])
+                val next=change(old)
+                check(next.owner==expected)
+                if(category!=null){
+                    val (chat,label)=category
+                    val options=Options(data[K.options]?:"{}")
+                    check(!options.quiet(chat) && !options.on("previews",chat) && !options.silenced(chat))
+                    check(data[K.appLock]!=true && data[K.hiddenPreviews]!=true)
+                    if(options.get("matchedCategory",chat)!=label){
+                        val json=org.json.JSONObject(data[K.options]?:"{}")
+                        if(label.isBlank())json.remove("$chat|matchedCategory") else json.put("$chat|matchedCategory",label)
+                        data[K.options]=json.toString()
+                    }
+                }
+                if(next!=old)data[key]=vault.write(next)
+            }
+        }
     }
 
     val linked: Flow<Boolean> = safeData.map { it[K.linked] ?: false }
@@ -249,13 +289,72 @@ class ExwaPrefs(private val context: Context) {
         }
     }
 
-    internal suspend fun offerReview(chat:String,id:String,answer:String,ai:Boolean):Boolean{
+    internal suspend fun saveReplyRule(chat:String,keyword:String,answer:String,ai:Boolean,review:Boolean):Boolean{
+        val word=keyword.trim()
+        val text=answer.trim()
+        require(chat.isNotBlank() && '|' !in chat && word.length in 2..64 && text.length in 1..500)
+        require(!word.equals(text,true) && (!ai || word.none(Char::isDigit)))
+        require(!text.startsWith(app.orubus.exwa.call.CallWire.PREFIX) && !text.contains('\u0000'))
+        var requiresReview=review
+        context.dataStore.edit{v->
+            check(owner(v)!=null && (!ai || (v[K.aiEnabled]!=false && v[K.aiReplies]==true)))
+            val options=Options(v[K.options]?:"{}")
+            check(options.on("business",default=true) && !options.concealed(chat))
+            requiresReview=review || (ai && v[K.aiReviewOnly]==true)
+            val data=org.json.JSONObject(v[K.options]?:"{}")
+            data.put("$chat|keyword",word).put("$chat|response",text).put("$chat|respond",true)
+                .put("$chat|reviewReplies",review).put("$chat|autoAi",ai)
+            data.remove("$chat|reviewDraft")
+            data.remove("$chat|replyResult")
+            v[K.options]=data.toString()
+            if(ai)recordAccess(v,if(requiresReview)"Reply rule requires approval" else "Automatic reply rule enabled")
+        }
+        return requiresReview
+    }
+
+    internal data class ReplyPermit(val owner:String,val ai:Boolean,val grant:String,val reviewOnly:Boolean)
+    private fun replyPermit(v:Preferences,ai:Boolean):ReplyPermit? {
+        val current=owner(v)?:return null
+        if(v[K.appLock]==true || v[K.hiddenPreviews]==true)return null
+        if(ai && (v[K.aiEnabled]==false || v[K.aiReplies]!=true))return null
+        return ReplyPermit(current,ai,if(ai)v[K.aiGrant].orEmpty() else "",ai && v[K.aiReviewOnly]==true)
+    }
+    internal suspend fun replyPermit(ai:Boolean)=replyPermit(context.dataStore.data.first(),ai)
+    internal suspend fun reserveReply(permit:ReplyPermit,chat:String,id:String,eligible:(Options)->Boolean):Boolean{
+        require(id.isNotBlank() && chat.isNotBlank())
+        var claimed=false
+        context.dataStore.edit{v->
+            if(replyPermit(v,permit.ai)!=permit)return@edit
+            val options=Options(v[K.options]?:"{}")
+            val now=System.currentTimeMillis()
+            if(!eligible(options) || now-(options.get("lastReply",chat).toLongOrNull()?:0)<600000L ||
+                options.get("lastInbound",chat)==id)return@edit
+            val json=org.json.JSONObject(v[K.options]?:"{}")
+            json.put("$chat|lastInbound",id).put("$chat|lastReply",now)
+            json.remove("$chat|reviewDraft")
+            v[K.options]=json.toString()
+            claimed=true
+        }
+        return claimed
+    }
+    internal suspend fun replyEvent(permit:ReplyPermit,chat:String,id:String,event:String,show:Boolean=true){
+        context.dataStore.edit{v->
+            if(replyPermit(v,permit.ai)!=permit)return@edit
+            val options=Options(v[K.options]?:"{}")
+            if(options.get("lastInbound",chat)!=id)return@edit
+            if(permit.ai)recordAccess(v,event)
+            if(show)v[K.options]=org.json.JSONObject(v[K.options]?:"{}").put("$chat|replyResult",event).toString()
+        }
+    }
+
+    internal suspend fun offerReview(chat:String,id:String,answer:String,permit:ReplyPermit):Boolean{
+        val ai=permit.ai
         require(id.isNotBlank() && answer.length in 1..500)
         var saved=false
         context.dataStore.edit {data->
             val json=org.json.JSONObject(data[K.options]?:"{}")
             val o=Options(json.toString())
-            if(data[K.linked]!=true || !o.on("respond",chat) || !o.on("reviewReplies",chat) ||
+            if(replyPermit(data,ai)!=permit || !o.on("respond",chat) || !(o.on("reviewReplies",chat) || permit.reviewOnly) ||
                 o.concealed(chat) || o.quiet(chat) || o.get("lastInbound",chat)!=id ||
                 o.on("autoAi",chat)!=ai || (ai && (data[K.aiEnabled]==false || data[K.aiReplies]!=true)))return@edit
             val pending=org.json.JSONObject().put("id",id).put("answer",answer).put("ai",ai)
@@ -274,7 +373,8 @@ class ExwaPrefs(private val context: Context) {
             if(raw.isEmpty() || opts.get("reviewDraft",chat)!=raw)return@edit
             val candidate=org.json.JSONObject(raw)
             val ai=candidate.optBoolean("ai")
-            if(accept && data[K.linked]==true && opts.on("respond",chat) && opts.on("reviewReplies",chat) &&
+            if(accept && data[K.linked]==true && opts.on("business",default=true) && opts.on("respond",chat) &&
+                opts.on("autoAi",chat)==ai && (opts.on("reviewReplies",chat) || (ai && data[K.aiReviewOnly]==true)) &&
                 opts.get("lastInbound",chat)==candidate.optString("id") && !opts.quiet(chat) && !opts.concealed(chat) &&
                 System.currentTimeMillis()-candidate.optLong("at") in 0..86_400_000L &&
                 (!ai || (data[K.aiEnabled]!=false && data[K.aiReplies]==true))){
@@ -343,7 +443,7 @@ class ExwaPrefs(private val context: Context) {
         values[K.aiAudit] = (listOf(entry) + values[K.aiAudit].orEmpty().lines()).take(30).joinToString("\n")
     }
     internal data class AccountAccess(val title:String, val photo:String, val approved:Boolean,
-        val enabled:Boolean, val history:List<String>)
+        val enabled:Boolean, val history:List<String>,val reviewOnly:Boolean)
 
     private fun matches(profile:Accounts.Profile, values:Preferences):Boolean =
         profile.linked && values[K.linked]==true && Accounts.hash(values[K.phone].orEmpty())==profile.fingerprint &&
@@ -361,16 +461,18 @@ class ExwaPrefs(private val context: Context) {
 
     internal fun access(profile:Accounts.Profile):Flow<AccountAccess?> = context.storeFor(profile.number).data.map { v ->
         if(!matches(profile,v))null else AccountAccess(v[K.accessName].orEmpty(),v[K.accessPhoto].orEmpty(),
-            v[K.aiReplies]==true,v[K.aiEnabled]!=false,v[K.aiAudit].orEmpty().lines().filter(String::isNotBlank))
+            v[K.aiReplies]==true,v[K.aiEnabled]!=false,v[K.aiAudit].orEmpty().lines().filter(String::isNotBlank),v[K.aiReviewOnly]==true)
     }
 
-    internal suspend fun setAccountAccess(profile:Accounts.Profile,allow:Boolean){
+    internal suspend fun setAccountAccess(profile:Accounts.Profile,allow:Boolean,reviewOnly:Boolean=true){
         context.storeFor(profile.number).edit { v ->
             check(matches(profile,v) && (!allow || v[K.aiEnabled]!=false))
-            if(v[K.aiReplies]!=allow){
+            if(v[K.aiReplies]!=allow || allow && (v[K.aiReviewOnly]==true)!=reviewOnly){
+                v[K.aiGrant]=java.util.UUID.randomUUID().toString()
                 if(!allow)clearReviewSuggestions(v)
                 v[K.aiReplies]=allow
-                recordAccess(v,if(allow)"AI replies authorized" else "Permission revoked")
+                v[K.aiReviewOnly]=allow && reviewOnly
+                recordAccess(v,when{!allow->"Permission revoked";reviewOnly->"AI drafts require approval";else->"AI replies follow chat settings"})
             }
         }
     }
@@ -379,6 +481,8 @@ class ExwaPrefs(private val context: Context) {
         context.dataStore.edit {
             check(!allow || (it[K.linked] == true && it[K.aiEnabled] != false))
             if(!allow)clearReviewSuggestions(it)
+            it[K.aiGrant]=java.util.UUID.randomUUID().toString()
+            it[K.aiReviewOnly]=allow
             it[K.aiReplies] = allow
             recordAccess(it, if (allow) "AI replies authorized" else "Permission revoked")
         }
@@ -401,6 +505,8 @@ class ExwaPrefs(private val context: Context) {
             it[K.aiEnabled] = enabled
             if (!enabled && it[K.aiReplies] == true) {
                 clearReviewSuggestions(it)
+                it[K.aiGrant]=java.util.UUID.randomUUID().toString()
+                it.remove(K.aiReviewOnly)
                 it.remove(K.aiReplies)
                 recordAccess(it,"AI disabled · permission revoked")
             }
@@ -434,9 +540,34 @@ class ExwaPrefs(private val context: Context) {
         val json = runCatching { org.json.JSONObject(prefs[K.phoneAliases] ?: "{}") }.getOrNull()
         json?.keys()?.asSequence()?.associateWith { key -> json.optString(key) }.orEmpty()
     }
+    private fun changeReplyOwner(data:MutablePreferences,phone:String){
+        val old=data[K.phone].orEmpty().filter(Char::isDigit)
+        val next=phone.filter(Char::isDigit)
+        if(old==next)return
+        // Preserve the previous owner's templates privately. A returning owner must
+        // explicitly enable each rule again. Never transfer responders or drafts.
+        val json=org.json.JSONObject(data[K.options]?:"{}")
+        val archive=org.json.JSONObject()
+        val saved=setOf("keyword","response","autoAi","reviewReplies")
+        val transient=setOf("respond","reviewDraft","lastInbound","lastReply","replyResult","matchedCategory")
+        json.keys().asSequence().toList().forEach{key->
+            val field=key.substringAfterLast('|')
+            if(field in saved)archive.put(key,json.get(key))
+            if(field in saved || field in transient)json.remove(key)
+        }
+        if(old.isNotEmpty())data[stringPreferencesKey("reply_templates_"+Accounts.hash(old))]=archive.toString()
+        if(next.isNotEmpty()){
+            val restored=org.json.JSONObject(data[stringPreferencesKey("reply_templates_"+Accounts.hash(next))]?:"{}")
+            restored.keys().asSequence().filter{it.substringAfterLast('|') in saved}.forEach{json.put(it,restored.get(it))}
+        }
+        data[K.options]=json.toString()
+    }
     suspend fun completeLink(phone: String, summary: String, aliases: String = "{}") {
         edit {
             if (it[K.phone] != phone) {
+                changeReplyOwner(it,phone)
+                it[K.aiGrant]=java.util.UUID.randomUUID().toString()
+                it.remove(K.aiReviewOnly)
                 it.remove(K.aiReplies)
                 it.remove(K.aiAudit)
                 it.remove(K.accessName)
@@ -466,12 +597,15 @@ class ExwaPrefs(private val context: Context) {
         edit {
             it[K.linked] = v
             if (!v) {
+                it[K.aiGrant]=java.util.UUID.randomUUID().toString()
+                it.remove(K.aiReviewOnly)
                 it.remove(K.aiReplies)
                 it.remove(K.aiAudit)
                 it.remove(K.accessName)
                 it.remove(K.accessPhoto)
                 it[K.aiEnabled]=false
                 val opts=org.json.JSONObject(it[K.options] ?: "{}")
+                opts.keys().asSequence().filter{it.endsWith("|reviewDraft") || it.endsWith("|respond")}.toList().forEach{key->opts.remove(key)}
                 opts.remove("|guestHistory")
                 opts.remove("|guestContext")
                 opts.put("|business","false")
@@ -484,6 +618,9 @@ class ExwaPrefs(private val context: Context) {
                 it.remove(K.localMatches)
             }
             if (phone.isNotEmpty() && phone!=it[K.phone]) {
+                changeReplyOwner(it,phone)
+                it[K.aiGrant]=java.util.UUID.randomUUID().toString()
+                it.remove(K.aiReviewOnly)
                 it.remove(K.aiReplies)
                 it.remove(K.aiAudit)
                 it.remove(K.accessName)

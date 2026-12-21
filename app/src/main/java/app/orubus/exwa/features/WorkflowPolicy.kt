@@ -23,6 +23,9 @@ internal object WorkflowPolicy {
         return if(from==to)null else from to to
     }
     fun valid(w:FeatureStore.Workflow):Boolean {
+        if(w.id.isBlank() || w.id.length>64 || w.actionArg.isNotEmpty() ||
+            w.steps.size !in 1..3 || w.steps.distinct().size!=w.steps.size ||
+            w.steps.any{it !in actions} || w.steps.count{classification(it)!=null}>1)return false
         if(w.name.isBlank() || w.name.length>60 || w.name.any{it.isISOControl()} ||
             w.condition.length>96 || w.condition.any{it.isISOControl()} || w.action !in actions)return false
         return when(w.trigger){
@@ -47,13 +50,29 @@ internal object WorkflowPolicy {
             else->true
         }
     }
+    fun toggle(w:FeatureStore.Workflow,step:String):FeatureStore.Workflow {
+        require(step in actions)
+        val current=w.steps.filter{it in actions}
+        if(step in current)return w.withSteps(current-step)
+        return w.withSteps(current.filterNot{classification(it)!=null && classification(step)!=null}+step)
+    }
+    fun label(rules:List<FeatureStore.Workflow>):String {
+        val steps=rules.flatMap{it.steps}
+        return listOf("priority","follow-up","document").firstNotNullOfOrNull{if(it in steps)classification(it) else null}.orEmpty()
+    }
     fun now():Int=Calendar.getInstance().run{get(Calendar.HOUR_OF_DAY)*60+get(Calendar.MINUTE)}
     fun draft(text:String):FeatureStore.Workflow{
         require(text.length<=900)
         val data=JSONObject(text.trim().removePrefix("\u0060\u0060\u0060json").removeSuffix("\u0060\u0060\u0060"))
-        require(data.keys().asSequence().toSet()==setOf("name","trigger","condition","action"))
+        val key=if(data.has("actions"))"actions" else "action"
+        require(data.keys().asSequence().toSet()==setOf("name","trigger","condition",key))
+        val steps=if(key=="action")listOf(data.get(key) as String) else {
+            val choices=data.getJSONArray(key)
+            require(choices.length() in 1..3)
+            List(choices.length()){choices.get(it) as String}
+        }
         val w=FeatureStore.Workflow(UUID.randomUUID().toString(),data.get("name") as String,
-            data.get("trigger") as String,data.get("condition") as String,data.get("action") as String,"",false)
+            data.get("trigger") as String,data.get("condition") as String,steps.first(),"",false,steps.drop(1))
         require(w.trigger!="contact" && valid(w))
         return w
     }

@@ -116,6 +116,7 @@ object NotificationEngine {
                 val rawId = data.optString("id")
                 if (rawId.isBlank() || data.optBoolean("fromMe")) return
                 if (call && rtc==null && !data.optBoolean("ringing")) {
+                    CallInbox.native(ctx,data)
                     ctx.getSystemService(NotificationManager::class.java)?.cancel(Accounts.scoped("call-$rawId"),2)
                     return
                 }
@@ -172,7 +173,7 @@ object NotificationEngine {
                     }
                     val subject=if(!hidePreview && isGroup)names[chatId] else null
                     if (call) {
-                        if(rtc!=null && !options.on("calls",default=true))return
+                        if(!options.on("calls",default=true))return
                         val video=rtc?.video ?: data.optBoolean("video")
                         if(options.on("silentUnknown")) {
                             val number=app.orubus.exwa.data.HistoryReader.number(chatId) ?:
@@ -187,6 +188,14 @@ object NotificationEngine {
                                 if(video)"Incoming EXWA video call" else "Incoming EXWA voice call","calls",
                                 icon=R.drawable.ic_exwa_chat,incoming=rtc.id,allowDecline=!prefs.appLock.first(),
                                 expires=data.optLong("ts")+75000L)
+                            return
+                        }
+                        if(data.optBoolean("native")){
+                            val handle=CallInbox.native(ctx,data) ?: return
+                            val medium=if(video)"Incoming video call" else "Incoming voice call"
+                            post(ctx,"rtc-"+handle,alertName.ifBlank{medium},medium,"calls",
+                                icon=R.drawable.ic_exwa_chat,incoming=handle,allowDecline=!prefs.appLock.first(),
+                                expires=System.currentTimeMillis()+75000L)
                             return
                         }
                         post(ctx,id,if(alertName.isNotBlank())alertName else if (video) "Incoming video call" else "Incoming voice call",
@@ -211,31 +220,10 @@ object NotificationEngine {
                         catch(e:kotlinx.coroutines.CancellationException){throw e}
                         catch(_:Exception){prefs.option("replyResult","Reply unconfirmed",chatId)}
                     }
-                    // automation evaluation (notify/log actions run here)
-                    runCatching {
-                        val st = app.orubus.exwa.features.FeatureStore(ctx)
-                        val policy=app.orubus.exwa.features.WorkflowPolicy
-                        if(options.quiet(chatId))return
-                        val hits = st.evaluate(st.workflows(), chatId, body,kind)
-                        val label=hits.mapNotNull{policy.classification(it.first.action)}.firstOrNull().orEmpty()
-                        if(label!=options.get("matchedCategory",chatId))prefs.saveOption("matchedCategory",label,chatId)
-                        for ((wf, _) in hits){
-                            val ok = when (wf.action) {
-                                "notify" -> {
-                                    post(
-                                        ctx, id = "wf-"+wf.id,
-                                        title = "Workflow · ${wf.name}",
-                                        text = "A new message matched this rule",
-                                        channel = CH_SYSTEM
-                                    )
-                                    true
-                                }
-                                "log" -> true
-                                else -> policy.classification(wf.action)==label
-                            }
-                            st.logRun(wf.name, ok, wf.action)
-                        }
-                    }
+                    if(!options.quiet(chatId))try{
+                        runMessageRules(ctx,prefs,chatId,body,kind)
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){android.util.Log.w("Workflow","Could not evaluate local rules")}
                 }
             }
         }

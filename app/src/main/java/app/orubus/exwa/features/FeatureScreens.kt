@@ -437,22 +437,27 @@ fun ContactPrivacyScreen(store: FeatureStore, onBack: () -> Unit) {
 @Composable
 fun DashboardScreen(store: FeatureStore, onBack: () -> Unit) {
     val stats = remember { mutableStateOf(JSONObject()) }
-    LaunchedEffect(Unit) { stats.value = store.dashboardJson() }
+    val context = LocalContext.current
+    val prefs = remember(context) { ExwaPrefs(context) }
+    val ledger by prefs.automation.collectAsStateWithLifecycle(initialValue = null)
+    LaunchedEffect(store) {
+        stats.value = withContext(Dispatchers.IO) { store.dashboardJson() }
+    }
     val d = stats.value
     FeatureScreen("Privacy activity dashboard", onBack) {
         spModifier()
         val rows = listOf(
             "Reminders pending" to d.optInt("remindersPending", 0),
             "Reminders completed" to d.optInt("remindersDone", 0),
-            "Active workflows" to d.optInt("workflows", 0),
-            "Automation runs (24h)" to d.optInt("runsToday", 0),
+            "Active workflows" to ledger?.rules?.count { it.enabled },
+            "Automation runs (24h)" to ledger?.recentRuns(System.currentTimeMillis()),
             "Privacy profiles" to d.optInt("profiles", 0),
             "Blocked numbers" to d.optInt("blockedNumbers", 0),
             "Conversation notes" to d.optInt("notes", 0),
             "Labels" to d.optInt("labels", 0),
         )
         rows.forEach { (k, v) ->
-            FeatureRow(k, "") { Text("$v", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
+            FeatureRow(k, "") { Text(v?.toString() ?: "—", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
             spModifier()
         }
         Spacer(Modifier.height(30.dp))
@@ -979,11 +984,16 @@ fun DuplicatesScreen(onBack: () -> Unit) {
 
 @Composable
 fun AutomationScreen(store: FeatureStore, prefs: ExwaPrefs, onBack: () -> Unit) {
-    val logs = remember { mutableStateOf(store.logs()) }
+    val ledger by prefs.automation.collectAsStateWithLifecycle(initialValue=null)
+    val logs=ledger?.runs.orEmpty()
+    val scope=rememberCoroutineScope()
     val focusUntil by prefs.focusUntil.collectAsStateWithLifecycle(initialValue = 0L)
     FeatureScreen("Automations", onBack) {
-        SchedulePanel { logs.value = store.logs() }
-        RuleEditor(store,prefs)
+        ledger?.let{current->androidx.compose.runtime.key(current.owner){
+            SchedulePanel(current)
+            RuleEditor(store,prefs,current)
+        }}
+            ?:Text("Link this account and unlock the phone to access message rules.")
         spModifier()
         // focus session
         val inFocus = focusUntil > System.currentTimeMillis()
@@ -991,7 +1001,7 @@ fun AutomationScreen(store: FeatureStore, prefs: ExwaPrefs, onBack: () -> Unit) 
             GlassSwitch(
                 checked = inFocus,
                 onCheckedChange = { on ->
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    scope.launch {
                         prefs.setFocusUntil(if (on) System.currentTimeMillis() + 60 * 60_000L else 0L)
                     }
                 }
@@ -1000,10 +1010,10 @@ fun AutomationScreen(store: FeatureStore, prefs: ExwaPrefs, onBack: () -> Unit) 
         spModifier()
         Text("Execution log", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onBackground)
         spModifier()
-        if (logs.value.isEmpty()) {
-            Text("No runs yet — workflows log every evaluation here.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (logs.isEmpty()) {
+            Text("No activity yet.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        logs.value.take(30).forEach { l ->
+        logs.take(30).forEach { l ->
             FeatureRow(
                 l.workflow,
                 "${FeatureStore.fmtTime(l.atMs)} · " + (if (l.ok) "ok" else "failed") + (if (l.detail.isNotBlank()) " · ${l.detail}" else "")

@@ -170,7 +170,7 @@ class FeatureStore(context: Context) {
     }
 
     internal fun jobs(owner: String): List<LocalJob> {
-        val data = JSONObject(prefs.getString("timedJobs", "{}") ?: "{}")
+        val data = JSONObject(prefs.getString("timedJobs-"+owner,null) ?: prefs.getString("timedJobs", "{}") ?: "{}")
         if (data.optString("owner") != owner) return emptyList()
         val arr = data.getJSONArray("jobs")
         return List(arr.length()) { LocalJob.decode(arr.getJSONObject(it)) }
@@ -181,7 +181,21 @@ class FeatureStore(context: Context) {
         val arr = JSONArray()
         jobs.forEach { arr.put(it.encode()) }
         val data = JSONObject().put("owner", owner).put("jobs", arr)
-        check(prefs.edit().putString("timedJobs", data.toString()).commit())
+        check(prefs.edit().putString("timedJobs-"+owner, data.toString()).commit())
+    }
+
+    internal fun backups(owner: String): List<AutomationBackup> {
+        require(owner.isNotBlank())
+        val list = JSONArray(prefs.getString("automationBackups-"+owner, null) ?: "[]")
+        require(list.length() <= 3)
+        return List(list.length()) { AutomationBackup.decode(owner, list.getJSONObject(it)) }
+    }
+
+    internal fun saveBackups(owner: String, backups: List<AutomationBackup>) {
+        require(owner.isNotBlank() && backups.size <= 3 && backups.all { it.ledger.owner == owner })
+        val list = JSONArray()
+        backups.forEach { list.put(it.encode()) }
+        check(prefs.edit().putString("automationBackups-"+owner, list.toString()).commit())
     }
 
     // ---------------- automation ----------------
@@ -190,48 +204,20 @@ class FeatureStore(context: Context) {
         val name: String,
         val trigger: String,   // message | keyword | contact | schedule
         val condition: String, // keyword / contact jid / clock window
-        val action: String,    // notify | log | autoReply
+        val action: String,
         val actionArg: String,
-        val enabled: Boolean
-    )
+        val enabled: Boolean,
+        val additional: List<String> = emptyList()
+    ) {
+        val steps get()=listOf(action)+additional
+        fun withSteps(steps:List<String>)=copy(action=steps.firstOrNull().orEmpty(),additional=steps.drop(1))
+    }
 
     data class RunLog(val id: String, val workflow: String, val atMs: Long, val ok: Boolean, val detail: String)
 
-    fun workflows(): List<Workflow> = parseList("workflows") {
-        Workflow(
-            it.optString("id"), it.optString("name"), it.optString("trigger"),
-            it.optString("condition"), it.optString("action"), it.optString("arg"),
-            it.optBoolean("enabled")
-        )
-    }
-
-    fun saveWorkflows(list: List<Workflow>) {
-        saveList("workflows", list) {
-            JSONObject().put("id", it.id).put("name", it.name).put("trigger", it.trigger)
-                .put("condition", it.condition).put("action", it.action)
-                .put("arg", it.actionArg).put("enabled", it.enabled)
-        }
-    }
-
-    fun logs(): List<RunLog> = parseList("runlogs") {
-        RunLog(it.optString("id"), it.optString("wf"), it.optLong("at"), it.optBoolean("ok"), it.optString("detail"))
-    }
-
-    fun logRun(workflow: String, ok: Boolean, detail: String) = synchronized(logLock) {
-        val list = logs().toMutableList()
-        list.add(0, RunLog("L-${System.currentTimeMillis()}", workflow, System.currentTimeMillis(), ok, detail))
-        saveList("runlogs", list.take(200)) {
-            JSONObject().put("id", it.id).put("wf", it.workflow).put("at", it.atMs)
-                .put("ok", it.ok).put("detail", it.detail)
-        }
-    }
-
-    /** Evaluate the workflows against an incoming message; returns actions. */
-    fun evaluate(workflows:List<Workflow>,chatId:String,body:String,kind:String="text"):List<Pair<Workflow,Boolean>>{
-        val time=WorkflowPolicy.now()
-        return workflows.asSequence().take(48).filter{WorkflowPolicy.matches(it,chatId,body,kind,time)}
-            .map{it to true}.toList()
-    }
+    // Legacy rules/logs have no authenticated owner. Preserve their encrypted bytes
+    // but never execute or display them on a subsequently linked account.
+    internal fun hasUnboundRules()=prefs.getString("workflows","[]")!="[]"
 
     // ---------------- scheduled privacy profiles ----------------
     data class PrivacyProfile(val id: String, val name: String, val fromMin: Int, val toMin: Int,
@@ -297,12 +283,9 @@ class FeatureStore(context: Context) {
 
     // ---------------- privacy dashboard counters ----------------
     fun dashboardJson(): JSONObject {
-        val now = System.currentTimeMillis()
         return JSONObject()
             .put("remindersPending", reminders().count { !it.done })
             .put("remindersDone", reminders().count { it.done })
-            .put("workflows", workflows().count { it.enabled })
-            .put("runsToday", logs().count { it.atMs > now - 24 * 3600_000L })
             .put("profiles", profiles().size)
             .put("blockedNumbers", blockedNumbers().size)
             .put("notes", allNotes().size)
@@ -381,7 +364,6 @@ class FeatureStore(context: Context) {
     }
 
     companion object {
-        private val logLock=Any()
         fun fmtTime(ms: Long): String =
             SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(java.util.Date(ms))
 
