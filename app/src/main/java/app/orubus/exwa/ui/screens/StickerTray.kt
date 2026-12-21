@@ -215,7 +215,7 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
                 Box(Modifier.size(160.dp).align(Alignment.Center),contentAlignment=Alignment.Center){
                     if(failed)Text("Sticker unavailable")
                     else if(bytes==null)CircularProgressIndicator()
-                    else coil.compose.AsyncImage(bytes,"Sticker preview",Modifier.fillMaxSize())
+                    else StickerPreview(bytes,Modifier.fillMaxSize())
                 }
             }
             Text(pack.ifBlank{if(m.fromMe)"My stickers" else "Incoming"},Modifier.fillMaxWidth().padding(vertical=16.dp),

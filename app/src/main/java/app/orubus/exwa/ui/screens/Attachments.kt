@@ -240,7 +240,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                     if(!original && !busy)key(current){UploadStudio(current,typeNow.startsWith("video/"),edits[current]?:UploadEdit(),
-                        {edits[current]=it},{tools=it})}
+                        {edits[current]=it},{tools=it},caption=note)}
                     else if(busy)CircularProgressIndicator()
                     else if(typeNow.startsWith("image/"))coil.compose.AsyncImage(current,"Photo preview",Modifier.fillMaxSize(),
                         contentScale=androidx.compose.ui.layout.ContentScale.Fit)
@@ -513,7 +513,7 @@ internal fun <T> mediaOrder(items:List<T>):Map<T,Int> =
     items.withIndex().associate{it.value to it.index+1}
 
 @Composable
-private fun SelectionThumbnail(uri:Uri){
+internal fun SelectionThumbnail(uri:Uri){
     val ctx=LocalContext.current
     key(uri){
         val preview by produceState<Any?>(null,uri){

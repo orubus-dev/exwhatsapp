@@ -276,18 +276,14 @@ private fun ChatOptions(chat:String,prefs:ExwaPrefs,o:ExwaPrefs.Options,section:
         GlassRow("Orubus rewrite","Orubus receives this template. AI can make mistakes. No incoming text is uploaded.",ai){ai=it}
         GlassRow("Review before sending","Show one suggestion in this chat for up to 24 hours. You choose whether to send it.",review){review=it}
         Text(if(review)"Exact matches produce a draft. Nothing sends automatically."
-            else "Saving enables automatic replies for exact matches, at most once every ten minutes. Ghost mode and private reads pause replies.")
+            else "This rule allows automatic replies at most once every ten minutes. Account approval settings still apply. Ghost mode and private reads pause replies.")
         val valid=word.trim().length>=2 && answer.isNotBlank() && !answer.trim().equals(word.trim(),true) && (!ai || word.none{it.isDigit()})
         TextButton(enabled=valid,onClick={scope.launch{
-            if(ai && (!prefs.aiEnabled.first() || !prefs.aiReplies.first())){ctx.notice("Authorize this account in Settings → AI account access first.");return@launch}
-            prefs.option("respond",false,chat)
-            prefs.option("keyword",word.trim(),chat)
-            prefs.option("response",answer.trim(),chat)
-            prefs.saveOption("reviewDraft","",chat)
-            prefs.saveOption("reviewReplies",review.toString(),chat)
-            prefs.option("autoAi",ai,chat)
-            prefs.option("respond",true,chat)
-            ctx.notice("Reply rule enabled")
+            try{
+                val approval=prefs.saveReplyRule(chat,word,answer,ai,review)
+                ctx.notice(if(approval)"Reply rule saved · approval required" else "Automatic reply enabled")
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){ctx.notice(if(ai)"Check your AI account access and reply template." else "Couldn’t save this rule. Check the account and template.")}
         }}){Text("Save and enable")}
         if(o.get("keyword",chat).isNotBlank()) OptionRow(prefs,"respond","Saved rule",o.get("replyResult",chat),chat=chat)
     }

@@ -32,6 +32,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
 
 // Decode upright from RAM without writing the user's one-use media to a cache.
 internal fun decodeProtectedPhoto(bytes:ByteArray):android.graphics.Bitmap {
@@ -174,17 +175,21 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,opened:()->Unit){
 private fun ProtectedPicture(bitmap:android.graphics.Bitmap){
     var zoom by remember(bitmap){mutableFloatStateOf(1f)}
     var offset by remember(bitmap){mutableStateOf(Offset.Zero)}
-    Box(Modifier.fillMaxSize().clipToBounds().pointerInput(bitmap){
-        detectTapGestures(onDoubleTap={
+    val ratio=bitmap.width.toFloat()/bitmap.height
+    fun bounded(p:Offset,size:androidx.compose.ui.unit.IntSize)=
+        clampPhotoPan(p,size.width.toFloat(),size.height.toFloat(),ratio,zoom)
+    Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged{offset=bounded(offset,it)}.pointerInput(bitmap){
+        detectTapGestures(onDoubleTap={point->
             zoom=if(zoom>1f)1f else 2.5f
-            offset=Offset.Zero
+            val center=Offset(size.width/2f,size.height/2f)
+            offset=bounded((center-point)*(zoom-1f),size)
         })
     }.pointerInput(bitmap){
-        detectTransformGestures { _,pan,factor,_ ->
+        detectTransformGestures { point,pan,factor,_ ->
+            val old=zoom
             zoom=(zoom*factor).coerceIn(1f,4f)
-            val width=size.width*(zoom-1f)/2
-            val height=size.height*(zoom-1f)/2
-            offset=Offset((offset.x+pan.x).coerceIn(-width,width),(offset.y+pan.y).coerceIn(-height,height))
+            val focus=point-Offset(size.width/2f,size.height/2f)
+            offset=bounded(focus+(offset-focus)*(zoom/old)+pan,size)
         }
     }){
         Image(bitmap.asImageBitmap(),"View once photo",Modifier.fillMaxSize().graphicsLayer {

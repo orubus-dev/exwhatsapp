@@ -99,6 +99,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     fun start(items:List<android.net.Uri>){
         if(items.isEmpty())return
         edits.keys.retainAll(items.toSet())
+        captions.keys.retainAll(items.toSet())
         selection=items.distinct()
         index=0
         editing=true
@@ -309,7 +310,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
                     val uri=requireNotNull(attachment)
                     val video=remember(uri){runCatching{context.contentResolver.getType(uri)?.startsWith("video")==true}.getOrDefault(false)}
                     key(uri){
-                        UploadStudio(uri,video,edits[uri]?:UploadEdit(),{edits[uri]=it},{tools=it},::returnToGrid){
+                        UploadStudio(uri,video,edits[uri]?:UploadEdit(),{edits[uri]=it},{tools=it},::returnToGrid,caption=text){
                             var menu by remember{mutableStateOf(false)}
                             Box{
                                 IconButton(onClick={menu=true},modifier=Modifier.size(40.dp)){
@@ -342,12 +343,22 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
                 else->StatusEntry(text,false){draft=it;result=null}
             }
         }
-        if(!tools && media && attachment!=null && selection.size>1)Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            selection.forEachIndexed{i,uri->
-                Box(Modifier.size(46.dp).clip(RoundedCornerShape(11.dp)).background(if(index==i)green else Color(0xff303033))
-                    .clickable{index=i},contentAlignment=Alignment.Center){
-                    Text((i+1).toString(),fontWeight=FontWeight.Bold,color=if(index==i)Color.Black else Color.White)
+        if(!tools && media && attachment!=null && selection.size>1){
+            val thumbnails=androidx.compose.foundation.lazy.rememberLazyListState()
+            LaunchedEffect(index,selection.size){
+                if(thumbnails.layoutInfo.visibleItemsInfo.none{it.index==index})thumbnails.scrollToItem(index)
+            }
+            androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth(),state=thumbnails,
+                contentPadding=PaddingValues(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items(selection.size,key={selection[it].toString()}){i->
+                    val uri=selection[i]
+                    Box(Modifier.size(48.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xff303033))
+                        .then(if(index==i)Modifier.border(2.dp,green,RoundedCornerShape(11.dp)) else Modifier)
+                        .clickable{index=i},contentAlignment=Alignment.BottomEnd){
+                        SelectionThumbnail(uri)
+                        Text((i+1).toString(),Modifier.padding(3.dp).background(if(index==i)green else Color.Black.copy(.78f),CircleShape)
+                            .padding(horizontal=5.dp),fontSize=12.sp,fontWeight=FontWeight.Bold,color=if(index==i)Color.Black else Color.White)
+                    }
                 }
             }
         }

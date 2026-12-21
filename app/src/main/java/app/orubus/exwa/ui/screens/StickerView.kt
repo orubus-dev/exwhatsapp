@@ -206,7 +206,7 @@ internal object StickerMedia {
         }
     }
 
-    private fun decode(ctx: Context, bytes: ByteArray): Drawable {
+    internal fun decode(ctx: Context, bytes: ByteArray): Drawable {
         require(bytes.size in 12..MAX)
         if (Build.VERSION.SDK_INT >= 28) {
             return ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { d,meta,_ ->
@@ -308,4 +308,27 @@ internal fun StickerView(message: Message) {
             else -> CircularProgressIndicator(Modifier.size(22.dp),strokeWidth=2.dp)
         }
     }
+}
+
+@Composable
+internal fun StickerPreview(bytes:ByteArray?,modifier:Modifier){
+    if(bytes==null)return
+    if(!AnimatedSticker.animated(bytes) || Build.VERSION.SDK_INT<28){
+        coil.compose.AsyncImage(bytes,"Sticker preview",modifier)
+        return
+    }
+    val ctx=LocalContext.current
+    val drawable by produceState<Drawable?>(null,bytes){
+        value=withContext(Dispatchers.Default){runCatching{StickerMedia.decode(ctx,bytes)}.getOrNull()}
+    }
+    val current=drawable
+    val motion=app.orubus.exwa.features.LocalMotion.current
+    androidx.lifecycle.compose.LifecycleStartEffect(current,motion){
+        if(motion)(current as? Animatable)?.start()
+        onStopOrDispose{(current as? Animatable)?.stop()}
+    }
+    AndroidView(factory={ImageView(it).apply{
+        contentDescription="Animated sticker preview"
+        scaleType=ImageView.ScaleType.FIT_CENTER
+    }},update={it.setImageDrawable(current)},modifier=modifier)
 }

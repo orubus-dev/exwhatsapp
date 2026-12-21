@@ -176,7 +176,7 @@ internal fun makeSticker(bytes:ByteArray,video:Boolean,rotate:Int,mirror:Boolean
 }
 
 @Suppress("DEPRECATION")
-private fun encodeSticker(bitmap:Bitmap,rotate:Int=0,mirror:Boolean=false):ByteArray{
+internal fun encodeSticker(bitmap:Bitmap,rotate:Int=0,mirror:Boolean=false):ByteArray{
     val dest=Bitmap.createBitmap(512,512,Bitmap.Config.ARGB_8888)
     try{
         val canvas=Canvas(dest)
@@ -207,9 +207,34 @@ internal fun StickerEditor(m:Message,initial:ByteArray?=null,close:()->Unit){
         value=withContext(Dispatchers.Default){runCatching{stickerSource(bytes)}.getOrNull()}
         if(value==null)error=true
     }
+    var askStill by remember(m.id){mutableStateOf(false)}
+    val animation=remember(data){AnimatedSticker.animated(data)}
     if(preview==null){
         val input=frame
         val original=data
+        fun render(still:Boolean){
+            if(input==null || original==null || busy)return
+            val draft=edit
+            busy=true
+            scope.launch{
+                try{
+                    preview=withContext(Dispatchers.Default){
+                        when{
+                            animation && !still->AnimatedSticker.edit(original,draft)
+                            m.kind=="sticker" && !draft.changed->original
+                            else->{
+                                val rendered=applyPhoto(input,draft)
+                                try{encodeSticker(rendered)}finally{rendered.recycle()}
+                            }
+                        }
+                    }
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){
+                    if(animation && !still)askStill=true
+                    else ctx.notice("Couldn’t preview the sticker. Your edits are still here.")
+                }finally{busy=false}
+            }
+        }
         Dialog(onDismissRequest={if(!busy)close()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
             Column(Modifier.fillMaxSize().background(UiColor.Black).safeDrawingPadding().imePadding()){
                 Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
@@ -224,29 +249,20 @@ internal fun StickerEditor(m:Message,initial:ByteArray?=null,close:()->Unit){
                 }
                 if(!immersive)Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
                     TextButton(enabled=!busy,onClick=close){Text("Cancel",color=UiColor.White)}
-                    Text(when(m.kind){
-                        "video"->"First frame"
-                        "sticker"->if(edit.changed)"Still sticker" else "Sticker"
+                    Text(when{
+                        m.kind=="video"->"First frame"
+                        animation->"Animated sticker"
+                        m.kind=="sticker"->"Sticker"
                         else->"New sticker"
                     },Modifier.weight(1f),color=UiColor.White,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                    Button(enabled=!busy && input!=null && original!=null,onClick={
-                        if(input==null || original==null || busy)return@Button
-                        val draft=edit
-                        busy=true
-                        scope.launch{
-                            try{
-                                // Keep animated WebP data intact unless the user edits a still frame.
-                                preview=if(m.kind=="sticker" && !draft.changed)original else withContext(Dispatchers.Default){
-                                    val rendered=applyPhoto(input,draft)
-                                    try{encodeSticker(rendered)}finally{rendered.recycle()}
-                                }
-                            }catch(e:CancellationException){throw e}
-                            catch(_:Exception){ctx.notice("Couldn’t preview the sticker. Your edits are still here.")}
-                            finally{busy=false}
-                        }
-                    }){Text("Preview")}
+                    Button(enabled=!busy && input!=null && original!=null,onClick={render(false)}){Text("Preview")}
                 }
             }
+            if(askStill)AlertDialog(onDismissRequest={askStill=false},
+                title={Text("Create a still copy?")},
+                text={Text("This animation couldn’t be edited within the device’s limits. You can save your edits on the first frame. The original animation stays unchanged.")},
+                confirmButton={TextButton({askStill=false;render(true)}){Text("Preview still")}},
+                dismissButton={TextButton({askStill=false}){Text("Keep editing")}})
         }
         return
     }
@@ -270,7 +286,8 @@ internal fun StickerEditor(m:Message,initial:ByteArray?=null,close:()->Unit){
     }
     AlertDialog(onDismissRequest={if(!busy)preview=null},title={Text(if(saved==true)"In My stickers" else if(m.kind=="video")"Sticker from first frame" else "Save sticker")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally){
-            coil.compose.AsyncImage(preview,"Sticker preview",Modifier.size(192.dp))
+            StickerPreview(preview,Modifier.size(192.dp))
+            if(animation)Text(if(AnimatedSticker.animated(preview))"Animated sticker" else "Still copy")
             TextButton(enabled=preview!=null && !busy,onClick={export.launch("sticker-"+System.currentTimeMillis()+".webp")}){Text("Save to device")}
         }
     },confirmButton={TextButton(enabled=preview!=null && saved==false && !busy,onClick={

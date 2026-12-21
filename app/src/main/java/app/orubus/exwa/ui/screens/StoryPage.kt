@@ -459,7 +459,7 @@ private fun Modifier.storyShade(media:Boolean,top:Boolean):Modifier{
 }
 
 @Composable
-private fun StoryCaption(text:String,scroll:ScrollState,pause:()->Unit){
+internal fun StoryCaption(text:String,scroll:ScrollState,pause:()->Unit){
     var expanded by remember(text){mutableStateOf(false)}
     val density=androidx.compose.ui.platform.LocalDensity.current
     val measure=androidx.compose.ui.text.rememberTextMeasurer()

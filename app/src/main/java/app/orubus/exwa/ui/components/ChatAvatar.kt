@@ -27,7 +27,9 @@ internal class Portraits {
     suspend fun preview(id: String,full:Boolean=false): String? = slots.withPermit {
         val eventName=if(full)"profile.image" else "profile.preview"
         val cacheKey=if(full)"full:"+id else id
-        cached(cacheKey)?.let { return@withPermit it.second }
+        // Full-size actions require a fresh server-authorized URL. The list
+        // thumbnail cache remains independent and never enables exporting.
+        if(!full)cached(cacheKey)?.let { return@withPermit it.second }
         val url = withTimeoutOrNull(10000) {
             coroutineScope {
                 val response = async(start = CoroutineStart.UNDISPATCHED) {
@@ -43,7 +45,7 @@ internal class Portraits {
             }
         }
         val lifetime = if (url == null) 60000L else 600000L
-        recent.put(cacheKey, (android.os.SystemClock.elapsedRealtime() + lifetime) to url)
+        if(!full)recent.put(cacheKey, (android.os.SystemClock.elapsedRealtime() + lifetime) to url)
         url
     }
 }

@@ -146,14 +146,21 @@ internal fun NewConversation(chats:List<Chat>, options:ExwaPrefs.Options,close:(
         loaded=true
     }
     fun available(id:String)=protected!=null && HistoryReader.base(id) !in protected.orEmpty() && !options.concealed(id)
-    val entries=remember(people,chats,query,options,protected) {
+    val directory=remember(people,chats,options,protected) {
+        (chats.map { Triple(it.id,it.name,it.phone.orEmpty()) }+
+            people.map {Triple(it.jid,it.name,it.number)}).filter {available(it.first)}
+            .distinctBy{it.first}.distinctBy{it.third.ifBlank{it.first}}.sortedBy {it.second.lowercase()}
+    }
+    val entries=remember(directory,query){
         val term=query.trim()
         val digits=query.filter(Char::isDigit)
-        (chats.map { Triple(it.id,it.name,it.phone.orEmpty()) }+
-            people.map {Triple(it.jid,it.name,it.number)}).filter {
-                available(it.first) && (it.second.contains(term,true) ||
-                    (digits.isNotEmpty() && it.third.filter(Char::isDigit).contains(digits)))
-            }.distinctBy{it.first}.distinctBy{it.third.ifBlank{it.first}}.sortedBy {it.second.lowercase()}
+        directory.filter{it.second.contains(term,true) ||
+            (digits.isNotEmpty() && it.third.filter(Char::isDigit).contains(digits))}
+    }
+    var space by rememberSaveable{mutableStateOf<Space?>(null)}
+    space?.let{type->
+        CreateSpace(type,directory,loaded && protected!=null,{space=null},open)
+        return
     }
     var creating by rememberSaveable{mutableStateOf(false)}
     fun destination(number:String,alias:String?):String? {
@@ -190,6 +197,7 @@ internal fun NewConversation(chats:List<Chat>, options:ExwaPrefs.Options,close:(
                         Spacer(Modifier.width(12.dp))
                         Text("New contact")
                     }
+                    if(query.isBlank())SpaceActions{space=it}
                 }
                 if(allowDirect) item(key="new:$number"){
                     val numberToCheck=requireNotNull(number)
@@ -382,7 +390,7 @@ internal fun ExpandableAvatar(chat:Chat,size:Dp,enabled:Boolean=true,visibility:
     if(!expanded)return
     val ctx=LocalContext.current
     val portraits=LocalPortraits.current
-    var big by remember(chat.id){mutableStateOf<String?>(null)}
+    var big by remember(chat.id,chat.customPhoto){mutableStateOf<String?>(null)}
     var finished by remember(chat.id){mutableStateOf(false)}
     LaunchedEffect(chat.id,chat.customPhoto){
         if(!chat.customPhoto && portraits!=null && CoreBus.connected){
@@ -405,6 +413,8 @@ internal fun ExpandableAvatar(chat:Chat,size:Dp,enabled:Boolean=true,visibility:
         Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
             listOf(Color(0xff1f2934),Color(0xff10151c),Color(0xff19222b)))).safeDrawingPadding()){
             val source=big ?: thumb
+            val authorized=remember(big,source,chat.customPhoto){shareablePortrait(big,source,chat.customPhoto)}
+            var pixels by remember(chat.id,source,authorized){mutableStateOf<android.graphics.Bitmap?>(null)}
             Box(Modifier.fillMaxSize().padding(vertical=58.dp).then(viewerEntrance()).clipToBounds().onSizeChanged{area=it}
                 .transformable(gesture).pointerInput(source){
                     detectTapGestures(onDoubleTap={point->
@@ -414,18 +424,23 @@ internal fun ExpandableAvatar(chat:Chat,size:Dp,enabled:Boolean=true,visibility:
                 },contentAlignment=Alignment.Center){
                 Avatar(chat.name,144.dp,chat.id.hashCode(),thumb)
                 if(source!=null)coil.compose.AsyncImage(
-                    coil.request.ImageRequest.Builder(ctx).data(source).diskCachePolicy(coil.request.CachePolicy.DISABLED).build(),
+                    remember(ctx,source){coil.request.ImageRequest.Builder(ctx).data(source)
+                        .size(2048,2048).allowHardware(false).diskCachePolicy(coil.request.CachePolicy.DISABLED).build()},
                     "Profile photo",Modifier.fillMaxSize().graphicsLayer{
                         scaleX=zoom;scaleY=zoom;translationX=clamp(offset).x;translationY=clamp(offset).y
                     },contentScale=ContentScale.Fit,onSuccess={r->
                         val d=r.result.drawable
                         if(d.intrinsicWidth>0 && d.intrinsicHeight>0)ratio=d.intrinsicWidth.toFloat()/d.intrinsicHeight
-                    },onError={if(big!=null)big=null})
+                        if(authorized)pixels=(d as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    },onError={if(source==big)big=null})
             }
             Row(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick={close()}){Icon(Icons.Filled.Close,"Close photo",tint=Color.White)}
                 Text(chat.name,Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=17.sp,
                     maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White)
+            }
+            if(authorized)pixels?.let{image->
+                key(chat.id,image){ProfilePhotoActions(chat.id,image,Modifier.align(Alignment.BottomCenter).padding(bottom=6.dp))}
             }
             if(finished && source==null)Text("No profile photo available",Modifier.align(Alignment.BottomCenter)
                 .padding(bottom=24.dp),color=Color.White.copy(.78f),fontSize=14.sp)

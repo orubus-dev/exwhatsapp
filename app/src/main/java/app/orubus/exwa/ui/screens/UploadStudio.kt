@@ -49,8 +49,9 @@ private fun Tool(icon:ImageVector,label:String,active:Boolean=false,click:()->Un
 
 @Composable
 internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEdit)->Unit,
-    immersive:(Boolean)->Unit={},back:(()->Unit)?=null,stickerSource:Bitmap?=null,more:(@Composable ()->Unit)?=null){
+    immersive:(Boolean)->Unit={},back:(()->Unit)?=null,stickerSource:Bitmap?=null,caption:String="",more:(@Composable ()->Unit)?=null){
     val ctx=LocalContext.current
+    val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
     val stickerMode=stickerSource!=null
     val history=remember{mutableStateListOf<UploadEdit>()}
     var marker by remember{mutableStateOf(false)}
@@ -123,7 +124,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
     val stop=if(edit.end>0)edit.end else duration
     var position by remember{mutableLongStateOf(0)}
     LaunchedEffect(edit.muted){player?.volume=if(edit.muted)0f else 1f}
-    LaunchedEffect(playing,edit.start,stop,edit.track){
+    LaunchedEffect(playing,edit.start,stop,edit.track,mode=="preview"){
         if(!playing){
             player?.pause();audio?.pause()
             if(position !in edit.start until stop){position=edit.start;player?.seekTo(edit.start)}
@@ -156,9 +157,15 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
         playing=false;before=latest;mode=tool
         selected=-1
         if(tool=="ink")undoneStrokes.clear()
-        immersive(tool in listOf("text","ink","crop"))
+        if(tool=="preview"){
+            focusManager.clearFocus()
+            position=edit.start
+            playing=video || edit.track!=null
+        }
+        immersive(tool in listOf("text","ink","crop","preview"))
     }
     fun leave(){
+        if(mode=="preview")playing=false
         mode="";selected=-1;immersive(false)
     }
     fun cancel(){update(before);leave()}
@@ -194,6 +201,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
         if(t=="Music")enter("music") else text(when(t){"Location"->"📍 ";"Question"->"❓ ";"Reaction"->"💚 ";else->"📷 Add yours  "})
     }
     val trim=mode=="crop"
+    val previewing=mode=="preview"
     val typing=mode=="text"
     val draw=mode=="ink"
     Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds(),contentAlignment=Alignment.Center){
@@ -206,16 +214,17 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
             BoxWithConstraints(Modifier.fillMaxSize().then(if(trim)Modifier.padding(horizontal=16.dp,vertical=60.dp) else Modifier),contentAlignment=Alignment.Center){
                 val w=minOf(maxWidth,maxHeight*ratio)
                 val h=w/ratio
-                val rawW=(if(angle%2==0)w else h)/cut.width
-                val rawH=(if(angle%2==0)h else w)/cut.height
+                if(w<=0.dp || h<=0.dp)return@BoxWithConstraints
                 Box(Modifier.size(w,h).clipToBounds(),contentAlignment=Alignment.Center){
-                    val frame=Modifier.requiredSize(rawW,rawH).graphicsLayer{
+                    // Never measure a TextureView at the inverse crop size.
+                    // A tight crop could otherwise create a 10,000px surface.
+                    val frame=Modifier.fillMaxSize().graphicsLayer{
+                        val transform=studioTransform(size.width,size.height,cut,angle,!trim && edit.mirror)
                         rotationZ=angle*90f
-                        scaleX=if(!trim && edit.mirror)-1f else 1f
-                        val x=(.5f-(cut.left+cut.right)/2)*size.width*scaleX
-                        val y=(.5f-(cut.top+cut.bottom)/2)*size.height
-                        translationX=when(angle){1->-y;2->-x;3->y;else->x}
-                        translationY=when(angle){1->x;2->-y;3->-x;else->y}
+                        scaleX=transform.sx
+                        scaleY=transform.sy
+                        translationX=transform.x
+                        translationY=transform.y
                     }
                     if(video)androidx.compose.ui.viewinterop.AndroidView(factory={context->
                         android.view.TextureView(context).also{player?.setVideoTextureView(it)}
@@ -270,8 +279,26 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                     Icon(Icons.Default.PlayArrow,"Play preview",Modifier.size(40.dp),tint=Color.Black)
                 }
         }
+        if(previewing){
+            Column(Modifier.fillMaxSize().padding(vertical=4.dp)){
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    Tool(Icons.Default.ArrowBack,"Back to editing"){leave()}
+                    Spacer(Modifier.weight(1f))
+                    if(video || edit.track!=null){
+                        Text(clipClock((position-edit.start).coerceAtLeast(0L))+" / "+clipClock(stop-edit.start),
+                            Modifier.background(glass,CircleShape).padding(horizontal=10.dp,vertical=6.dp),
+                            color=white,fontSize=13.sp)
+                        Tool(if(playing)Icons.Default.Pause else Icons.Default.PlayArrow,
+                            if(playing)"Pause preview" else "Play preview"){playing=!playing}
+                    }
+                }
+                Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.BottomCenter){
+                    if(caption.isNotBlank())StoryCaption(caption,rememberScrollState()){playing=false}
+                }
+            }
+        }
         if(typing)Box(Modifier.fillMaxSize().background(Color.Black.copy(.54f)))
-        if(!moving)Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal=6.dp,vertical=6.dp)){
+        if(!moving && !previewing)Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal=6.dp,vertical=6.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 if(typing || draw || trim){
                     Tool(Icons.Default.Check,"Apply",true,::confirm)
@@ -299,6 +326,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                     if(redo.isNotEmpty())Tool(Icons.Default.Redo,"Redo"){history.add(edit);update(redo.removeAt(redo.lastIndex));selected=-1}
                     Spacer(Modifier.weight(1f))
                     Row(Modifier.weight(12f,false).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
+                        if(!stickerMode && data!=null && !error)Tool(Icons.Default.Visibility,"Preview edits"){enter("preview")}
                         if(!stickerMode)Tool(Icons.Default.MusicNote,"Music",edit.track!=null){enter("music")}
                         Tool(Icons.Default.CropRotate,"Crop and rotate"){enter("crop")}
                         Tool(Icons.Default.StickyNote2,"Stickers"){enter("art")}
@@ -335,7 +363,7 @@ internal fun UploadStudio(uri:Uri,video:Boolean,edit:UploadEdit,update:(UploadEd
                 textStyle=TextStyle(fontSize=22.sp,color=Color(color),textAlign=align,fontFamily=FontFamily(face(style.font))),
                 decorationBox={inner->if(writing.isEmpty())Text("Add text",color=Color(color).copy(.7f),textAlign=TextAlign.Center);inner()})
         }
-        if(!moving)Row(Modifier.align(Alignment.BottomCenter).padding(6.dp)
+        if(!moving && !previewing)Row(Modifier.align(Alignment.BottomCenter).padding(6.dp)
             .then(if(mode.isEmpty() && selected>=0)Modifier.background(Color.Black.copy(.68f),CircleShape) else Modifier)
             .horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
             if(typing)for(i in faceNames.indices){
@@ -496,4 +524,17 @@ private fun TrimStrip(data:Frames,edit:UploadEdit,position:Long,begin:()->Unit,m
             drawLine(jade,Offset(x,0f),Offset(x,height),2.dp.toPx())
         }
     }
+}
+
+internal data class StudioTransform(val sx:Float,val sy:Float,val x:Float,val y:Float)
+internal fun studioTransform(width:Float,height:Float,cut:Cut,turns:Int,mirror:Boolean):StudioTransform{
+    if(width<=0 || height<=0 || cut.width<=0 || cut.height<=0)return StudioTransform(1f,1f,0f,0f)
+    val rawWidth=(if(turns%2==0)width else height)/cut.width
+    val rawHeight=(if(turns%2==0)height else width)/cut.height
+    val sign=if(mirror)-1f else 1f
+    val x=(.5f-(cut.left+cut.right)/2)*rawWidth*sign
+    val y=(.5f-(cut.top+cut.bottom)/2)*rawHeight
+    return StudioTransform(sign*rawWidth/width,rawHeight/height,
+        when(turns){1->-y;2->-x;3->y;else->x},
+        when(turns){1->x;2->-y;3->-x;else->y})
 }
