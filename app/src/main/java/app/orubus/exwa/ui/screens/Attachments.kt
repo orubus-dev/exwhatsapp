@@ -1,5 +1,8 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.popupPanel
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import app.orubus.exwa.glass.LiquidModalBottomSheet as ModalBottomSheet
 
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
@@ -109,10 +112,12 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val ios=LocalIos.current
+    var galleryOpened by remember{mutableStateOf(false)}
     var browse by remember{mutableStateOf(camera)}
     var hd by remember{mutableStateOf(false)}
     val gallery=remember{GalleryState()}
     var film by remember{mutableStateOf(false)}
+    var capturing by remember{mutableStateOf(camera && pasted==null)}
     var once by remember {mutableStateOf(false)}
     var original by remember{mutableStateOf(false)}
     var copied by remember{mutableStateOf(0L)}
@@ -141,34 +146,17 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
         val files=it.distinct().filter{u->u.scheme=="content"}
         if(files.isEmpty()){if(!browse)cancel()} else {selected=files;index=0}
     }
-    val take=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){
-        busy=false
-        if(!it){file?.delete();file=null;selected=emptyList();if(!browse)cancel()}
-    }
-    val record=rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()){
-        busy=false
-        if(!it){file?.delete();file=null;selected=emptyList();if(!browse)cancel()}
-    }
-    fun takePhoto(){
-        busy=true
-        runCatching {
-            val dir=File(ctx.cacheDir,"captures").apply{mkdirs()}
-            dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000L}?.forEach{it.delete()}
-            val temp=File.createTempFile("capture-",if(film)".mp4" else ".jpg",dir)
-            file=temp
-            val dest=androidx.core.content.FileProvider.getUriForFile(ctx,ctx.packageName+".fileprovider",temp)
-            selected=listOf(dest)
-            if(film)record.launch(dest) else take.launch(dest)
-        }.onFailure {ctx.notice("No camera available.");cancel()}
-    }
-    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){
-        if(it)takePhoto() else {ctx.notice("Allow camera access to take a photo.");cancel()}
-    }
     fun capture(video:Boolean=false){
         film=video
-        busy=true
-        if(ctx.checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED) takePhoto()
-        else permission.launch(android.Manifest.permission.CAMERA)
+        document=false
+        capturing=true
+    }
+    if(capturing){
+        ExwaCamera(film,close={capturing=false;if(camera && !galleryOpened)cancel()},
+            gallery={capturing=false;galleryOpened=true;gallery.show(false);browse=true},
+            picked={capturing=false;selected=it;index=0},
+            captured={temp,uri->capturing=false;file=temp;selected=listOf(uri);index=0})
+        return
     }
     fun returnToGallery(){
         if(!browse){cancel();return}
@@ -263,7 +251,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal=9.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){
                         if(original)Text("Original as document",Modifier.weight(1f),color=Color.White,fontSize=14.sp)
-                        else Row(Modifier.weight(1f).background(controls,RoundedCornerShape(22.dp)).padding(start=14.dp,end=4.dp),
+                        else Row(Modifier.weight(1f).popupPanel(controls,22.dp).padding(start=14.dp,end=4.dp),
                             verticalAlignment=Alignment.CenterVertically){
                             androidx.compose.foundation.text.BasicTextField(note,{captions[current]=it.take(4096)},
                                 Modifier.weight(1f).heightIn(min=42.dp).padding(vertical=9.dp),maxLines=if(short)1 else 3,
@@ -546,7 +534,7 @@ private fun GalleryCaption(items:List<Uri>,note:String,onNote:(String)->Unit,edi
             Icon(Icons.Filled.Edit,"Preview and edit selection",tint=Color.White)
         }
         key(items.first()){
-            BasicTextField(note,onNote,Modifier.weight(1f).background(pal.pill,RoundedCornerShape(24.dp))
+            BasicTextField(note,onNote,Modifier.weight(1f).popupPanel(pal.pill,24.dp)
                 .heightIn(min=46.dp).padding(horizontal=14.dp,vertical=10.dp),singleLine=true,
                 textStyle=LocalTextStyle.current.copy(color=pal.text,fontSize=15.sp,lineHeight=20.sp),
                 cursorBrush=SolidColor(scheme.primary),

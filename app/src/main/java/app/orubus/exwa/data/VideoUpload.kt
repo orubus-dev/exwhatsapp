@@ -40,6 +40,12 @@ internal object VideoUpload {
     // Only operates on the app's private staging copy. Documents remain byte-exact.
     suspend fun prepare(ctx:Context,file:File,p:JSONObject,hd:Boolean)=withContext(Dispatchers.IO){
         val input=inspect(file)
+        // A padded MP4 may fit without a lossy transcode. Only remove padding
+        // from this private copy, never mutate the original or a document.
+        if(input.compatible && p.optString("mime")=="video/mp4" && needsConversion(true,file.length())){
+            Uploads.checkRoom(file,file.length())
+            fastStart(file,compactOnly=true)
+        }
         if(needsConversion(input.compatible,file.length()) || p.optString("mime")!="video/mp4"){
             val source=File.createTempFile("encode-",".mp4",ctx.cacheDir)
             try{
@@ -99,9 +105,12 @@ internal object VideoUpload {
 
     // Progressive MP4. Move a trailing moov in front of mdat without touching
     // samples. Only stco/co64 offsets in known, non-fragmented tracks are moved.
-    internal suspend fun fastStart(file:File):Boolean{
+    internal suspend fun fastStart(file:File,compactOnly:Boolean=false):Boolean{
         RandomAccessFile(file,"r").use{src->
             var media=-1L
+            var mediaEnd=-1L
+            var mediaBegin=-1L
+            val padding=mutableListOf<Pair<Long,Long>>()
             var moov=-1L
             var size=0L
             val length=src.length()
@@ -116,12 +125,21 @@ internal object VideoUpload {
                 require(bytes>=src.filePointer-start && bytes<=length-start)
                 when(tag){
                     0x6d6f6f66,0x73696478->return false // fragmented file
-                    0x6d646174->if(media<0)media=start
+                    0x66726565,0x736b6970->padding.add(start to bytes) // ISO free / skip
+                    0x6d646174->{
+                        if(media>=0)return false
+                        media=start
+                        mediaBegin=src.filePointer
+                        mediaEnd=start+bytes
+                    }
                     0x6d6f6f76->{if(moov>=0)return false;moov=start;size=bytes}
                 }
                 src.seek(start+bytes)
             }
-            if(media<=0 || moov<media || size !in 16L..16_777_216L)return false
+            if(media<=0 || moov<0 || size !in 16L..16_777_216L)return false
+            if(padding.isEmpty() && (compactOnly || moov<media))return false
+            val delta=(if(moov>media)size else 0L)-padding.filter{it.first<media}.sumOf{it.second}
+            val compacted=length-padding.sumOf{it.second}
             val bytes=ByteArray(size.toInt())
             src.seek(moov);src.readFully(bytes)
             val data=ByteBuffer.wrap(bytes)
@@ -145,11 +163,11 @@ internal object VideoUpload {
                             repeat(entries){index->
                                 val at=pos+16+index*width
                                 val old=if(width==4)data.getInt(at).toLong() and 0xffffffffL else data.getLong(at)
-                                if(old !in media until moov)return false
+                                if(old !in mediaBegin until mediaEnd)return false
                                 if(width==4){
-                                    if(old+size>0xffffffffL)return false
-                                    data.putInt(at,(old+size).toInt())
-                                }else data.putLong(at,old+size)
+                                    if(old+delta>0xffffffffL)return false
+                                    data.putInt(at,(old+delta).toInt())
+                                }else data.putLong(at,old+delta)
                                 moved++
                             }
                         }
@@ -172,9 +190,15 @@ internal object VideoUpload {
                             src.readFully(buffer,0,n);out.write(buffer,0,n);rest-=n
                         }
                     }
-                    copy(0,media);out.write(bytes);copy(media,moov);copy(moov+size,length)
+                    var cursor=0L
+                    for((start,skip) in (padding+listOf(moov to size,media to 0L)).sortedBy{it.first}){
+                        copy(cursor,start)
+                        if(start==minOf(moov,media))out.write(bytes)
+                        cursor=start+skip
+                    }
+                    copy(cursor,length)
                 }
-                check(tmp.length()==length && tmp.renameTo(file))
+                check(tmp.length()==compacted && tmp.renameTo(file))
             }finally{tmp.delete()}
             return true
         }

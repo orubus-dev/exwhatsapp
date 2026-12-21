@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
@@ -57,7 +59,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -124,23 +125,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     var voice by remember{mutableStateOf<OpusNote.Clip?>(seed.audio)}
     var recording by remember{mutableStateOf(false)}
     var hd by remember{mutableStateOf(false)}
-    var capture by remember{mutableStateOf<android.net.Uri?>(null)}
-    val camera=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.TakePicture()){
-        if(it)start(listOfNotNull(capture)) else capture?.let{uri->runCatching{context.contentResolver.delete(uri,null,null)}}
-        capture=null
-    }
-    fun photograph(){
-        runCatching{
-            val dir=java.io.File(context.cacheDir,"captures").apply{mkdirs()}
-            dir.listFiles()?.filter{it.name.startsWith("status-") && System.currentTimeMillis()-it.lastModified()>86400000L}?.forEach{it.delete()}
-            val dest=androidx.core.content.FileProvider.getUriForFile(context,context.packageName+".fileprovider",java.io.File.createTempFile("status-",".jpg",dir))
-            capture=dest
-            camera.launch(dest)
-        }.onFailure{context.notice("Camera unavailable.")}
-    }
-    val ask=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()){
-        if(it)photograph() else context.notice("Camera access is off.")
-    }
+    var capturing by remember{mutableStateOf(false)}
     val pick=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) {
         start(it.filter{u->u.scheme=="content"})
     }
@@ -244,6 +229,11 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
     if(attachment!=null && seed.source==null)androidx.activity.compose.BackHandler(enabled=!handedOff && !privacy){returnToGrid()}
     if(result!=null)AlertDialog(onDismissRequest={result=null},text={Text(result.orEmpty())},
         confirmButton={TextButton(onClick={result=null}){Text("OK")}})
+    if(capturing){
+        ExwaCamera(false,close={capturing=false},gallery={capturing=false;gallery.show(false)},
+            picked={capturing=false;start(it)},captured={_,uri->capturing=false;start(listOf(uri))})
+        return
+    }
     if(choosingMedia){
         Column(Modifier.fillMaxSize().background(Color(0xff101011)).windowInsetsPadding(WindowInsets.safeDrawing)){
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).height(58.dp),verticalAlignment=Alignment.CenterVertically){
@@ -272,8 +262,7 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable{
                         when(key){
                             "files"->chooseFile()
-                            "camera"->if(context.checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)photograph()
-                                else ask.launch(android.Manifest.permission.CAMERA)
+                            "camera"->capturing=true
                             else->mode=key
                         }
                     },horizontalAlignment=Alignment.CenterHorizontally){
