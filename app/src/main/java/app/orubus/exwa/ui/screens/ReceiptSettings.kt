@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.popupPanel
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
 import androidx.compose.foundation.*
@@ -66,7 +67,7 @@ internal fun ReceiptSettings(prefs:ExwaPrefs,chats:List<Chat>,close:()->Unit){
                 if(on){
                     RuleMenu("Everyone",o.get("everyone").ifBlank{"inactive"},false,!saving){write("everyone",it)}
                     Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.pill).padding(horizontal=10.dp).heightIn(min=40.dp),verticalAlignment=Alignment.CenterVertically){
+                    Row(Modifier.fillMaxWidth().popupPanel(p.pill,16.dp).padding(horizontal=10.dp).heightIn(min=40.dp),verticalAlignment=Alignment.CenterVertically){
                         Icon(Icons.Default.Search,null,tint=p.textDim)
                         Box(Modifier.weight(1f).padding(6.dp)){
                             if(query.isEmpty())Text("Search chats",color=p.textDim)

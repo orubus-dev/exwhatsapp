@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -54,6 +57,14 @@ internal fun pageEntrance(distance:Float=.11f,duration:Int=235,vertical:Boolean=
             easing=androidx.compose.animation.core.LinearOutSlowInEasing))
     }
     val sign=if(androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl)-1 else 1
+    // Keep glass controls on the window canvas, even after animation.
+    if(app.orubus.exwa.glass.LocalLiquidMode.current)return Modifier.layout { measurable, constraints ->
+        val child=measurable.measure(constraints)
+        layout(child.width,child.height){
+            val shift=((1f-progress.value)*minOf(child.width,520.dp.roundToPx())*distance).toInt()
+            child.place(if(vertical)0 else shift*sign,if(vertical)shift else 0)
+        }
+    }
     return Modifier.graphicsLayer {
         val rest=1f-progress.value
         val shift=rest*minOf(size.width,520.dp.toPx())*distance
@@ -121,7 +132,9 @@ internal fun FullPage(close:()->Unit, dark:Boolean=LocalPal.current.dark, conten
             }
         }
         Surface(Modifier.fillMaxSize(),color=LocalPal.current.bg) {
-            Box(Modifier.fillMaxSize().displayCutoutPadding().then(pageEntrance())) {content()}
+            app.orubus.exwa.glass.GlassWindow {
+                Box(Modifier.fillMaxSize().background(LocalPal.current.bg).displayCutoutPadding().then(pageEntrance())) {content()}
+            }
         }
     }
 }
@@ -451,9 +464,11 @@ internal fun ExpandableAvatar(chat:Chat,size:Dp,enabled:Boolean=true,visibility:
 @Composable
 internal fun SettingsWindow(close:()->Unit,body:@Composable ()->Unit){
     val p=LocalPal.current
-    MediaWindow(close){
+    MediaWindow(close,lightSurface=!p.dark){
         Surface(Modifier.fillMaxSize(),color=p.bg,contentColor=p.text){
-            Box(Modifier.fillMaxSize().displayCutoutPadding().then(pageEntrance())){body()}
+            app.orubus.exwa.glass.GlassWindow {
+                Box(Modifier.fillMaxSize().background(p.bg).displayCutoutPadding().then(pageEntrance())){body()}
+            }
         }
     }
 }

@@ -195,7 +195,7 @@ internal fun BoxScope.MascotOverlay(drag:MascotDrag,chats:List<Chat>,options:Exw
         }
     }
     Popup(anchor,{drag.drop=null},PopupProperties(focusable=true)){
-        val panel=androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+        val panel=app.orubus.exwa.glass.Squircle(24.dp)
         val base=MaterialTheme.colorScheme.surface
         Surface(Modifier.liquidLens(panel,base),shape=panel,color=liquidTint(base),shadowElevation=12.dp){
             Column(Modifier.width(248.dp).heightIn(max=(LocalConfiguration.current.screenHeightDp-48).coerceAtLeast(96).dp)

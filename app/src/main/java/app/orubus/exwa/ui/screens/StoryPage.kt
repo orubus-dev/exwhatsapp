@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.popupPanel
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
 import app.orubus.exwa.data.rememberDeviceSave
@@ -410,7 +411,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                             horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
                             if(!recording){
                                 RoundAction("Attach",Icons.Default.Add){attach=1}
-                                Row(Modifier.weight(1f).background(Color.White.copy(.16f),RoundedCornerShape(21.dp))
+                                Row(Modifier.weight(1f).popupPanel(Color(0x80202020),21.dp)
                                     .border(.65.dp,Color.White.copy(.3f),RoundedCornerShape(21.dp)).padding(start=11.dp),
                                     verticalAlignment=Alignment.CenterVertically){
                                     androidx.compose.foundation.text.BasicTextField(draft,{draft=it.take(4096)},

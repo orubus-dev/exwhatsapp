@@ -1,6 +1,11 @@
 package app.orubus.exwa.features
 
+import app.orubus.exwa.glass.popupPanel
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import app.orubus.exwa.Accounts
+import app.orubus.exwa.data.HistoryReader
+import androidx.compose.runtime.collectAsState
 
 import android.content.Context
 import androidx.compose.foundation.background
@@ -109,8 +114,7 @@ fun FeatureRow(title: String, subtitle: String = "", onClick: (() -> Unit)? = nu
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .popupPanel(MaterialTheme.colorScheme.surfaceVariant,16.dp)
             .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -581,7 +585,7 @@ fun VaultScreen(prefs: ExwaPrefs, store: FeatureStore, onBack: () -> Unit) {
                 }
             }
         } else if (!unlocked) {
-            androidx.compose.material3.OutlinedTextField(
+            OutlinedTextField(
                 value = entry, onValueChange = { entry = it.filter(Char::isDigit).take(8); wrongPin = false },
                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                 label = { Text("Vault PIN") }, singleLine = true)
@@ -885,20 +889,39 @@ fun ExportScreen(onBack: () -> Unit) {
 fun MediaGalleryScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember { FeatureStore(ctx) }
-    val files = remember { mutableStateOf(emptyList<java.io.File>()) }
     val prefs=remember(ctx){ExwaPrefs(ctx)}
-    LaunchedEffect(Unit) {
-        runCatching {
-            val hidden=JSONArray(prefs.vaultChats.first())
-            files.value=app.orubus.exwa.data.HistoryReader(ctx).visibleFiles(prefs.options.first(),
-                (0 until hidden.length()).map{hidden.getString(it)}.toSet()).sortedByDescending{it.lastModified()}
+    val history=remember(ctx){HistoryReader(ctx)}
+    val current by prefs.options.collectAsState(initial=null)
+    val vault by prefs.vaultChats.collectAsState(initial=null)
+    val matches by prefs.localMatches.collectAsState(initial=null)
+    val aliases by prefs.phoneAliases.collectAsState(initial=null)
+    val access=remember(current,vault,matches,aliases){
+        val options=current
+        val a=matches
+        val b=aliases
+        if(options==null || a==null || b==null)null else
+            options.privateAuthors(vault,a+b)?.let{HistoryReader.DocumentAccess(options,it)}
+    }
+    var documents by remember {mutableStateOf(false)}
+    val files = remember(access) { mutableStateOf(emptyList<java.io.File>()) }
+    LaunchedEffect(access) {
+        if(access!=null)runCatching {
+            files.value=history.visibleFiles(access.options,access.hidden).sortedByDescending{it.lastModified()}
         }
+    }
+    if(documents && access!=null){
+        app.orubus.exwa.ui.screens.DocumentLibrary(null,history,access.options,{documents=false},access)
     }
     FeatureScreen("Unified media gallery", onBack) {
         spModifier()
+        FeatureRow("Documents","Search files and captions across chats",onClick={
+            if(access!=null)documents=true
+            else android.widget.Toast.makeText(ctx,"Waiting for privacy settings",android.widget.Toast.LENGTH_SHORT).show()
+        })
+        spModifier()
         if (files.value.isEmpty()) {
             Text(
-                "No media yet — images, videos, documents and stickers you receive are stored app-private and appear here.",
+                "No photos, videos, audio or stickers saved here yet.",
                 fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp
             )
         }

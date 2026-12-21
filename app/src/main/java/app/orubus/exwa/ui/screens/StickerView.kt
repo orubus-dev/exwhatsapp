@@ -125,7 +125,7 @@ internal object StickerMedia {
         val dir=ctx.cacheDir.resolve(Accounts.scoped("playback")).apply{mkdirs()}
         val id=MessageDigest.getInstance("SHA-256").digest(key+direct.toByteArray())
         val prefix=if(m.chatId=="status@broadcast")statusPrefix(m) else ""
-        return dir.resolve(prefix+Base64.encodeToString(id,Base64.NO_WRAP or Base64.URL_SAFE)+"."+mediaSuffix(m))
+        return dir.resolve(prefix+Base64.encodeToString(id,Base64.NO_WRAP or Base64.URL_SAFE)+"."+cachedMediaSuffix(m))
     }
 
     // Only completed, authenticated downloads can have this name. Never inspect partial files.

@@ -210,9 +210,23 @@ class HistoryChecks : Instrumentation() {
         decoded66.recycle()
         check(runCatching{decodeProtectedPhoto(ByteArray(24))}.isFailure)
         out.putString("protectedDecode","passed")
+        check(promptTask(AiTask.Chat,"Please generate an image of a blue cup")==AiTask.Create)
+        check(promptTask(AiTask.Chat,"Create an image prompt for a dog")==AiTask.Chat)
+        check(promptTask(AiTask.Chat,"Explain how to generate an image")==AiTask.Chat)
+        check(promptTask(AiTask.See,"Draw a tree")==AiTask.See)
+        check(promptTask(AiTask.Web,"Generate an image")==AiTask.Web)
+        check("limit" in orubusFailure(AiTask.Create,com.orubus.duckai.DuckEngine.DuckException(429,"")))
+        check("No picture" in orubusFailure(AiTask.Create,com.orubus.duckai.DuckEngine.DuckException(0,"imggen:no-image")))
+        out.putString("imageRouting","passed")
         val relays=com.orubus.duckai.VoiceChat.parseRelays("""{"iceServers":[{"urls":["stun:unused","turns:relay.example:443"]}]}""")
         check(relays.single().urls.single()=="turns:relay.example:443")
         check(runCatching{com.orubus.duckai.VoiceChat.parseRelays("""{"iceServers":[]}""")}.isFailure)
+        val speechSdp="v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel"
+        check(app.orubus.exwa.ui.screens.remoteSpeech(speechSdp))
+        check(!app.orubus.exwa.ui.screens.remoteSpeech(speechSdp.replace("sendrecv","inactive")))
+        check(!app.orubus.exwa.ui.screens.remoteSpeech(speechSdp.replace("audio 9","audio 0")))
+        check(!app.orubus.exwa.ui.screens.remoteSpeech(speechSdp.substringAfter("sendrecv")))
+        out.putString("directSpeech","passed")
         out.putString("voiceRelay","passed")
         for(x in listOf(.40f,.46f,.50f,.54f,.60f)){
             val middleHold=StoryGestures()
@@ -519,6 +533,8 @@ class HistoryChecks : Instrumentation() {
             verifyCameraBlit(true)
             out.putString("portraitHd","passed")
         }
+        verifyCaptureLens()
+        out.putString("captureLens","passed")
         verifyNativeVideoCodec()
         out.putString("nativeVideoCodec","passed")
         checkNativeMedia()
@@ -1455,6 +1471,14 @@ class HistoryChecks : Instrumentation() {
                 val atoms=String(resized.readBytes(),Charsets.ISO_8859_1)
                 check(atoms.indexOf("moov") in 1 until atoms.indexOf("mdat"))
                 check(!helper.fastStart(resized))
+                val compact=resized.readBytes()
+                java.io.DataOutputStream(java.io.FileOutputStream(resized,true)).use{stream->
+                    stream.writeInt(4096)
+                    stream.writeBytes("free")
+                    stream.write(ByteArray(4088))
+                }
+                check(helper.fastStart(resized) && resized.readBytes().contentEquals(compact))
+                out.putString("mp4Padding","passed")
                 val hidden=org.json.JSONObject().put("mime","video/mp4").put("once",true)
                 helper.prepare(targetContext,resized,hidden,false)
                 check(!hidden.has("thumbnail") && hidden.optString("stagedHash")==staged.optString("stagedHash"))
@@ -1541,8 +1565,12 @@ class HistoryChecks : Instrumentation() {
                     }
                     val upload=org.json.JSONObject().put("mime","video/mp4")
                     helper.prepare(targetContext,largeClip,upload,true)
-                    check(upload.getBoolean("converted") && upload.getInt("seconds")>0 && upload.getInt("width")>0)
-                    check(largeClip.length() in 1 until 138177863L)
+                    // This fixture exceeds the threshold solely due to a free atom.
+                    // Compaction must preserve encoded samples and avoid transcoding.
+                    check(!upload.optBoolean("converted") && upload.getInt("seconds")>0 && upload.getInt("width")>0)
+                    check(largeClip.length() in 1..source.length())
+                    helper.fastStart(source)
+                    check(largeClip.readBytes().contentEquals(source.readBytes()))
                     check(upload.getString("thumbnail").isNotBlank())
                     out.putString("largeVideoPreparation","passed")
                 }finally{largeClip.delete()}
@@ -1664,7 +1692,7 @@ class HistoryChecks : Instrumentation() {
                     bitmap.recycle()
                     for((job,question) in listOf(AiTask.Chat to "Reply with the single word ready",
                         AiTask.See to "What is the dominant color? Reply with one word",
-                        AiTask.Create to "A simple blue ceramic cup on a white background")){
+                        promptTask(AiTask.Chat,"Generate an image of a blue cup") to "A simple blue ceramic cup on a white background")){
                         try{
                             kotlinx.coroutines.delay(3000)
                             if(host.isDestroyed || host.isFinishing) {

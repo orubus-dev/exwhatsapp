@@ -92,6 +92,11 @@ internal suspend fun Instrumentation.statusGapChecks(out:Bundle){
             check((front+rest).map{it.message.id}.toSet().size==43)
             check(reader.documents(room,"REPORT-4.PDF").single().message.id=="doc-4")
             check(reader.documents(room,"report-43.pdf").isEmpty())
+            val allowed=HistoryReader.DocumentAccess(ExwaPrefs.Options(),emptySet())
+            check(reader.documents(null,"report-4.pdf",access=allowed).single().message.chatId==room)
+            check(reader.documents(null,"report-4.pdf",access=allowed.copy(hidden=setOf(HistoryReader.base(room)))).isEmpty())
+            val locked=ExwaPrefs.Options(JSONObject().put("$room|locked",true).toString())
+            check(reader.documents(null,"report-4.pdf",access=allowed.copy(options=locked)).isEmpty())
             out.putString("documentSearch","passed")
         }
     }finally{SQLiteDatabase.deleteDatabase(fixture)}

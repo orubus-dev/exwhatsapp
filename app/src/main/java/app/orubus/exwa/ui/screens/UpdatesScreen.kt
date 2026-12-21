@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.popupPanel
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
@@ -391,7 +392,7 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                 }
                 Text(when{mutedOnly->"Muted updates";expanded->"Status";else->"Updates"},
                     Modifier.padding(start=16.dp,top=1.dp,bottom=8.dp),fontSize=33.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.7).sp)
-                if(!LocalIos.current || query.isNotEmpty() || expanded)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).background(p.pill,RoundedCornerShape(11.dp))
+                if(!LocalIos.current || query.isNotEmpty() || expanded)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).popupPanel(p.pill,16.dp)
                     .padding(horizontal=10.dp).heightIn(min=37.dp),verticalAlignment=Alignment.CenterVertically){
                     Icon(Icons.Filled.Search,null,Modifier.size(19.dp),tint=p.textDim)
                     Spacer(Modifier.width(6.dp))

@@ -127,7 +127,10 @@ import app.orubus.exwa.data.HistoryReader
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.platform.LocalContext
 import app.orubus.exwa.data.TimeFmt
-import app.orubus.exwa.glass.glassPanel
+import app.orubus.exwa.glass.popupPanel
+import app.orubus.exwa.glass.glassForeground
+import app.orubus.exwa.glass.GlassActions
+import app.orubus.exwa.glass.LocalLiquidMode
 import app.orubus.exwa.ui.components.Avatar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -138,7 +141,7 @@ import org.json.JSONObject
 // every bubble, pill and wallpaper follows the active palette
 import app.orubus.exwa.ui.theme.LocalPal
 
-private data class ChatPal(
+internal data class ChatPal(
     val wallTop: Color,
     val wallMid: Color,
     val wallBottom: Color,
@@ -688,7 +691,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
             },confirmButton={TextButton(onClick={timer=false}){Text("Cancel")}})
             if(tools) {
-                Row(Modifier.fillMaxWidth().background(cp.header).horizontalScroll(rememberScrollState())) {
+                val actionBar=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp)
+                    .glassForeground().popupPanel(cp.header,24.dp).horizontalScroll(rememberScrollState())
+                Row(actionBar) {
                     TextButton(onClick={ finding=true;tools=false }){Text("Search")}
                     TextButton(onClick={ rename=true;tools=false }){Text("Chat details")}
                     TextButton(onClick={timer=true}){Text("Disappearing messages")}
@@ -706,9 +711,11 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
                 val latest=messages.lastOrNull{!it.deleted && !it.viewOnce && it.kind=="text"}
                 val replies=if(o.on("smart",default=true) && latest?.fromMe==false) suggestion(latest.body) else emptyList()
-                Row(Modifier.fillMaxWidth().background(cp.header).horizontalScroll(rememberScrollState())) {
-                    val quick=if(o.on("quick",default=true)) o.get("quick",chatId).lines() else emptyList()
-                    (quick+replies).filter{it.isNotBlank()}.take(24).forEach { line ->
+                val quick=if(o.on("quick",default=true)) o.get("quick",chatId).lines() else emptyList()
+                val suggestions=(quick+replies).filter{it.isNotBlank()}.take(24)
+                if(suggestions.isNotEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=8.dp)
+                    .glassForeground().popupPanel(cp.header,24.dp).horizontalScroll(rememberScrollState())) {
+                    suggestions.forEach { line ->
                         TextButton(onClick={input+=line;tools=false},enabled=!sending){Text(line.take(50))}
                     }
                 }
@@ -834,7 +841,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 LaunchedEffect(hit?.id) {
                     if(hit!=null) listState.scrollToItem(1+timeline.indexOf(hit),-listState.layoutInfo.viewportSize.height/4)
                 }
-                Row(Modifier.fillMaxWidth().background(cp.header).padding(horizontal=8.dp),
+                Row(Modifier.fillMaxWidth().popupPanel(cp.header,22.dp).padding(horizontal=8.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     Icon(Icons.Filled.Search,null,tint=cp.textDim)
                     BasicTextField(query,{query=it.take(100);match=0},Modifier.weight(1f).padding(horizontal=8.dp).focusRequester(focus),
@@ -858,7 +865,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             val topReach=if(iosThread && !tightTyping && !finding && !tools && ttl=="0"){
                 if(shortWindow)48.dp else 58.dp
             }else 0.dp
-            val bottomReach=if(iosThread && !tightTyping && !finding && !recording && pending==null && sendError==null &&
+            val bottomReach=if((iosThread || LocalLiquidMode.current) && !tightTyping && !finding && !recording && pending==null && sendError==null &&
                 replyTo==null && editing==null)46.dp else 0.dp
             Box(Modifier.weight(1f).fillMaxWidth()){
             LazyColumn(
@@ -1060,7 +1067,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             else Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(if((iosThread || app.orubus.exwa.glass.LocalLiquidMode.current) && !recording)Color.Transparent else cp.header.copy(alpha=.95f))
+                    .glassForeground()
+                    .then(if(recording && LocalLiquidMode.current)Modifier.popupPanel(cp.header,24.dp) else Modifier)
+                    .background(if((iosThread && !recording) || LocalLiquidMode.current)Color.Transparent else cp.header.copy(alpha=.95f))
                     .padding(horizontal=if(iosThread)10.dp else 3.dp,vertical=if(tightTyping)1.dp else if(iosThread)6.dp else 3.dp)
                     .then(if(pack)Modifier else Modifier.imePadding().navigationBarsPadding())
                     .then(if(iosThread && LocalImmersive.current && !shortWindow && !pack &&
@@ -1081,7 +1090,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
                 val iosDefault=iosBar && !right && editing==null && !recording
                 if(iosDefault){
-                    Box(Modifier.size(42.dp).clip(CircleShape).clickable(enabled=!sending){
+                    Box(Modifier.size(42.dp).clickable(enabled=!sending){
                         pack=false;keyboard?.hide();focusManager.clearFocus();attachments=true
                     },contentAlignment=Alignment.Center){
                         Icon(Icons.Filled.Add,"Attach",
@@ -1099,8 +1108,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 if(!recording) Column(
                     Modifier
                         .weight(1f)
+                        .liquidLens(RoundedCornerShape(22.dp),cp.header)
                         .clip(RoundedCornerShape(22.dp))
-                        .then(if(iosBar || liquid)Modifier.liquidLens(RoundedCornerShape(22.dp),cp.header) else Modifier)
                         .background(if(iosBar || liquid)glass else if(LocalPal.current.dark) Color(0xFF303031) else Color.White)
                         .border(.65.dp,cp.hairline,RoundedCornerShape(22.dp))
                         .padding(start=if(iosBar)11.dp else 14.dp,end=if(iosDefault)0.dp else 12.dp,top=1.dp,bottom=1.dp)
@@ -1167,7 +1176,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
                 if(iosDefault && input.isBlank() && replyTo==null){
                     Spacer(Modifier.width(3.dp))
-                    Box(Modifier.size(42.dp).clip(CircleShape).clickable(enabled=!sending){
+                    Box(Modifier.size(42.dp).clickable(enabled=!sending){
                         pack=false;keyboard?.hide();focusManager.clearFocus();camera=true
                     },contentAlignment=Alignment.Center){
                         LineSymbol("camera",cp.text,"Camera",modifier=Modifier.size(36.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).padding(7.dp))
@@ -1305,6 +1314,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         // ---- long-press: glass reaction bar + iOS menu over blurred screen ----
         selected?.let { target ->
             var expanded by remember(target.id) { mutableStateOf(false) }
+            GlassActions({selected=null}){
             Box(
                 Modifier
                     .fillMaxSize()
@@ -1323,8 +1333,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     // reaction bar — the glass pill with 7 emoji + more
                     if (!target.deleted && !target.viewOnce && !sending) Row(
                         Modifier
-                            .glassPanel(RoundedCornerShape(32.dp), dark = LocalPal.current.dark, intensity = 1.3f)
-                            .background(app.orubus.exwa.glass.liquidTint(LocalPal.current.surfaceHi.copy(alpha = 0.80f)), RoundedCornerShape(32.dp))
+                            .popupPanel(LocalPal.current.surfaceHi,32.dp)
                             .horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(11.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1350,8 +1359,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     Column(
                         Modifier
                             .width(290.dp)
-                            .glassPanel(RoundedCornerShape(30.dp), dark = LocalPal.current.dark, intensity = 1.25f)
-                            .background(app.orubus.exwa.glass.liquidTint(LocalPal.current.surfaceHi.copy(alpha = 0.88f)), RoundedCornerShape(30.dp))
+                            .popupPanel(LocalPal.current.surfaceHi,30.dp)
                             .padding(vertical = 8.dp)
                     ) {
                         if(target.edited && !target.deleted && !target.viewOnce)
@@ -1447,6 +1455,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 }
             }
         }
+        }
     })
 }
 
@@ -1462,12 +1471,12 @@ private fun ConversationFrame(backdropName:String,art:CollectionStyle?,wallTone:
         ChatBackdrop(backdropName,art,wallTone,photo)
         // Keep the controls legible over a photo even in short landscape windows.
         // Use actual dp distances, independent of the keyboard and screen ratio.
-        if(art!=null || photo.isNotEmpty() || iosThread && backdropName!="Default"){
+        if(art!=null || photo.isNotEmpty() || GalleryWallpaper.isPhoto(backdropName) || iosThread && backdropName!="Default"){
             val surface=LocalPal.current.bg
             Box(Modifier.fillMaxWidth().height(156.dp).align(Alignment.TopCenter).background(
                 Brush.verticalGradient(0f to surface.copy(.95f),.39f to surface.copy(.8f),
                     .56f to surface.copy(.54f),1f to Color.Transparent)))
-            Box(Modifier.fillMaxWidth().height(146.dp).align(Alignment.BottomCenter).background(
+            if(!LocalLiquidMode.current)Box(Modifier.fillMaxWidth().height(146.dp).align(Alignment.BottomCenter).background(
                 Brush.verticalGradient(0f to Color.Transparent,.5f to surface.copy(.4f),1f to surface.copy(.91f))))
         }
         Column(Modifier.fillMaxSize().then(pageEntrance(fade=false)).displayCutoutPadding(),content=body)
@@ -1833,10 +1842,13 @@ private fun wallColors(name:String):List<Color>{
 internal fun ChatBackdrop(name:String,art:CollectionStyle?,tone:Int,photo:String=""){
     val p=LocalPal.current
     val custom=photo.startsWith("content://")
+    val gallery=GalleryWallpaper.file(LocalContext.current,name)
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(wallColors(name))))
     when{
         custom->coil.compose.AsyncImage(android.net.Uri.parse(photo),null,Modifier.fillMaxSize(),
             contentScale=androidx.compose.ui.layout.ContentScale.Crop,alpha=.72f)
+        gallery!=null->coil.compose.AsyncImage(gallery,null,Modifier.fillMaxSize(),
+            contentScale=androidx.compose.ui.layout.ContentScale.Crop)
         art!=null->{
             coil.compose.AsyncImage(art.image,null,Modifier.fillMaxSize(),
                 contentScale=androidx.compose.ui.layout.ContentScale.Crop)
@@ -1849,7 +1861,7 @@ internal fun ChatBackdrop(name:String,art:CollectionStyle?,tone:Int,photo:String
 }
 
 @Composable
-private fun bubblePalette():ChatPal {
+internal fun bubblePalette():ChatPal {
     val dark=LocalPal.current.dark
     val accent=MaterialTheme.colorScheme.primary
     val collection=LocalCollection.current
@@ -1969,7 +1981,7 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
         val short=LocalConfiguration.current.screenHeightDp<480
         Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)3.dp else 10.dp,vertical=if(short)2.dp else 7.dp),
             verticalAlignment=Alignment.CenterVertically){
-            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick=back),contentAlignment=Alignment.Center){
+            Box(Modifier.size(44.dp).clickable(onClick=back),contentAlignment=Alignment.Center){
                 Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).border(1.dp,edge,CircleShape).padding(10.dp),tint=cp.text)
             }
             Row(Modifier.weight(1f).clickable(enabled=!recording,onClick=details).padding(horizontal=5.dp),
@@ -1987,7 +1999,7 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
                         fontSize=10.sp,lineHeight=13.sp,color=cp.text.copy(alpha=.88f))
                 }
             }
-            Row(Modifier.clip(CircleShape).liquidLens(CircleShape,cp.header).background(glass).border(1.dp,edge,CircleShape).padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.liquidLens(CircleShape,cp.header).clip(CircleShape).background(glass).border(1.dp,edge,CircleShape).padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
                 if(!recording && calls)CallActions(chat)
                 IconButton(modifier=Modifier.size(40.dp),enabled=!recording && !finding,onClick=menu){
                     Icon(Icons.Filled.MoreHoriz,"Chat details",Modifier.size(22.dp),tint=cp.text)
@@ -2000,7 +2012,7 @@ private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtit
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(cp.header.copy(alpha=.88f)).statusBarsPadding()
+                    .glassForeground().liquidLens(RoundedCornerShape(0.dp),cp.header).background(liquidTint(cp.header.copy(alpha=.88f))).statusBarsPadding()
                     .padding(horizontal=6.dp,vertical=4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,7 +52,7 @@ fun CommunitiesScreen(chats: List<Chat>, openChat: (String) -> Unit, onSettings:
             title = "Groups",
             onSettings = onSettings
         )
-        androidx.compose.material3.OutlinedTextField(query,{query=it},singleLine=true,
+        OutlinedTextField(query,{query=it},singleLine=true,
             placeholder={Text("Search groups")},shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp))
         val matches=groups.filter { it.name.contains(query.trim(),true) }
         if(loading) LoadingRows("Groups") else if(groups.isNotEmpty() && matches.isEmpty()) {

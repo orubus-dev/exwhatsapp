@@ -1,5 +1,6 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.popupPanel
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
 
 import app.orubus.exwa.data.rememberDeviceSave
@@ -390,7 +391,7 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
                             IconButton(onClick={close();ClipPlayer.open(ctx,f,null,true,options.on("speed",default=true),download=options.on("export",default=true))}){
                                 Icon(Icons.Filled.PictureInPictureAlt,"Speed and picture in picture",tint=Color.White)
                             }
-                        BasicTextField(reply,{reply=it.take(4096)},Modifier.weight(1f).background(Color.White.copy(.18f),RoundedCornerShape(22.dp))
+                        BasicTextField(reply,{reply=it.take(4096)},Modifier.weight(1f).popupPanel(Color(0x80202020),22.dp)
                             .heightIn(min=44.dp).padding(horizontal=15.dp,vertical=10.dp),maxLines=if(compact)1 else 3,enabled=!sending,
                             cursorBrush=androidx.compose.ui.graphics.SolidColor(Color(0xff25d366)),
                             textStyle=LocalTextStyle.current.copy(color=Color.White,fontSize=16.sp,lineHeight=21.sp),
@@ -453,7 +454,7 @@ internal fun clipProblem(code:Int)=when(code){
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-internal fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(ClipProblem)->Unit){
+internal fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(ClipProblem)->Unit,documentZoom:DocumentZoom?=null){
     val ctx=LocalContext.current
     val player=remember(file){
         try{ExoPlayer.Builder(ctx).build()}catch(_:RuntimeException){null}
@@ -484,11 +485,22 @@ internal fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(Cli
     }
     LaunchedEffect(active){if(!active)player.pause()}
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP){player.pause()}
-    androidx.compose.ui.viewinterop.AndroidView(factory={PlayerView(it).also{v->
-        v.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-        v.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-        v.player=player
-    }},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
+    androidx.compose.ui.viewinterop.AndroidView(factory={context->
+        val view=if(documentZoom==null)PlayerView(context) else android.view.LayoutInflater.from(context)
+            .inflate(app.orubus.exwa.R.layout.document_video,android.widget.FrameLayout(context),false) as PlayerView
+        view.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+        view.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        view.player=player
+        view
+    },onRelease={it.player=null},modifier=Modifier.fillMaxSize(),update={view->
+        // Transform only the decoded picture. Transport controls and seeking remain accessible.
+        if(documentZoom!=null)view.videoSurfaceView?.let{surface->
+            surface.scaleX=documentZoom.scale
+            surface.scaleY=documentZoom.scale
+            surface.translationX=documentZoom.offset.x*surface.width
+            surface.translationY=documentZoom.offset.y*surface.height
+        }
+    })
 }
 
 // Only the private activity can claim this single-use, short-lived in-memory video.

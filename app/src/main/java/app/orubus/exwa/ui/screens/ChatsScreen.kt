@@ -101,7 +101,8 @@ import app.orubus.exwa.data.CoreBus
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.data.Json
 import app.orubus.exwa.data.TimeFmt
-import app.orubus.exwa.glass.glassPanel
+import app.orubus.exwa.glass.popupPanel
+import app.orubus.exwa.glass.GlassActions
 import app.orubus.exwa.ui.components.Avatar
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -322,8 +323,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
             if(!compactHeight || searching) Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal=16.dp).clip(RoundedCornerShape(collection?.corner?.dp ?: if(ios)12.dp else 28.dp))
-                    .background(p.pill).padding(start=14.dp,end=2.dp).heightIn(min=if(ios)39.dp else 50.dp),
+                    .padding(horizontal=16.dp).popupPanel(p.pill,collection?.corner?.dp ?: if(ios)16.dp else 28.dp).padding(start=14.dp,end=2.dp).heightIn(min=if(ios)39.dp else 50.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if(searchOnly) IconButton(onClick={closeSearch()}) {
@@ -501,7 +501,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
         androidx.activity.compose.BackHandler(enabled = menuFor != null) { menuFor = null }
         menuFor?.let { target ->
             val fl = locals[target.id] ?: ChatLocal.Flags()
-            ChatActionMenu(
+            GlassActions({menuFor=null}){ChatActionMenu(
                 chatName = target.name, preview=target,protected=options.concealed(target.id) || options.on("previews",target.id) || options.on("private",target.id),locked=options.on("locked",target.id),
                 flags = fl.copy(muted = options.muteUntil(target.id,target.muted || fl.muted)>muteNow, pinned = target.pinned || fl.pinned,
                     archived = target.archived || fl.archived, favorite = target.favorite || fl.favorite),
@@ -525,7 +525,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                         "delete" -> confirm=target
                     }
                 }
-            )
+            )}
         }
     }
 }
@@ -688,6 +688,7 @@ private fun ChatActionMenu(
         contentAlignment = Alignment.BottomStart
     ) {
         val ios=LocalIos.current
+        val bubbles=bubblePalette()
         val ctx=androidx.compose.ui.platform.LocalContext.current
         val high=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=14.dp,vertical=8.dp)){
@@ -696,13 +697,12 @@ private fun ChatActionMenu(
                 value=runCatching{HistoryReader(ctx).page(preview.id).messages.filter{!it.viewOnce && !it.deleted &&
                     it.kind=="text" && it.body.isNotBlank()}.takeLast(3)}.getOrDefault(emptyList())
             }
-            if(history.isNotEmpty())Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
-                .background(if(p.dark)Color(0xff101b1e) else Color(0xffefeae2)).padding(12.dp),
+            if(history.isNotEmpty())Column(Modifier.fillMaxWidth().popupPanel(p.surface,26.dp).padding(12.dp),
                 verticalArrangement=Arrangement.spacedBy(6.dp)){
                 history.forEach{m->
                     Text(m.body.take(160),Modifier.align(if(m.fromMe)Alignment.End else Alignment.Start)
                         .fillMaxWidth(.76f).clip(RoundedCornerShape(14.dp))
-                        .background(if(m.fromMe)p.bubbleOut else p.bubbleIn).padding(horizontal=10.dp,vertical=7.dp),
+                        .background(if(m.fromMe)bubbles.bubbleOutTop else bubbles.bubbleIn).padding(horizontal=10.dp,vertical=7.dp),
                         color=p.text,fontSize=14.sp,lineHeight=18.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 }
             }
@@ -710,7 +710,7 @@ private fun ChatActionMenu(
         }
         Column(
             Modifier
-                .width(if(ios)250.dp else 280.dp).background(p.surfaceHi,RoundedCornerShape(22.dp))
+                .width(if(ios)250.dp else 280.dp).popupPanel(p.surfaceHi)
 
                 .padding(vertical = 8.dp)
         ) {

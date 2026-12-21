@@ -1,5 +1,8 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.popupPanel
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import app.orubus.exwa.glass.LiquidModalBottomSheet as ModalBottomSheet
 
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
@@ -179,16 +182,25 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
     if(messageActions!=null){
         if(naming)return
         val available=id.isNotBlank() && options!=null && !saving
-        DropdownMenu(expanded=true,onDismissRequest=close){
+        DropdownMenu(expanded=true,onDismissRequest=close,modifier=Modifier.widthIn(min=224.dp)){
+            val preview=bytes
+            if(preview!=null){
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    StickerPreview(preview,Modifier.size(68.dp))
+                    Text(pack.ifBlank{if(m.fromMe)"My stickers" else "Incoming"},Modifier.weight(1f).padding(start=12.dp),
+                        maxLines=2,overflow=TextOverflow.Ellipsis,color=p.text,fontWeight=FontWeight.Medium)
+                }
+                HorizontalDivider(color=p.divider)
+            }
             if(failed)DropdownMenuItem(enabled=false,text={Text("Sticker unavailable")},onClick={})
             else if(!available)LinearProgressIndicator(Modifier.width(176.dp))
-            DropdownMenuItem(enabled=available,text={Text("Edit")},onClick={editing=true})
-            DropdownMenuItem(enabled=available,text={Text(if(favorite)"Remove from Favorites" else "Add to Favorites")},
+            DropdownMenuItem(enabled=available,leadingIcon={Icon(Icons.Default.Edit,null)},text={Text("Edit")},onClick={editing=true})
+            DropdownMenuItem(enabled=available,leadingIcon={Icon(Icons.Default.StarBorder,null)},text={Text(if(favorite)"Remove from Favorites" else "Add to Favorites")},
                 onClick={change("star",if(favorite)"" else "true")})
-            DropdownMenuItem(enabled=available,text={Text(if(pack.isBlank())"Add to sticker pack" else "Change sticker pack")},onClick={naming=true})
-            if(share!=null)DropdownMenuItem(text={Text("Forward")},onClick={close();share()})
-            DropdownMenuItem(enabled=available,text={Text("Save to device")},onClick={deviceCopy.launch("sticker-"+System.currentTimeMillis()+".webp")})
-            DropdownMenuItem(enabled=available,text={Text(if(saved)"Select multiple" else "Save and select multiple")},onClick={
+            DropdownMenuItem(enabled=available,leadingIcon={Icon(Icons.Default.LibraryAdd,null)},text={Text(if(pack.isBlank())"Add to sticker pack" else "Change sticker pack")},onClick={naming=true})
+            if(share!=null)DropdownMenuItem(leadingIcon={Icon(Icons.Default.Forward,null)},text={Text("Forward")},onClick={close();share()})
+            DropdownMenuItem(enabled=available,leadingIcon={Icon(Icons.Default.Download,null)},text={Text("Save to device")},onClick={deviceCopy.launch("sticker-"+System.currentTimeMillis()+".webp")})
+            DropdownMenuItem(enabled=available,leadingIcon={Icon(Icons.Default.Checklist,null)},text={Text(if(saved)"Select multiple" else "Save and select multiple")},onClick={
                 val image=bytes?:return@DropdownMenuItem
                 saving=true
                 scope.launch{
@@ -200,8 +212,8 @@ internal fun StickerActions(m:Message,initial:ByteArray?=null,inPack:Boolean=fal
                     finally{saving=false}
                 }
             })
-            DropdownMenuItem(text={Text("Message actions")},onClick={close();messageActions()})
-            if(saved)DropdownMenuItem(enabled=available,text={Text("Remove saved sticker",color=MaterialTheme.colorScheme.error)},onClick={removing=true})
+            DropdownMenuItem(leadingIcon={Icon(Icons.Default.MoreHoriz,null)},text={Text("Message actions")},onClick={close();messageActions()})
+            if(saved)DropdownMenuItem(enabled=available,leadingIcon={Icon(Icons.Default.Delete,null)},text={Text("Remove saved sticker",color=MaterialTheme.colorScheme.error)},onClick={removing=true})
         }
         return
     }
@@ -391,7 +403,7 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
             (query.isBlank() || (if(favorite)"synced favorites" else "recent stickers").contains(query,true))
     }
     val height=(LocalConfiguration.current.screenHeightDp*.39f).dp.coerceIn(210.dp,375.dp)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=25.dp,topEnd=25.dp)).background(p.bg)
+    Column(Modifier.fillMaxWidth().popupPanel(p.bg,28.dp)
         .navigationBarsPadding().then(if(search)Modifier.imePadding() else Modifier).height(if(browse)410.dp else height)){
         Box(Modifier.align(Alignment.CenterHorizontally).padding(top=8.dp,bottom=3.dp).size(32.dp,4.dp).background(p.textDim,CircleShape))
         if(batch.isNotEmpty())Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
@@ -413,7 +425,7 @@ internal fun StickerShelf(to:String,emoji:(String)->Unit,close:()->Unit,initialP
         }else Row(Modifier.fillMaxWidth().heightIn(min=46.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick={search=!search;query="";tab=2}){Icon(if(search)Icons.Default.Close else Icons.Default.Search,"Search stickers",tint=p.text)}
             if(search){
-                Box(Modifier.weight(1f)){
+                Box(Modifier.weight(1f).popupPanel(p.pill,16.dp).padding(8.dp)){
                     if(query.isBlank())Text("Pack name or Favorites",color=p.textDim)
                     BasicTextField(query,{query=it},singleLine=true,modifier=Modifier.fillMaxWidth(),textStyle=LocalTextStyle.current.copy(color=p.text),cursorBrush=SolidColor(p.text))
                 }

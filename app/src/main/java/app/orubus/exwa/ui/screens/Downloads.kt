@@ -16,7 +16,12 @@ import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-internal fun mediaSuffix(m:Message):String {
+// Older downloads are keyed by their historical suffix. Keep that identity stable even
+// when additional file formats become recognizable for preview, export and sharing.
+internal fun mediaSuffix(m:Message):String =
+    if(m.kind=="document")documentSuffix(m) else cachedMediaSuffix(m)
+
+internal fun cachedMediaSuffix(m:Message):String {
     val mime=runCatching { JSONObject(m.meta).optString("mimetype").substringBefore(';') }.getOrNull()
     return when(m.kind) {
         "ptt" -> "ogg"
