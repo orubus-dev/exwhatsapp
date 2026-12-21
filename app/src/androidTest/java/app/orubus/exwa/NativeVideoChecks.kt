@@ -21,6 +21,16 @@ internal suspend fun verifyNativeVideoCodec()=withContext(Dispatchers.IO){
     check(videoLayout(640,480,0,270)==VideoLayout(480,640,90))
     check(videoLayout(640,480,90)==VideoLayout(640,480,90))
     check(listOf(0,90,180,270).map(::incomingDegrees)==listOf(0,270,180,90))
+    with(app.orubus.exwa.call.CameraQuality) {
+        check(selected("")==app.orubus.exwa.call.CameraQuality.HD)
+        check(selected("FULL").supports(1920,1080))
+        check(!selected("HD").supports(1920,1080))
+        check(!selected("SD").supports(1280,720))
+        check(selected("SD").supports(640,480))
+    }
+    val full=app.orubus.exwa.call.VideoQuality(1920*1080)
+    repeat(48){full.update(0)}
+    check(full.rate==3_000_000)
     val quality=app.orubus.exwa.call.VideoQuality(1280*720)
     repeat(30){quality.update(0)}
     check(quality.rate==1_800_000)

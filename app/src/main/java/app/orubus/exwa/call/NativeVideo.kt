@@ -42,7 +42,8 @@ internal data class NativeVideoFrame(val video:String,val rotation:Int,val keyfr
 internal class NativeVideo(
     ctx:Context,
     private val failure:(String)->Unit,
-    private val needKeyframe:()->Unit={}
+    private val needKeyframe:()->Unit={},
+    initialQuality:CameraQuality=CameraQuality.HD
 ):Closeable {
     private val context=ctx.applicationContext
     private val main=Handler(Looper.getMainLooper())
@@ -69,6 +70,17 @@ internal class NativeVideo(
     private var input:Surface?=null
     private var blit:CameraBlit?=null
     private var quality=VideoQuality(640*480)
+    private var profile=initialQuality
+    private var selected=initialQuality
+    private var oversized=0
+    fun changeQuality(value:CameraQuality)=post{
+        if(selected!=value){
+            selected=value
+            profile=value
+            stopCamera()
+            openCamera()
+        }
+    }
     private var appliedRate=0
     fun feedback(retransmits:Long,missedPicture:Boolean)=post{
         if(missedPicture)requestRemote()
@@ -198,7 +210,16 @@ internal class NativeVideo(
                         buffer.position(info.offset)
                         buffer.limit(info.offset+info.size)
                         produce(ByteArray(info.size).also{buffer.get(it)})
-                    }else if(info.size>H264Access.LIMIT){awaitLocalKey=true;syncFrame()}
+                        oversized=0
+                    }else if(info.size>H264Access.LIMIT){
+                        awaitLocalKey=true
+                        if(++oversized>=3 && profile==CameraQuality.FULL){
+                            // Finish releasing this buffer before replacing the codec.
+                            post{if(codec===encoder)cameraFailed("Video exceeds the call frame size.")}
+                            return
+                        }
+                        syncFrame()
+                    }
                 }finally{codec.releaseOutputBuffer(index,false)}
                 else->return
             }
@@ -279,6 +300,7 @@ internal class NativeVideo(
     private fun startEncoder(size:Size){
         val format=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,size.width,size.height)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        oversized=0
         quality=VideoQuality(size.width*size.height)
         appliedRate=quality.rate
         format.setInteger(MediaFormat.KEY_BIT_RATE,appliedRate)
@@ -301,7 +323,13 @@ internal class NativeVideo(
 
     private fun cameraFailed(message:String){
         stopCamera()
-        fail(message)
+        // Dual streams can be rejected even when a device advertises
+        // both sizes separately. Retry once at HD without dropping audio.
+        if(profile==CameraQuality.FULL && enabled.get() && !closed.get()){
+            profile=CameraQuality.HD
+            val retry=generation
+            io.postDelayed({if(generation==retry && !closed.get())openCamera()},200L)
+        }else fail(message)
     }
 
     @SuppressLint("MissingPermission")
@@ -330,7 +358,7 @@ internal class NativeVideo(
             val caps=try{codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities}
                 finally{codec.release()}
             val size=config.getOutputSizes(MediaCodec::class.java).filter{it in previewSizes &&
-                it.width in 320..1280 && it.height in 240..720 &&
+                profile.supports(it.width,it.height) &&
                 caps?.areSizeAndRateSupported(if(sideways)it.height else it.width,
                     if(sideways)it.width else it.height,20.0)==true}
                 .maxByOrNull{it.width*it.height}

@@ -663,7 +663,6 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
         }
     }
 
-    if(opts.on("calls",default=true))app.orubus.exwa.ui.screens.DirectCallHost(opts,rows,history)
     if(opts.on("callBanner",default=true))app.orubus.exwa.ui.screens.IncomingCallCard()
     androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.features.LocalMotion provides opts.on("motion",default=true),app.orubus.exwa.ui.screens.LocalIos provides ios,app.orubus.exwa.ui.screens.LocalImmersive provides immersive) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -749,6 +748,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                 app.orubus.exwa.ui.screens.StatusComposer({statusMode=null},prefs,mode)
             }
         }
+        if(opts.on("calls",default=true))app.orubus.exwa.ui.screens.DirectCallHost(opts,rows,history)
     }
 }
 }

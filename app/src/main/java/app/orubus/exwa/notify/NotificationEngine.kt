@@ -290,7 +290,9 @@ object NotificationEngine {
     ) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         val call = channel == "calls"
-        val open=PendingIntent.getActivity(ctx,id.hashCode(),Intent(ctx,Accounts.activity()),
+        val review=Intent(ctx,Accounts.activity())
+        if(incoming!=null)review.putExtra("reviewIncomingCall",incoming)
+        val open=PendingIntent.getActivity(ctx,id.hashCode(),review,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification: Notification = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(icon)

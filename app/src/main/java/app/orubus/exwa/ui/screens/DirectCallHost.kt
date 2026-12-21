@@ -28,6 +28,7 @@ import androidx.compose.ui.window.*
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.orubus.exwa.call.*
+import app.orubus.exwa.exwaActivity
 import app.orubus.exwa.data.*
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -100,6 +101,23 @@ internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:Hi
         scope.launch(Dispatchers.IO){CallInbox.dismiss(ctx,id)}
     }
     val latest by rememberUpdatedState(options)
+    var review by remember{mutableStateOf<String?>(null)}
+    var openedAt by remember{mutableLongStateOf(System.currentTimeMillis())}
+    DisposableEffect(ctx,lifecycle){
+        val activity=ctx.exwaActivity()
+        val listener=androidx.core.util.Consumer<android.content.Intent>{intent->
+            review=intent.getStringExtra("reviewIncomingCall")
+        }
+        val watcher=LifecycleEventObserver {_,event->
+            if(event==Lifecycle.Event.ON_START)openedAt=System.currentTimeMillis()
+        }
+        activity?.addOnNewIntentListener(listener)
+        lifecycle.addObserver(watcher)
+        onDispose{
+            lifecycle.removeObserver(watcher)
+            activity?.removeOnNewIntentListener(listener)
+        }
+    }
     val names by rememberUpdatedState(rows)
     LaunchedEffect(CallLaunch.next) {
         val next=CallLaunch.next ?: return@LaunchedEffect
@@ -119,6 +137,13 @@ internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:Hi
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while(isActive) {
                 val ptr=withContext(Dispatchers.IO){CallInbox.load(ctx)}
+                // A caller can hang up while the UI is stopped. The engine
+                // removes that pointer even if the event never reached us.
+                val prior=current
+                if(prior?.nativeId!=null && !CallInbox.claimed(prior.id) && ptr?.optString("call")!=prior.id){
+                    current=null
+                    clear(prior.id)
+                }
                 if(ptr!=null && ptr.optString("call") in ended){
                     withContext(Dispatchers.IO){CallInbox.dismiss(ctx,ptr.optString("call"))}
                     delay(1000)
@@ -160,7 +185,11 @@ internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:Hi
     val item=current ?:return
     key(item.id) {
         var useNative by remember {mutableStateOf(item.native)}
-        CallPanel(item.copy(native=useNative),alternative={useNative=!useNative},canSwitch=item.native && item.nativeId==null) {kind,notice->
+        val contact=rows.firstOrNull { it.id==item.chat }
+        val profile=CameraQuality.selected(options.get(CameraQuality.key))
+        val showDetails=review==item.id || item.expires-75000L<=openedAt || !options.on("callBanner",default=true)
+        CallPanel(item.copy(native=useNative),contact,profile,showDetails,
+            alternative={useNative=!useNative},canSwitch=item.native && item.nativeId==null) {kind,notice->
             if(current?.id==item.id){
                 current=null
                 clear(item.id)
@@ -178,7 +207,8 @@ internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:Hi
 
 @Suppress("DEPRECATION")
 @Composable
-private fun CallPanel(item:Invitation,alternative:()->Unit,canSwitch:Boolean,finish:(String?,String?)->Unit) {
+private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDetails:Boolean,
+    alternative:()->Unit,canSwitch:Boolean,finish:(String?,String?)->Unit) {
     val incomingCall=item.incoming!=null || item.nativeId!=null
     val ctx=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -452,8 +482,28 @@ private fun CallPanel(item:Invitation,alternative:()->Unit,canSwitch:Boolean,fin
         }
     }
     if(!accepted) {
+        fun requestMedia(){
+            if(asking || lifetime.released)return
+            asking=true
+            try {
+                permissions.launch(if(item.video)arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA)
+                    else arrayOf(Manifest.permission.RECORD_AUDIO))
+            } catch(e:RuntimeException) {
+                asking=false
+                app.orubus.exwa.engine.CrashNet.recordFailure("Call permission request",e)
+                close(if(incomingCall)"decline" else null,"Couldn’t open permission settings. Please try again.")
+            }
+        }
+        if(incomingCall){
+            IncomingPresentation(item,contact,showDetails,profile,asking,
+                answer=::requestMedia,decline=::hangup,message={
+                    hangup()
+                    app.orubus.exwa.notify.MessageAlerts.pendingChat.value=item.chat
+                })
+            return
+        }
         AlertDialog(onDismissRequest={hangup()},
-            title={Text((if(!incomingCall)"Call " else "Incoming call from ")+item.name)},
+            title={Text("Call "+item.name)},
             text={Column{
                 if(item.native){
                     Text(if(item.video)"WhatsApp video call" else "WhatsApp voice call")
@@ -462,23 +512,14 @@ private fun CallPanel(item:Invitation,alternative:()->Unit,canSwitch:Boolean,fin
                 }else Text((if(item.video)"Video" else "Voice")+" · Both people need updated EXWA. "+
                 (if(item.incoming==null)"This sends a chat invitation. Media setup begins when they answer. " else "")+
                 "Setup messages can appear in WhatsApp. The other caller and Google’s connection service can see your IP address. Video pauses in the background.")
+                if(item.video)CallQualityPicker(profile)
                 if(canSwitch) TextButton(enabled=!asking,onClick=alternative){
                     Text(if(item.native)"Use an EXWA invitation" else "Use WhatsApp calling")
                 }
             }},
-            confirmButton={TextButton(enabled=!asking,onClick={
-                asking=true
-                try {
-                    permissions.launch(if(item.video)arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA)
-                        else arrayOf(Manifest.permission.RECORD_AUDIO))
-                } catch(e:RuntimeException) {
-                    asking=false
-                    app.orubus.exwa.engine.CrashNet.recordFailure("Call permission request",e)
-                    close(if(incomingCall)"decline" else null,"Couldn’t open permission settings. Please try again.")
-                }
-            }){Text(when{incomingCall->"Answer";item.native->"Call";else->"Send call invitation"})}},
+            confirmButton={TextButton(enabled=!asking,onClick=::requestMedia){Text(if(item.native)"Call" else "Send call invitation")}},
             dismissButton={TextButton(onClick={hangup()}){
-                Text(if(!incomingCall)"Cancel" else "Decline")}})
+                Text("Cancel")}})
         return
     }
     LaunchedEffect(Unit) {
@@ -521,7 +562,7 @@ private fun CallPanel(item:Invitation,alternative:()->Unit,canSwitch:Boolean,fin
                     if(!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
                         close(null,"Open EXWA to start video.");return@LaunchedEffect
                     }
-                    videoFeed=NativeVideo(ctx,failure={close(null,it)},needKeyframe={media?.requestRemoteKeyframe()})
+                    videoFeed=NativeVideo(ctx,initialQuality=profile,failure={close(null,it)},needKeyframe={media?.requestRemoteKeyframe()})
                     if(!camera)videoFeed?.setCamera(false)
                     else if(connected)videoFeed?.start()
                 }
@@ -550,6 +591,7 @@ private fun CallPanel(item:Invitation,alternative:()->Unit,canSwitch:Boolean,fin
                 return@LaunchedEffect
             }
             phase="Connecting…"
+            peer.selectProfile(profile)
             peer.open()
             if(muted)peer.muted(true)
             local=peer.local
@@ -627,6 +669,9 @@ private fun CallPanel(item:Invitation,alternative:()->Unit,canSwitch:Boolean,fin
                     }
                     if(item.video && (videoFeed!=null && connected || local!=null)){
                         CallControl(if(camera)"Video off" else "Video on",if(camera)Icons.Filled.Videocam else Icons.Filled.VideocamOff,!camera,::toggleCamera)
+                        CallQualityPicker(profile,live=true){quality->
+                            if(!lifetime.released)videoFeed?.changeQuality(quality) ?: peer.selectProfile(quality)
+                        }
                         if(camera)CallControl("Flip",Icons.Filled.FlipCameraIos,false){videoFeed?.switchCamera() ?: peer.flip()}
                     }
                     if(videoFeed!=null && connected){
@@ -705,7 +750,7 @@ private fun Feed(peer:DirectPeer,track:VideoTrack,self:Boolean,modifier:Modifier
 }
 
 @Composable
-private fun CallControl(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,active:Boolean,action:()->Unit){
+internal fun CallControl(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,active:Boolean,action:()->Unit){
     val cs=MaterialTheme.colorScheme
     Column(Modifier.widthIn(min=72.dp).clickable(onClick=action).padding(horizontal=5.dp),
         horizontalAlignment=Alignment.CenterHorizontally){

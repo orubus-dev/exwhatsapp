@@ -33,6 +33,13 @@ internal class DirectPeer(
     var local:VideoTrack?=null
         private set
     private var cam:CameraVideoCapturer?=null
+    var profile=CameraQuality.HD
+        private set
+    fun selectProfile(value:CameraQuality){
+        if(profile==value)return
+        if(capturing)cam?.changeCaptureFormat(value.width,value.height,24)
+        profile=value
+    }
     private var helper:SurfaceTextureHelper?=null
     private var egl:EglBase?=null
     private val context get()=requireNotNull(egl).eglBaseContext
@@ -180,7 +187,7 @@ internal class DirectPeer(
                 cam=capture
                 helper=SurfaceTextureHelper.create("ExwaCapture",context)
                 capture.initialize(requireNotNull(helper),ctx.applicationContext,source.capturerObserver)
-                capture.startCapture(640,480,24)
+                capture.startCapture(profile.width,profile.height,24)
                 capturing=true
             } else source.capturerObserver.onCapturerStarted(true)
             val track=f.createVideoTrack("camera",source)
@@ -256,7 +263,7 @@ internal class DirectPeer(
         if(closed.get() || value==capturing)return
         val capture=cam ?: return
         runCatching {
-            if(value)capture.startCapture(640,480,24)
+            if(value)capture.startCapture(profile.width,profile.height,24)
             capturing=value
             local?.setEnabled(value)
             if(!value)capture.stopCapture()

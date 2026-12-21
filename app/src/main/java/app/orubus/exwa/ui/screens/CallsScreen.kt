@@ -121,7 +121,11 @@ fun CallsScreen(contacts:List<app.orubus.exwa.data.Chat>,options:app.orubus.exwa
             onSettings = onSettings
         )
         if(options.on("calls",default=true))CallPicker(contacts.filterNot {options.concealed(it.id)})
-        Text("Recent",Modifier.padding(horizontal=16.dp,vertical=10.dp),fontWeight=FontWeight.Bold,fontSize=20.sp)
+        Row(Modifier.fillMaxWidth().padding(start=16.dp,end=6.dp),verticalAlignment=Alignment.CenterVertically){
+            Text("Recent",Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=20.sp)
+            if(options.on("calls",default=true))CallQualityPicker(app.orubus.exwa.call.CameraQuality.selected(
+                options.get(app.orubus.exwa.call.CameraQuality.key)))
+        }
         FilterChips(listOf("All", "Missed", "Incoming", "Outgoing"), filter) { filter = it }
         Spacer(Modifier.height(4.dp))
         if(failed && !loading)androidx.compose.material3.TextButton(onClick={retry++}){
