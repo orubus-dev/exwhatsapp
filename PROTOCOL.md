@@ -56,7 +56,7 @@ in Rust, inside the app. This file maps what exists and what remains.
 - Protocol constants land behind `TODO(PROTOCOL)` and are verified with a
   paired test session before each release tag.
 
-## One-to-one calling in 0.3.29
+## One-to-one calling in 0.3.30
 
 The default `native-calls` Cargo feature uses [whatsapp-rust 0.9.0](https://docs.rs/whatsapp-rust/0.9.0/whatsapp_rust/) and its direct-call host interface. Each host belongs to one live connection. It reuses that account's normal device, chat and session storage. It has no second login. Group calling and Opus-only media are outside this integration. EXWA’s existing WebRTC invitations are an explicit choice in the confirmation dialog. A failure in native mode never sends an invitation automatically.
 

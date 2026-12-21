@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.3.29_Sonar-5865F2?style=flat-square"></a>
+  <a href="https://github.com/orubus-dev/exwhatsapp/releases"><img alt="release" src="https://img.shields.io/badge/release-v0.3.30_Sonar-5865F2?style=flat-square"></a>
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-14181F?style=flat-square">
   <img alt="core" src="https://img.shields.io/badge/core-Rust%20%2B%20JNI-DEA584?style=flat-square">
   <img alt="ui" src="https://img.shields.io/badge/UI-Jetpack%20Compose-5865F2?style=flat-square">

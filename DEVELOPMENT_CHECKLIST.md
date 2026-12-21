@@ -1,4 +1,4 @@
-# EXWA 0.3.29 · Sonar development checklist
+# EXWA 0.3.30 · Sonar development checklist
 
 [Section 2–23 implementation and acceptance report](SONAR.md)
 
@@ -16,6 +16,17 @@
 - [ ] Confirm live creation, status reactions, permissions, single-use media delivery and cross-client edits on test accounts.
 - [ ] Confirm an authorized Meta AI transport and an account-management server before enabling those integrations.
 - [ ] Complete remaining editor and accessibility tests in SONAR.md.
+
+- [x] Adjust contrast, reflections and saturation in the lens shader. Measure live changes with red, blue and black backgrounds and check for color drift along a white rim.
+- [x] Verify 159 isolated Samsung checks, live chat, vision, image generation, synthetic voice and receive-only audio. Verify both account identities after the Samsung in-place Lab installation.
+- [x] Route explicit image requests in Orubus, separate the art model from the chat picker, handle partial images, preserve drafts and stop on explicit image refusals.
+- [x] Make menus, message actions and inputs use shared continuous corners, neutral glass optics, and a safe fallback for cached layers.
+- [x] Position the sheet lens inside the movable content and scope each full-screen settings dialog to its own background.
+- [x] Add gallery wallpaper selection, cross-chat document search and zoom controls.
+- [x] Add in-app Camera2 photo and video capture, filter previews and MP4 compaction.
+- [x] Add incoming presentation, outgoing video quality controls, and theme-aware Orubus screens.
+- [ ] Verify live capture and recorded audio with both cameras, permission changes, background interruptions and orientation changes.
+- [ ] Verify an incoming call from a second phone, including the cold-start and visible-app paths, and measure Full HD under load.
 
 ## Earlier release history
 
