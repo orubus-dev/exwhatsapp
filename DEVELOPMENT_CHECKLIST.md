@@ -1,6 +1,6 @@
 # EXWA Lab 0.3.33 · Build 73
 
-This combined build keeps version code 73 at the user's request. Identify the combined Lab APK by SHA-256 `1b484268d33281ddaa87c674eb4da87a3878f84e3349da5e6747fe44ae938a73`.
+This combined build keeps version code 73 at the user's request. Identify the combined Lab APK by SHA-256 `cfc21e7a2fb253102371851e3f1b2a7fdca512ddb9b2fb708164e4bf97582991`.
 
 - [x] Start a horizontal drag in the lower half of a status to seek immediately. Right moves forward and left moves back. The gesture keeps its original role across the centre line. Release resumes on the next frame.
 - [x] Swipe left in the upper half for the next status, right for the previous one. Tapping Previous starts playback from zero. Resume after an app interruption still uses the saved position.
@@ -38,9 +38,9 @@ This combined build keeps version code 73 at the user's request. Identify the co
 
 Both account identity markers and the active slot were preserved during in-place Samsung updates. Both accounts were configured for Full HD and Wi-Fi plus mobile preloading. The user confirmed the previously unavailable status feed played. A live test started at 1080p, adapted to 720p, exercised 4K capture with HD output, and exchanged audio and video through the final sample at 2 minutes 35 seconds. The final queue scheduling changes came after this call. No live call is implied by synthetic media checks.
 
-The final Samsung run returned 182 passing Android checks. Separate checks passed for background note playback, remembered speed, synthetic media, the scrolling call lenses and a synthetic photo drawn inside the secure viewer. Test playback rendered a frame with only the first 64 KiB of the fixture present. The test profile has no paired accounts. Lint reported 0 errors and 54 warnings.
+The final Samsung run returned 183 passing Android checks, including notice routing, no automatic opens and the live status gesture fixture. Separate checks passed for background note playback, remembered speed, synthetic media, the scrolling call lenses and a synthetic photo drawn inside the secure viewer. Test playback rendered a frame with only the first 64 KiB of the fixture present. The test profile has no paired accounts. Lint reported 0 errors and 54 warnings.
 
-The status upper-half hold assertion failed twice and passed with the fixture in the foreground. The cause is unresolved. The offline Rust library suite passed 117 tests. No live pairing was attempted. The Android tests use an isolated package. No live status or profile edits were made during verification.
+The status upper-half hold assertion failed intermittently. On the latest failure, Android paused and destroyed the isolated test activity before the assertion ran. The same package passed all checks with its gesture fixture in the foreground. The earlier interruptions were not independently diagnosed. The offline Rust library suite passed 117 tests. No live pairing was attempted. The Android tests use an isolated package. No live status or profile edits were made during verification.
 
 # EXWA 0.3.32 · Drift
 
@@ -160,7 +160,9 @@ Emulator tests use a silent audio source. Physical device tests disable capture 
 **Modules**  ProtectedPhoto, pipeline
 
 - [x] Samsung fixture checks passed for protected decode, sender alias matching, staging, bubble eligibility, export type detection and secure photo rendering.
-- [ ] Check fresh delivery from a stock client. After the update the receiving account synced four notice-only rows near the reported send time. None had a media ticket. The sender match is unconfirmed. No media from either linked account was opened for testing.
+- [x] Offer a package-scoped WhatsApp handoff on a notice with no payload. The Samsung resolved the chat intent without launching WhatsApp. Require a new tap to open if a file arrives while the prompt is visible.
+- [ ] Verify the handoff in the correct receiving account and confirm the primary client has the original file.
+- [ ] Check fresh delivery from a stock client. On the receiving account, five notices in the preceding hour, including the latest test, mapped to one routable conversation. None had an attached file or pending media ticket. Verify full delivery separately with a consenting sender. No media from either linked account was opened for testing.
 
 Long press Send on a plain draft to confirm a view-once photo card. Text is rendered into the image without a text caption. Long press a recorded voice note’s Send control for listen-once audio. Recipient compatibility still needs verification. V1, V2 and extension envelopes, bounded upright image decoding on Android 9+, secure in-memory video and retry before ticket redemption. Test real sender delivery and orientation. Expired, consumed and missing tickets cannot be replayed.
 

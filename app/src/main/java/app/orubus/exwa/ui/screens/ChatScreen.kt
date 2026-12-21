@@ -249,6 +249,17 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     val history = remember(ctx) { HistoryReader(ctx) }
     var storyPreview by remember(chatId){mutableStateOf<Message?>(null)}
     var oneTime by remember(chatId){mutableStateOf<Message?>(null)}
+    var noticeId by remember(chatId){ mutableStateOf<String?>(null) }
+    noticeId?.let { id ->
+        val current = messages.firstOrNull { it.id == id && it.chatId == chatId }
+        if (current == null || (!current.pendingNotice() && !current.canOpenProtected())) {
+            LaunchedEffect(id) { noticeId = null }
+        } else {
+            // Never redeem an item merely because its payload arrived while this sheet was up.
+            AttachmentNotice(current, chat?.takeIf { it.id == chatId }?.phone,
+                dismiss = { noticeId = null }, open = { noticeId = null; oneTime = current })
+        }
+    }
     oneTime?.let{photo->
         ProtectedPhoto(photo,{oneTime=null},!o.quiet(photo.chatId) && !o.on("played",default=true)){
             messages=messages.map{if(it.id==photo.id)it.copy(meta=JSONObject().put("opened",true).toString())else it}
@@ -1084,7 +1095,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                             storyPreview=runCatching{history.statusQuote(msg,quoteId,System.currentTimeMillis())}.getOrNull()
                                             if(storyPreview==null)ctx.notice("Status no longer available")
                                         }else{if(finding)closeFind();jump=quoteId}
-                                    },edits={revisionId=msg.id},photo={oneTime=msg}, onLongPress = { y ->
+                                    },edits={revisionId=msg.id},photo={if(msg.pendingNotice()) noticeId=msg.id else oneTime=msg}, onLongPress = { y ->
                                         if(job!=null)cancelVisible=!cancelVisible
                                         else{if(finding)closeFind();pressY=y;selected = msg;keyboard?.hide()}
                                     }
@@ -1801,11 +1812,11 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                     )
                     .clip(bubbleShape)
                     .then(if(msg.viewOnce && !msg.deleted) Modifier.combinedClickable(
-                        onClickLabel=if(mine || msg.protectedOpened())"View once details" else "Open once",
+                        onClickLabel=if(msg.pendingNotice())"View once options" else if(mine || msg.protectedOpened())"View once details" else "Open once",
                         onLongClick=held,
                         onClick={
                             when {
-                                msg.canOpenProtected()->photo()
+                                msg.pendingNotice() || msg.canOpenProtected()->photo()
                                 mine->ctx.notice("Sent view-once media can only be opened by the recipient.")
                                 else->ctx.notice("This view-once attachment has already been opened.")
                             }
@@ -1888,7 +1899,7 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                         Row(Modifier.heightIn(min=48.dp).padding(vertical=9.dp,horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
                             Icon(Icons.Filled.LooksOne,null,tint=if(mine)onOut else cp.text)
                             val kind=remember(msg.meta){runCatching{JSONObject(msg.meta).optString("protectedKind")}.getOrNull()}
-                            Text(if(opened)"  Opened" else if(msg.kind=="view_once_notice")"  View once · Check primary phone" else when(kind){"video"->"  View once video";"image"->"  View once photo";"ptt"->"  Listen once";else->"  View once"},color=if(mine)onOut else cp.text,fontSize=size)
+                            Text(if(opened)"  Opened" else if(msg.kind=="view_once_notice")"  View once · Open in WhatsApp" else when(kind){"video"->"  View once video";"image"->"  View once photo";"ptt"->"  Listen once";else->"  View once"},color=if(mine)onOut else cp.text,fontSize=size)
                         }
                     }else Text(
                         if(local.isNotBlank()) AnnotatedString(local) else if(msg.body.isBlank())AnnotatedString(HistoryReader.preview(msg.kind,"",false,false))

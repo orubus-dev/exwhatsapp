@@ -90,7 +90,9 @@ private fun decodeProtectedPhoto(bytes:ByteArray,bound:Int):android.graphics.Bit
 internal fun Message.protectedOpened() = status=="played" ||
     runCatching{JSONObject(meta).optBoolean("opened")}.getOrDefault(false)
 
-internal fun Message.canOpenProtected() = viewOnce && !fromMe && !deleted && !protectedOpened()
+internal fun Message.pendingNotice() = kind=="view_once_notice" && viewOnce && !fromMe && !deleted && !protectedOpened()
+
+internal fun Message.canOpenProtected() = kind!="view_once_notice" && viewOnce && !fromMe && !deleted && !protectedOpened()
 
 @Composable
 internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,
@@ -137,10 +139,6 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,
         var decoded:ByteArray?=null
         var consumed=false
         try {
-            if(photo.kind=="view_once_notice"){
-                failure="WhatsApp sent a view-once notice without the file. Check your primary phone before opening it."
-                return@LaunchedEffect
-            }
             if(runCatching{JSONObject(photo.meta).optString("protectedKind")}.getOrNull()=="unsupported"){
                 failure="This type of view-once attachment isn’t supported on this device."
                 return@LaunchedEffect
