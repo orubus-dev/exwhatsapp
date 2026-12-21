@@ -1,6 +1,8 @@
 package app.orubus.exwa.ui.screens
 
 import app.orubus.exwa.glass.popupPanel
+import app.orubus.exwa.glass.liquidLens
+import androidx.compose.ui.semantics.stateDescription
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
 import app.orubus.exwa.data.rememberDeviceSave
@@ -53,6 +55,17 @@ import org.json.JSONObject
 internal fun playStory(ready:Boolean,foreground:Boolean,holding:Boolean,paused:Boolean,panel:Boolean)=
     ready && foreground && !holding && !paused && !panel
 
+internal fun Message.statusLiked() = !fromMe && !viewOnce && !deleted && chatId=="status@broadcast" &&
+    reactions.lineSequence().any { it.substringAfterLast(':',"") in setOf("❤️","❤","💚") }
+
+internal fun Message.statusReaction(desired:Boolean, now:Long):JSONObject? {
+    val author=ownerKey()
+    if(fromMe || deleted || viewOnce || id.isBlank() || chatId!="status@broadcast" || kind!="status" ||
+        now-ts !in 0L until 86400000L || !app.orubus.exwa.call.CallWire.direct(author))return null
+    // The core resolves only the author's devices and our linked devices.
+    return JSONObject().put("chatId",author).put("id",id).put("emoji",if(desired)"❤️" else "")
+}
+
 @Composable
 internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,options:ExwaPrefs.Options,contact:app.orubus.exwa.data.Chat?,
                        reshare:(StatusSeed)->Unit,mute:()->Unit,prefs:ExwaPrefs,viewed:()->Unit, step:(Int)->Unit,close:()->Unit,chat:()->Unit,activity:(()->Unit)?=null,allowShare:Boolean=true,nextPost:Message?=null,fromStart:Boolean=false) {
@@ -64,6 +77,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     val kind=mime.substringBefore('/')
     val clip=media && kind in listOf("video","audio")
     var bytes by remember {mutableStateOf<java.io.File?>(null)}
+    var stream by remember(m.storyKey()){mutableStateOf<VerifiedVideo?>(null)}
     // Keep authenticated media in the account's private cache for repeat viewing.
     var waiting by remember(m.storyKey()){mutableStateOf(false)}
     var ready by remember {mutableStateOf(!media)}
@@ -101,22 +115,26 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     var replying by remember {mutableStateOf(false)}
     var draft by remember {mutableStateOf("")}
     var saving by remember {mutableStateOf(false)}
-    var liking by remember(m.id){mutableStateOf(false)}
+    var pendingLike by remember(m.storyKey()){mutableStateOf<Boolean?>(null)}
     val captionScroll=rememberScrollState()
     LaunchedEffect(captionScroll){
         snapshotFlow{captionScroll.isScrollInProgress}.collect{if(it)paused=true}
     }
     var portraitOpen by remember{mutableStateOf(false)}
-    val playing=playStory(ready,foreground,holding,paused,menu||exporting||error||replying||portraitOpen||liking||saving)
+    val playing=playStory(ready,foreground,holding,paused,menu||exporting||error||replying||portraitOpen||saving)
     LaunchedEffect(attempt) {
         if(!media)return@LaunchedEffect
         error=false
         ready=false
         bytes=null
+        stream=null
         progress=0f
         finished=false
         if(kind !in setOf("image","video","audio")){error=true;return@LaunchedEffect}
-        try {bytes=StickerMedia.mediaFile(ctx,m.copy(kind=kind))}
+        try {
+            withContext(Dispatchers.IO){prioritizeStatus(ctx,m)}
+            bytes=StickerMedia.mediaFile(ctx,m.copy(kind=kind),stream={stream=it})
+        }
         catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:Exception){error=true}
     }
@@ -188,23 +206,26 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     }
     val peer=m.ownerKey()
     val canReply=!m.fromMe && !m.deleted && app.orubus.exwa.call.CallWire.direct(peer)
-    var liked by remember(m.id,m.reactions){mutableStateOf(!m.fromMe && m.reactions.contains("❤"))}
+    var confirmedLike by remember(m.storyKey(),m.reactions){mutableStateOf(m.statusLiked())}
+    val liked=pendingLike ?: confirmedLike
     fun like(){
-        if(liking || !canReply)return
+        if(pendingLike!=null || !canReply)return
         val desired=!liked
-        liking=true
+        val payload=m.statusReaction(desired,System.currentTimeMillis()) ?:run {
+            ctx.notice("This status is no longer available.")
+            return
+        }
+        pendingLike=desired
         scope.launch{
             try{
-                check(System.currentTimeMillis()-m.ts in 0L until 86400000L)
-                val result=CoreBus.request("messages.react",JSONObject().put("chatId",peer).put("id",m.id)
-                    .put("emoji",if(desired)"❤️" else ""))
+                val result=CoreBus.request("messages.react",payload)
                 check(result.optBoolean("ok"))
-                liked=desired
+                confirmedLike=desired
             }catch(e:kotlinx.coroutines.CancellationException){
                 if(!kotlinx.coroutines.currentCoroutineContext().isActive)throw e
                 ctx.notice("Like not confirmed. Check the connection and try again.")
             }catch(_:Exception){ctx.notice("Like not confirmed. Try again.")}
-            finally{liking=false}
+            finally{pendingLike=null}
         }
     }
     var sticker by remember{mutableStateOf(false)}
@@ -291,9 +312,10 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             if(media && !ready && !error)StoryArtwork.get(m)?.let{
                 coil.compose.AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
             }
-            if(media && data!=null && !error){
+            val playable=data ?: stream?.target
+            if(media && playable!=null && !error){
                 if(clip){
-                    key(data){StoryPlayer(m,data,kind=="audio",playing,speed,target,fromStart,
+                    key(playable){StoryPlayer(m,playable,stream,kind=="audio",playing,speed,target,fromStart,
                         {ready=true},{progress=it},{error=true},{finished=true})}
                 }else coil.compose.AsyncImage(data,"Image status",Modifier.fillMaxSize(),
                     onSuccess={ready=true},onError={error=true})
@@ -405,7 +427,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                                 }
                             }else Spacer(Modifier.weight(1f))
                             if(eligible)RoundAction("Reshare",Icons.Filled.Repeat){repost()}
-                            if(canReply)RoundAction(if(liked)"Remove like" else "Like status",if(liked)Icons.Filled.Favorite else Icons.Filled.FavoriteBorder){like()}
+                            if(canReply)StatusHeart(liked,pendingLike!=null,::like)
                         }
                     }
                 }
@@ -570,6 +592,26 @@ private fun StoryReactions(compact:Boolean,saving:Boolean,stickers:()->Unit,send
 private val reactions=listOf("😍","😂","😮","😢","🙏","👏","🎉","💯")
 
 @Composable
+private fun StatusHeart(liked:Boolean,pending:Boolean,toggle:()->Unit){
+    val green=Color(0xff25d366)
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        if(liked && app.orubus.exwa.features.LocalMotion.current)1.15f else 1f,
+        androidx.compose.animation.core.spring(dampingRatio=.55f,stiffness=420f),label="Status heart")
+    IconToggleButton(checked=liked,onCheckedChange={toggle()},enabled=!pending,
+        modifier=Modifier.size(48.dp).semantics {
+            stateDescription=when{pending->"Updating like";liked->"Liked";else->"Not liked"}
+        }){
+        Box(Modifier.size(40.dp).liquidLens(CircleShape,Color.Black)
+            .background(Color.Black.copy(.25f),CircleShape),contentAlignment=Alignment.Center){
+            Icon(if(liked)Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                if(liked)"Remove like" else "Like status",
+                Modifier.size(22.dp).graphicsLayer{scaleX=scale;scaleY=scale},tint=if(liked)green else Color.White)
+            if(pending)CircularProgressIndicator(Modifier.size(37.dp),color=green,strokeWidth=1.5.dp)
+        }
+    }
+}
+
+@Composable
 private fun RoundAction(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,
                         fill:Color=Color.White.copy(.18f),ink:Color=Color.White,action:()->Unit){
     IconButton(onClick=action,modifier=Modifier.size(48.dp)){
@@ -581,7 +623,7 @@ private fun RoundAction(label:String,icon:androidx.compose.ui.graphics.vector.Im
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun StoryPlayer(post:Message,data:java.io.File,audio:Boolean,playing:Boolean,speed:Float,target:Float?,fromStart:Boolean,
+private fun StoryPlayer(post:Message,data:java.io.File,stream:VerifiedVideo?,audio:Boolean,playing:Boolean,speed:Float,target:Float?,fromStart:Boolean,
                         ready:()->Unit,progress:(Float)->Unit,failed:()->Unit,ended:()->Unit){
     val ctx=LocalContext.current
     val bookmarks=remember(ctx){StoryProgress(ctx)}
@@ -612,7 +654,8 @@ private fun StoryPlayer(post:Message,data:java.io.File,audio:Boolean,playing:Boo
         player.addListener(listener)
         player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true)
         val start=if(fromStart)0L else bookmarks.position(post)
-        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(android.net.Uri.fromFile(data)),start)
+        if(stream!=null)player.setMediaSource(stream.source(),start)
+        else player.setMediaItem(androidx.media3.common.MediaItem.fromUri(android.net.Uri.fromFile(data)),start)
         player.prepare()
         onDispose {keepPosition();player.removeListener(listener);player.release()}
     }

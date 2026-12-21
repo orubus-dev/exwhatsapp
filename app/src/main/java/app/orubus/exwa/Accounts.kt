@@ -1,5 +1,7 @@
 package app.orubus.exwa
 
+import app.orubus.exwa.glass.headerIcon
+
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
 
 import android.app.Activity
@@ -112,7 +114,7 @@ fun AccountButton(pairing:Boolean=false,enabled:Boolean=true) {
     var opened by remember {mutableStateOf(false)}
     if(pairing)TextButton(onClick={opened=true},enabled=enabled) {
         Text("Accounts · "+Accounts.slot,color=if(enabled)Color.White else Color.Gray)
-    } else IconButton(onClick={opened=true},enabled=enabled) {
+    } else IconButton(onClick={opened=true},modifier=Modifier.headerIcon(),enabled=enabled) {
         app.orubus.exwa.ui.screens.LineSymbol("You",androidx.compose.material3.MaterialTheme.colorScheme.onSurface,"Switch account "+Accounts.slot)
     }
     if(opened) AccountDialog{opened=false}

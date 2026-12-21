@@ -11,6 +11,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.*
 import androidx.media3.transformer.*
 import app.orubus.exwa.data.Uploads
+import app.orubus.exwa.features.UploadEncoding
+import app.orubus.exwa.features.usesSoftwareVideo
 import java.io.File
 import kotlin.math.*
 import kotlinx.coroutines.*
@@ -119,30 +121,34 @@ internal fun tempExport(ctx:Context,ext:String):File{
     return File.createTempFile("edit-",ext,dir)
 }
 internal suspend fun stageEdited(ctx:Context,uri:Uri,edit:UploadEdit?,caption:String,once:Boolean=false,force:String="",hd:Boolean=false,
-    progress:(Long)->Unit={}):org.json.JSONObject=withContext(Dispatchers.IO){
-    if(edit==null || !edit.changed || force=="document")return@withContext Uploads.stage(ctx,uri,caption,once,force,hd,progress)
+    encoding:(Int)->Unit={},progress:(Long)->Unit={}):org.json.JSONObject=withContext(Dispatchers.IO){
+    if(edit==null || !edit.changed || force=="document")return@withContext Uploads.stage(ctx,uri,caption,once,force,hd,encoding,progress)
     val video=ctx.contentResolver.getType(uri)?.startsWith("video/")==true
     val dest=tempExport(ctx,if(video || edit.track!=null)".mp4" else ".png")
     try{
-        if(video || edit.track!=null)renderMovie(ctx,uri,video,edit,dest,hd)
-        else {
+        if(video || edit.track!=null){
+            renderMovie(ctx,uri,video,edit,dest,hd,encoding)
+            ensureActive()
+            return@withContext Uploads.stageMovie(ctx,dest,caption,once,hd)
+        }else {
             val source=readPhoto(ctx,uri,if(hd)3072 else 2048)
             val rendered=try{applyPhoto(source,edit)}finally{source.recycle()}
             try{dest.outputStream().use{check(rendered.compress(Bitmap.CompressFormat.PNG,100,it))}}finally{rendered.recycle()}
         }
         ensureActive()
-        Uploads.stage(ctx,exportUri(ctx,dest),caption,once,force,hd,progress)
+        Uploads.stage(ctx,exportUri(ctx,dest),caption,once,force,hd,progress=progress)
     }finally{dest.delete()}
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEdit,dest:File,hd:Boolean)=withContext(Dispatchers.IO){
+internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEdit,dest:File,hd:Boolean,progress:(Int)->Unit={})=withContext(Dispatchers.IO){
     var softFile:File?=null
     var still:File?=null
     var overlay:Bitmap?=null
     try{
         val input:MediaItem
-        val aspect:Float
+        val sourceWidth:Int
+        val sourceHeight:Int
         val duration:Long
         if(video){
             val info=Retriever()
@@ -155,25 +161,26 @@ internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEd
                 val w=requireNotNull(info.extractMetadata(Retriever.METADATA_KEY_VIDEO_WIDTH)).toFloat()
                 val h=requireNotNull(info.extractMetadata(Retriever.METADATA_KEY_VIDEO_HEIGHT)).toFloat()
                 val r=info.extractMetadata(Retriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?:0
-                aspect=edit.ratio(if(r%180==0)w/h else h/w)
+                val croppedWidth=((if(r%180==0)w else h)*edit.cut.width).roundToInt()
+                val croppedHeight=((if(r%180==0)h else w)*edit.cut.height).roundToInt()
+                sourceWidth=if(edit.turns%2==0)croppedWidth else croppedHeight
+                sourceHeight=if(edit.turns%2==0)croppedHeight else croppedWidth
                 val cut=MediaItem.ClippingConfiguration.Builder().setStartPositionMs(edit.start).setEndPositionMs(end).build()
                 input=MediaItem.Builder().setUri(uri).setClippingConfiguration(cut).build()
             }finally{info.release()}
         }else{
             val src=readPhoto(ctx,uri,1920)
             val art=try{applyPhoto(src,edit)}finally{src.recycle()}
-            aspect=art.width.toFloat()/art.height
+            sourceWidth=art.width
+            sourceHeight=art.height
             val tmp=tempExport(ctx,".png");still=tmp
             try{tmp.outputStream().use{check(art.compress(Bitmap.CompressFormat.PNG,100,it))}}finally{art.recycle()}
             duration=edit.photoMs
             input=MediaItem.Builder().setUri(exportUri(ctx,tmp)).setMimeType("image/png").setImageDurationMs(duration).build()
         }
-        require(aspect>0 && aspect.isFinite())
-        val software=Build.VERSION.SDK_INT==29 && EncoderSelector.DEFAULT.selectEncoderInfos(MimeTypes.VIDEO_H264)
-            .firstOrNull()?.name=="c2.android.avc.encoder"
-        val side=if(software)864 else if(hd)1920 else 1280
-        fun even(x:Float)=if(software)((x/16).roundToInt()*16).coerceIn(64,side) else ((x/2).roundToInt()*2).coerceIn(64,side)
-        val w=even(side*min(1f,aspect));val h=even(side*min(1f,1/aspect))
+        val software=usesSoftwareVideo()
+        val settings=UploadEncoding.forUpload(sourceWidth,sourceHeight,hd,software)
+        val (w,h,bitrate)=settings
         val effects=mutableListOf<androidx.media3.common.Effect>()
         if(video && edit.cut!=Cut())with(edit.cut){effects.add(Crop(2*left-1,2*right-1,1-2*bottom,1-2*top))}
         if(video && edit.mirror)effects.add(ScaleAndRotateTransformation.Builder().setScale(-1f,1f).build())
@@ -187,8 +194,8 @@ internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEd
         val clip=if(software){
             val out=if(edit.track==null)dest else tempExport(ctx,".mp4").also{softFile=it}
             withTimeout(900000){
-                if(video)app.orubus.exwa.features.softwareVideo(ctx,uri,out,w,h,1800000,edit.start,edit.end,edit.muted,edit.turns,
-                    with(edit.cut){RectF(left,top,right,bottom)},overlay,mirror=edit.mirror){}
+                if(video)app.orubus.exwa.features.softwareVideo(ctx,uri,out,w,h,bitrate,edit.start,edit.end,edit.muted,edit.turns,
+                    with(edit.cut){RectF(left,top,right,bottom)},overlay,mirror=edit.mirror,progress=progress)
                 else{
                     val bitmap=requireNotNull(BitmapFactory.decodeFile(requireNotNull(still).path))
                     try{app.orubus.exwa.features.stillMovie(bitmap,out,w,h,duration)}finally{bitmap.recycle()}
@@ -210,6 +217,7 @@ internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEd
         withContext(Dispatchers.Main){
             val result=CompletableDeferred<Unit>()
             val engine=Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .apply{if(!software)setEncoderFactory(settings.encoder(ctx))}
                 .addListener(object:Transformer.Listener{
                     override fun onCompleted(composition:Composition,exportResult:ExportResult){
                         if(exportResult.videoFrameCount>0)result.complete(Unit) else result.completeExceptionally(IllegalStateException("No video frames"))
@@ -220,7 +228,14 @@ internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEd
                 }).build()
             try{
                 engine.start(composition,dest.path)
-                withTimeout(900000){result.await()}
+                val holder=ProgressHolder()
+                withTimeout(900000){
+                    while(!result.isCompleted){
+                        if(engine.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE)progress(holder.progress)
+                        delay(250)
+                    }
+                    result.await()
+                }
             }finally{if(!result.isCompleted)engine.cancel()}
         }
         check(dest.length()>0)

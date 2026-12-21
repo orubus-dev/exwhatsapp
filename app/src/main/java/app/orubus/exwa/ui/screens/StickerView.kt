@@ -140,7 +140,9 @@ internal object StickerMedia {
     }
 
     internal suspend fun mediaFile(ctx:Context,m:Message,previewOnly:Boolean=false,
-        previewBudget:Long=AUTO_PREVIEW_BYTES):File=withContext(Dispatchers.IO){
+        previewBudget:Long=AUTO_PREVIEW_BYTES,preload:StatusPreload?=null,
+        stream:((VerifiedVideo)->Unit)?=null):File=withContext(Dispatchers.IO){
+        if(preload!=null)require(previewOnly && m.chatId=="status@broadcast" && previewBudget<=STATUS_PRELOAD_BYTES)
         if(previewOnly)require(previewBudget in 1L..(16L*1024*1024))
         require(!m.viewOnce && !m.deleted && m.kind in setOf("image","video","audio","ptt","sticker","document"))
         val meta=JSONObject(m.meta)
@@ -161,8 +163,16 @@ internal object StickerMedia {
             }
             val encrypted=File.createTempFile("in-",".part",dir)
             val plain=File.createTempFile("out-",".part",dir)
+            var progressive:VerifiedVideo?=null
+            var complete=false
             try{
-                client.newBuilder().callTimeout(1,TimeUnit.HOURS).readTimeout(90,TimeUnit.SECONDS).build().newCall(request).execute().use{res->
+                if(!previewOnly && m.kind=="video" && stream!=null){
+                    progressive=VerifiedVideo.create(meta,encrypted,cached,keyMaterial(key,false,true,false))
+                    progressive?.let(stream)
+                }
+                if(preload!=null)check(preload.stillEligible())
+                val http=preload?.client(client) ?: client.newBuilder().callTimeout(1,TimeUnit.HOURS).readTimeout(90,TimeUnit.SECONDS).build()
+                http.newCall(request).execute().use{res->
                     check(res.isSuccessful)
                     val body=requireNotNull(res.body)
                     val reserve=16L*1024*1024
@@ -178,17 +188,24 @@ internal object StickerMedia {
                                 if(size<0)break
                                 total+=size
                                 if(previewOnly)require(total<=previewBudget+32)
+                                if(preload!=null && total%1048576<size)preload.checkNetwork()
                                 if(total%4194304<size)require(dir.usableSpace>total+reserve)
                                 out.write(buf,0,size)
+                                if(progressive!=null && total%VerifiedVideo.CHUNK<size)progressive.advanced(total)
                             }
                         }
                     }
                 }
                 unpackFile(key,encrypted,plain,m.kind)
+                if(preload!=null){
+                    preload.checkNetwork()
+                    check(preload.stillEligible())
+                }
                 currentCoroutineContext().ensureActive()
                 require(plain.length()>0 && plain.renameTo(cached))
+                complete=true
                 cached
-            }finally{encrypted.delete();plain.delete()}
+            }finally{progressive?.finish(complete);encrypted.delete();plain.delete()}
         }
         }
     }

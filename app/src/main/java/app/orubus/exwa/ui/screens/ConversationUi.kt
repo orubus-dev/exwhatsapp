@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.orubus.exwa.data.*
+import app.orubus.exwa.exwaActivity
 import app.orubus.exwa.ui.components.*
 import app.orubus.exwa.ui.theme.LocalPal
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -70,6 +71,51 @@ internal fun pageEntrance(distance:Float=.11f,duration:Int=235,vertical:Boolean=
         val shift=rest*minOf(size.width,520.dp.toPx())*distance
         if(vertical)translationY=shift else translationX=shift*sign
         alpha=if(fade)1f-.17f*rest else 1f
+    }
+}
+
+// Slide live pages on the same window canvas as the glass capture. Never
+// snapshot a private page, recompose the content per frame, or restart it
+// halfway through a back gesture.
+@Composable
+internal fun SlidingPage(
+    leaving:Boolean,
+    ready:Boolean=true,
+    settled:()->Unit={},
+    closed:()->Unit,
+    content:@Composable ()->Unit
+){
+    val motion=LocalMotion.current
+    val slide=remember{androidx.compose.animation.core.Animatable(if(motion)0f else 1f)}
+    val finish by rememberUpdatedState(closed)
+    val entered by rememberUpdatedState(settled)
+    val contentReady by rememberUpdatedState(ready)
+    var moving by remember{mutableStateOf(motion)}
+    LaunchedEffect(leaving,motion){
+        moving=motion
+        if(motion){
+            // Allow the first cached page and scroll anchor to be placed before
+            // revealing the list. Never wait for the network or a large import.
+            if(!leaving && !contentReady) kotlinx.coroutines.withTimeoutOrNull(135L){
+                snapshotFlow{contentReady}.first{it}
+            }
+            slide.animateTo(if(leaving)0f else 1f,androidx.compose.animation.core.tween(
+                durationMillis=if(leaving)210 else 255,
+                easing=androidx.compose.animation.core.CubicBezierEasing(.22f,.75f,.24f,1f)))
+        }else slide.snapTo(if(leaving)0f else 1f)
+        moving=false
+        if(leaving)finish() else entered()
+    }
+    Box(Modifier.fillMaxSize()){
+        Box(Modifier.fillMaxSize().layout{child,constraints->
+            val page=child.measure(constraints)
+            layout(page.width,page.height){
+                page.placeRelative(((1f-slide.value)*page.width).toInt(),0)
+            }
+        }){content()}
+        if(moving || leaving)Box(Modifier.fillMaxSize().pointerInput(Unit){
+            awaitPointerEventScope { while(true)awaitPointerEvent().changes.forEach{it.consume()} }
+        })
     }
 }
 
@@ -291,17 +337,17 @@ internal fun SwipeChat(open:Boolean, setOpen:(Boolean)->Unit, chat:Chat, pin:()-
 }
 
 @Composable
-internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, options:ExwaPrefs.Options,
+internal fun PersonPage(chatId:String, chat:Chat?, name:String, subtitle:String, calls:Boolean, options:ExwaPrefs.Options,
                          authors:Map<String,String>,edit:()->Unit,library:(String)->Unit,back:()->Unit,openMember:(String)->Unit) {
     val p=LocalPal.current
-    SettingsWindow(back) {
-        Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal=14.dp),
+    Surface(Modifier.fillMaxSize(),color=p.bg,contentColor=p.text) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal=14.dp),
             horizontalAlignment=Alignment.CenterHorizontally) {
             ExwaTopBar(if(chat?.isGroup==true)"Group info" else "Contact info",onBack=back)
             if(chat!=null) ExpandableAvatar(chat,96.dp) else Avatar(name,96.dp)
             Text(name,Modifier.padding(top=12.dp),fontSize=24.sp,lineHeight=29.sp,fontWeight=FontWeight.Bold)
-            chat?.phone?.takeIf{!name.startsWith("+") && about.trim()!=HistoryReader.formatted(it)}?.let{Text(HistoryReader.formatted(it),color=p.textDim)}
-            if(about.isNotBlank())Text(about,Modifier.padding(8.dp),color=p.textDim)
+            chat?.phone?.takeIf{!name.startsWith("+") && subtitle.trim()!=HistoryReader.formatted(it)}?.let{Text(HistoryReader.formatted(it),color=p.textDim)}
+            if(subtitle.isNotBlank())Text(subtitle,Modifier.padding(8.dp),color=p.textDim)
             if(chat?.isGroup==true){
                 var showing by remember {mutableStateOf(false)}
                 var lookup by remember {mutableStateOf("")}
@@ -324,6 +370,10 @@ internal fun PersonPage(chat:Chat?, name:String, about:String, calls:Boolean, op
                 }
             }
             if(calls)CallActions(chat)
+            if(chat?.isGroup!=true && memberAddress(chatId)) {
+                Spacer(Modifier.height(14.dp))
+                ProfileAbout(chatId,Modifier.clip(RoundedCornerShape(18.dp)).background(p.surfaceHi))
+            }
             Spacer(Modifier.height(20.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.surfaceHi)){
                 for ((key,title) in listOf("gallery" to "Media","documents" to "Documents","pins" to "Pinned","collect" to "Collections")) {
@@ -354,20 +404,23 @@ internal fun internationalNumber(query:String):String? {
 }
 
 // A non-floating window uses the actual display bounds, including during rotation.
-// The viewer and the attachment editor each own a secure, independent focus scope.
+// Media stays secure by default. An ordinary profile photo inherits the
+// activity's app-wide and private-chat screenshot policy.
 @Composable
-internal fun MediaWindow(close:()->Unit,lightSurface:Boolean=false,content:@Composable ()->Unit){
+internal fun MediaWindow(close:()->Unit,lightSurface:Boolean=false,profilePhoto:Boolean=false,content:@Composable ()->Unit){
     val ctx=LocalContext.current
     val parent=rememberCompositionContext()
     val page by rememberUpdatedState(content)
     val exit by rememberUpdatedState(close)
     val immersive=LocalImmersive.current
     val motion=LocalMotion.current
-    DisposableEffect(ctx,parent,immersive,motion,lightSurface){
+    DisposableEffect(ctx,parent,immersive,motion,lightSurface,profilePhoto){
         val modal=androidx.activity.ComponentDialog(ctx,android.R.style.Theme_Material_NoActionBar)
         val win=requireNotNull(modal.window)
-        if(!motion)win.setWindowAnimations(0)
-        win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        if(!motion || profilePhoto)win.setWindowAnimations(0)
+        val secure=android.view.WindowManager.LayoutParams.FLAG_SECURE
+        val hostFlags=ctx.exwaActivity()?.window?.attributes?.flags ?: secure
+        if(!profilePhoto || (hostFlags and secure)!=0)win.addFlags(secure) else win.clearFlags(secure)
         win.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if(lightSurface)android.graphics.Color.WHITE else 0xff17232d.toInt()))
         edgeWindow(win,immersive)
@@ -412,7 +465,7 @@ internal fun ExpandableAvatar(chat:Chat,size:Dp,enabled:Boolean=true,visibility:
         finished=true
     }
     fun close(){expanded=false;visibility(false)}
-    MediaWindow({close()}){
+    MediaWindow({close()},profilePhoto=true){
         var zoom by remember{mutableFloatStateOf(1f)}
         var offset by remember{mutableStateOf(Offset.Zero)}
         var ratio by remember{mutableFloatStateOf(1f)}
@@ -427,21 +480,30 @@ internal fun ExpandableAvatar(chat:Chat,size:Dp,enabled:Boolean=true,visibility:
             listOf(Color(0xff1f2934),Color(0xff10151c),Color(0xff19222b)))).safeDrawingPadding()){
             val source=big ?: thumb
             val authorized=remember(big,source,chat.customPhoto){shareablePortrait(big,source,chat.customPhoto)}
+            var loaded by remember(chat.id,source){mutableStateOf(false)}
             var pixels by remember(chat.id,source,authorized){mutableStateOf<android.graphics.Bitmap?>(null)}
             Box(Modifier.fillMaxSize().padding(vertical=58.dp).then(viewerEntrance()).clipToBounds().onSizeChanged{area=it}
-                .transformable(gesture).pointerInput(source){
+                .transformable(gesture).pointerInput(chat.id){
                     detectTapGestures(onDoubleTap={point->
                         zoom=if(zoom>1f)1f else 2.5f
                         offset=clamp((Offset(area.width/2f,area.height/2f)-point)*(zoom-1))
                     })
                 },contentAlignment=Alignment.Center){
-                Avatar(chat.name,144.dp,chat.id.hashCode(),thumb)
+                // Keep the current picture in the same transform while the full
+                // image decodes. Changing URL must not restart a pinch or tap.
+                val transform=Modifier.fillMaxSize().graphicsLayer{
+                    scaleX=zoom;scaleY=zoom;translationX=clamp(offset).x;translationY=clamp(offset).y
+                }
+                if(!loaded){
+                    Avatar(chat.name,144.dp,chat.id.hashCode(),thumb)
+                    if(thumb!=null && source!=thumb)
+                        coil.compose.AsyncImage(thumb,null,transform,contentScale=ContentScale.Fit)
+                }
                 if(source!=null)coil.compose.AsyncImage(
                     remember(ctx,source){coil.request.ImageRequest.Builder(ctx).data(source)
                         .size(2048,2048).allowHardware(false).diskCachePolicy(coil.request.CachePolicy.DISABLED).build()},
-                    "Profile photo",Modifier.fillMaxSize().graphicsLayer{
-                        scaleX=zoom;scaleY=zoom;translationX=clamp(offset).x;translationY=clamp(offset).y
-                    },contentScale=ContentScale.Fit,onSuccess={r->
+                    "Profile photo",transform,contentScale=ContentScale.Fit,onSuccess={r->
+                        loaded=true
                         val d=r.result.drawable
                         if(d.intrinsicWidth>0 && d.intrinsicHeight>0)ratio=d.intrinsicWidth.toFloat()/d.intrinsicHeight
                         if(authorized)pixels=(d as? android.graphics.drawable.BitmapDrawable)?.bitmap

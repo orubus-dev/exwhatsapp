@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.headerIcon
+
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
@@ -307,21 +309,24 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
             }
         }
         val expanded=query.isEmpty() && atTop && !compactHeight
-        Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+        val lens=chatNotchGap()
+        val titleMax=(config.screenWidthDp.dp-lens)/2-23.dp
+        Column(Modifier.fillMaxSize().then(if(searchOnly)Modifier.displayCutoutPadding() else Modifier).statusBarsPadding().imePadding()) {
             if(!searchOnly) Row(Modifier.fillMaxWidth().padding(start=if(inline)12.dp else 17.dp,end=if(inline)4.dp else 12.dp)
-                .heightIn(min=if(inline)52.dp else if(ios)62.dp else 64.dp),
+                .heightIn(min=if(lens>0.dp || inline)52.dp else if(ios)62.dp else 64.dp),
                 verticalAlignment=Alignment.CenterVertically){
-                Text(title,if(inline)Modifier.widthIn(max=105.dp) else Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
+                Text(title,if(lens>0.dp)Modifier.widthIn(max=titleMax) else if(inline)Modifier.widthIn(max=105.dp) else Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
                     fontFamily=if(collection==CollectionStyle.SUN)androidx.compose.ui.text.font.FontFamily.Serif else androidx.compose.ui.text.font.FontFamily.Default,
                     fontWeight=FontWeight.Bold,fontSize=if(expanded && ios)27.sp else if(expanded)30.sp else 22.sp,
                     lineHeight=if(inline)26.sp else 38.sp,color=p.text)
+                if(lens>0.dp)Spacer(Modifier.weight(1f))
                 if(inline) filterChips(Modifier.weight(1f))
                 if(compactHeight)IconButton(onClick={if(searching)closeSearch() else searchExpanded=true}){
                     Icon(if(searching)Icons.Filled.Close else Icons.Filled.Search,if(searching)"Close search" else "Open search")
                 }
                 app.orubus.exwa.AccountButton()
-                if(!ios)IconButton(onClick=onSettings){
-                    Icon(Icons.Filled.Settings,"Settings",Modifier.size(46.dp).background(p.pill,CircleShape).padding(11.dp),tint=p.text)
+                if(!ios)IconButton(onClick=onSettings,modifier=Modifier.headerIcon()){
+                    Icon(Icons.Filled.Settings,"Settings",Modifier.size(24.dp),tint=p.text)
                 }
             }
             // ---- search pill --------------------------------------------------

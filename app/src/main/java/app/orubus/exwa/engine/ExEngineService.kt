@@ -149,6 +149,7 @@ open class ExEngineService : Service() {
                     val socket = ExwaSocket(port, ipcKey)
                     CoreBus.attach(socket)
                     scope.launch { app.orubus.exwa.ui.screens.collectStickers(applicationContext) }
+                    scope.launch { app.orubus.exwa.ui.screens.preloadStatuses(applicationContext) }
                     scope.launch { app.orubus.exwa.data.StatusQueue(applicationContext).use{it.runEngine()} }
                     scope.launch { app.orubus.exwa.data.Outbox(applicationContext).use{it.runEngine()} }
                     scope.launch {

@@ -158,7 +158,7 @@ internal fun voiceRelease(stopping:Boolean,released:Boolean,cancel:Boolean,locke
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Suppress("DEPRECATION")
 @Composable
-internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Unit, shareRecording:Boolean, reply:app.orubus.exwa.data.Message?=null, ownNumber:String="", onClip:((OpusNote.Clip)->Unit)?=null, onSent: () -> Unit, onError: (String) -> Unit) {
+internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Unit, shareRecording:Boolean, reply:app.orubus.exwa.data.Message?=null, ownNumber:String="", onClip:((OpusNote.Clip)->Unit)?=null, startLocked:Boolean=false, onSent: () -> Unit, onError: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
@@ -297,6 +297,14 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
         if(ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)start()
         else runCatching{permission.launch(Manifest.permission.RECORD_AUDIO)}
             .onFailure{onError("Couldn’t request microphone access. Try again.")}
+    }
+    // The explicit Record voice note action on a call card starts locked.
+    // Recomposition, screen restoration and simply opening a card never record.
+    LaunchedEffect(chat,startLocked){
+        if(startLocked && file==null){
+            locked=true
+            begin()
+        }
     }
     var askDiscard by remember(file){mutableStateOf(false)}
     androidx.activity.compose.BackHandler(enabled=file!=null){

@@ -2,6 +2,8 @@ package app.orubus.exwa.ui.screens
 
 import app.orubus.exwa.data.rememberDeviceSave
 import android.content.Context
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -172,8 +174,9 @@ internal fun SavePermanent(m:Message,label:String="Save to device") {
             finally {busy=false}
         }
     }
-    TextButton(enabled=!busy,onClick={
+    MessageMenuRow(Icons.Filled.Download,if(busy)"Saving…" else label){
+        if(busy)return@MessageMenuRow
         val suffix=if(m.kind=="text") "txt" else mediaSuffix(m)
         save.launch((if(m.kind=="sticker")"sticker-" else if(m.kind=="ptt")"voice." else "exwa-")+m.ts+"."+suffix)
-    }){Text(if(busy)"Saving…" else label)}
+    }
 }

@@ -430,7 +430,10 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, chats: List<app.orubus.exwa.
     val density=LocalDensity.current
     var composerHeight by remember(density){mutableIntStateOf(with(density){64.dp.roundToPx()})}
     var headerHeight by remember(density){mutableIntStateOf(with(density){58.dp.roundToPx()})}
-    Column(Modifier.fillMaxSize().orubusBackdrop(canvas).safeDrawingPadding().imePadding(),
+    val lens=chatNotchGap()
+    Column(Modifier.fillMaxSize().orubusBackdrop(canvas)
+        .then(if(lens>0.dp)Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom))
+            else Modifier.safeDrawingPadding()).imePadding(),
         horizontalAlignment=Alignment.CenterHorizontally) {
         if(enabled && !plugin && opts?.on("aiNoticeSeen")==false){
             fun accept(){scope.launch{prefs.option("aiNoticeSeen",true)}}
@@ -441,7 +444,7 @@ fun OrubusScreen(prefs: ExwaPrefs, initial: String, chats: List<app.orubus.exwa.
         val empty=history.isEmpty() && !busy
         Box(Modifier.widthIn(max=740.dp).fillMaxWidth().zIndex(1f).glassForeground()
             .onSizeChanged{headerHeight=it.height}){
-        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=if(lens>0.dp)2.dp else 6.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
             Box{
                 IconButton({navigation=true},Modifier.size(48.dp).orubusPanel(Round)){

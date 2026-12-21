@@ -38,7 +38,7 @@ internal fun CallQualityPicker(selected:CameraQuality,live:Boolean=false,apply:(
         title={Text("Video quality")},
         text={
             Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()){
-                Text("For outgoing video. Resolution adapts to your camera and connection. Higher quality uses more data.",
+                Text("Full HD targets 1080p at 30 fps. Smooth HD prioritizes motion on slower connections. 4K capture uses a supported camera to send a downscaled HD picture on WhatsApp. It uses more power. Quality depends on both phones and the connection.",
                     style=MaterialTheme.typography.bodyMedium)
                 CameraQuality.values().forEach{value->
                     val checked=value==selected
@@ -58,7 +58,12 @@ internal fun CallQualityPicker(selected:CameraQuality,live:Boolean=false,apply:(
                         },verticalAlignment=Alignment.CenterVertically){
                         RadioButton(selected=checked,onClick=null)
                         Spacer(Modifier.width(12.dp))
-                        Text(value.label+" · "+value.height+"p")
+                        Text(when(value){
+                            CameraQuality.FULL -> "Full HD · 1080p · 30 fps"
+                            CameraQuality.SMOOTH -> "Smooth HD · 720p · 30 fps"
+                            CameraQuality.CAPTURE4K -> "4K capture · HD send"
+                            else -> value.label+" · "+value.height+"p"
+                        })
                     }
                 }
             }

@@ -9,6 +9,7 @@ import kotlin.math.abs
 
 internal fun checkUploadLayers() {
     checkForwarding()
+    checkUploadEncoding()
     // Pinch around an off-centre point, rotate, and translate at the same time.
     val original = Decal("Long label here", x = .4f, y = .25f)
     val transformed = original.transformAt(Offset(300f, 100f), Offset(50f, 25f), 2f, 90f, 1000, 400)

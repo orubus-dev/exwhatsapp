@@ -1,6 +1,6 @@
 # EXWA Lab 0.3.33 · Build 73
 
-This combined build keeps version code 73 at the user's request. Identify the combined Lab APK by SHA-256 `3b0b34b4e08e8430dd771b2cb3f061bec7c9ea80451582aa99ba95b80c281dc7`.
+This combined build keeps version code 73 at the user's request. Identify the combined Lab APK by SHA-256 `1b484268d33281ddaa87c674eb4da87a3878f84e3349da5e6747fe44ae938a73`.
 
 - [x] Start a horizontal drag in the lower half of a status to seek immediately. Right moves forward and left moves back. The gesture keeps its original role across the centre line. Release resumes on the next frame.
 - [x] Swipe left in the upper half for the next status, right for the previous one. Tapping Previous starts playback from zero. Resume after an app interruption still uses the saved position.
@@ -12,11 +12,35 @@ This combined build keeps version code 73 at the user's request. Identify the co
 - [x] Default to direct WhatsApp calling. Recover from a disconnected call session before an offer is created. Never automatically send an EXWA invitation or replay an uncertain offer.
 - [x] Limit local busy and timeout handling to the current ringing attempt. Keep fresh redeliveries answerable. Only explicit declines should end ringing across devices.
 - [x] Keep pending calls through sibling-only rejects. Wait for the caller’s termination or acceptance. Log call control categories without copying participant identifiers, arbitrary peer reasons or audio into these diagnostics.
-- [ ] Keep a live call ringing until the recipient answers. Three live attempts rang for about four to five seconds and ended before audio connected. The final test received three preaccept signals followed by a rejection. The receiving account saw a declined-elsewhere signal. No local hang-up or decline was requested. The originating device or service is unknown. Do not automatically retry or ignore a remote rejection.
+- [x] Use the actual cutout bounds in immersive portrait chats. Keep the profile and back button on the left, calls and menu on the right. Use safe insets on narrow or rotated displays. Crossfade between blurred and sharp message bands behind the glass and brighten the composer.
+- [x] Match account-local contact addresses for presence. Subscribe with a current contact token when available. Keep shared last seen until an update, disconnect or lifecycle stop. Expire stale online and typing states.
+- [x] Preserve the user's microphone and camera choices across transient focus loss while ringing. Suppress capture during the loss. Keep minimized and background cameras paused. Use a feathered caller portrait behind voice controls.
+- [x] Apply the app and private chat screenshot settings to normal profile photos. Keep protected media secure. Preserve the image transform when the larger photo arrives.
+- [x] Display native call records as compact cards with duration or known outcome. Offer a callback or a locked voice recording. Refresh the open conversation on call record insertion and match incoming calls to the existing thread. Show an elsewhere outcome only on a matched offer.
+- [x] Keep the conversation mounted beneath Contact Info. Animate opening and returning on the same canvas. Let the first page settle under the inbox transition and defer read handling while obscured.
+- [x] Place top-level controls beside a central camera cutout in portrait immersive mode, reserving safe insets for narrow windows, visible system bars and large text. Add separate glass controls over the feathered call portrait. Remove the shared dark control strip.
+- [x] Give individual incoming, voice and video call buttons clear centres, refracted edges and green/violet highlights. Only the separate portrait layer is sampled, including when controls scroll.
+- [x] Display contact About briefly beneath the avatar ring. Read and edit the signed-in profile About, including optional emoji and expiry. Leave local notes separate. Import valid contact tokens during future history syncs and match a verified phone/LID alias on presence silence.
+- [x] Route status likes as status reactions, restricting recipients to the author and sender devices. Handle removals and linked-device echoes. Keep chat reactions in a compact badge outside the original message.
+- [x] Make background status downloads optional per account. Check active network, battery and privacy at download time. Scan the 24-hour feed and prioritise upcoming posts from the current author. On unmetered Wi-Fi, check once a minute for up to six items, up to 16 MiB each and 48 MiB per pass. On opted-in mobile data share the existing 8 MiB per five minutes across up to three items. Exclude roaming, Data Saver and protected items.
+- [x] Feed verified segments to the status and chat video players while a download continues. Verification uses the [video sidecar field](https://github.com/wppconnect-team/wa-proto/blob/main/WAProto.proto) and [segment authentication](https://github.com/sigalor/whatsapp-web-reveng). A missing or incompatible sidecar, final segment, or MP4 with an index at the end can require waiting for the entire file. Publish the cache only after whole-file verification.
+- [x] Confirm background downloads after the in-place Samsung update. Both accounts completed six of six attempts in their first unmetered Wi-Fi batch. These are account-wide counts. Coverage of a specific author is unverified.
+- [ ] Verify startup and continuous playback with a newly received video and a large multi-post status over a mobile connection.
+- [x] Compress large chat and status videos when savings justify re-encoding, skip redundant passes and keep Original available as a document. Re-encoding can lose detail.
+- [x] Accept supported view-once photo references with a trusted CDN URL and decode in memory. Treat the entire incoming bubble as the tap target. Wait for secure viewer layout, retry a memory-constrained decode with a smaller bitmap, and keep the normal single-use open. Distinguish a notice with no file from a deliverable item. A subsequent matching delivery can fill a notice without incrementing unread twice. The native engine still consumes the open before Android finishes decoding.
+- [x] Target 1080p at 30 fps in Full HD and 720p at 30 fps in Smooth HD. Use capture timestamps, coalesce picture refreshes, bound the outgoing queue, wake on camera frames and adapt resolution under sustained pressure. Use the hours field on long calls.
+- [x] Offer 4K camera input on supported devices with HD output. Sending a native 4K stream failed a live receiving-phone check and is disabled. No 90 or 120 fps call option.
+- [ ] Verify shared presence, real like and unlike visibility and new protected-photo delivery on consenting devices. The peer controls what profile and presence data is shared.
+- [ ] Verify long calls and adaptive resolution across networks. Neither call path imposes a connected duration cap. Media failure, signal loss or remote termination can still end a call.
+- [ ] Investigate intermittent early termination of ringing on linked devices. Earlier tests received a remote rejection after roughly five seconds. Subsequent voice and video calls connected. Never automatically redial.
 
 ### Verification
 
-The offline core suite passed 103 tests with the live pairing test ignored. The separate Samsung test application passed 168 Android checks and verified background playback and 2.5× speed restoration on service restart. The Samsung suite passed again with the final native library. The installed package hash matched the saved Lab APK, and both account identity markers and the active slot were preserved.
+Both account identity markers and the active slot were preserved during in-place Samsung updates. Both accounts were configured for Full HD and Wi-Fi plus mobile preloading. The user confirmed the previously unavailable status feed played. A live test started at 1080p, adapted to 720p, exercised 4K capture with HD output, and exchanged audio and video through the final sample at 2 minutes 35 seconds. The final queue scheduling changes came after this call. No live call is implied by synthetic media checks.
+
+The final Samsung run returned 182 passing Android checks. Separate checks passed for background note playback, remembered speed, synthetic media, the scrolling call lenses and a synthetic photo drawn inside the secure viewer. Test playback rendered a frame with only the first 64 KiB of the fixture present. The test profile has no paired accounts. Lint reported 0 errors and 54 warnings.
+
+The status upper-half hold assertion failed twice and passed with the fixture in the foreground. The cause is unresolved. The offline Rust library suite passed 117 tests. No live pairing was attempted. The Android tests use an isolated package. No live status or profile edits were made during verification.
 
 # EXWA 0.3.32 · Drift
 
@@ -135,11 +159,12 @@ Emulator tests use a silent audio source. Physical device tests disable capture 
 
 **Modules**  ProtectedPhoto, pipeline
 
-- [x] Samsung fixture checks passed for `protectedDecode`, `protectedSenderAliases`, `viewOnceStaging`.
+- [x] Samsung fixture checks passed for protected decode, sender alias matching, staging, bubble eligibility, export type detection and secure photo rendering.
+- [ ] Check fresh delivery from a stock client. After the update the receiving account synced four notice-only rows near the reported send time. None had a media ticket. The sender match is unconfirmed. No media from either linked account was opened for testing.
 
 Long press Send on a plain draft to confirm a view-once photo card. Text is rendered into the image without a text caption. Long press a recorded voice note’s Send control for listen-once audio. Recipient compatibility still needs verification. V1, V2 and extension envelopes, bounded upright image decoding on Android 9+, secure in-memory video and retry before ticket redemption. Test real sender delivery and orientation. Expired, consumed and missing tickets cannot be replayed.
 
-- [ ] Open one fresh photo and one fresh video from a test sender once, retry an interrupted download, close and verify that no shared copy exists. Retained ordinary media follows its separate rules.
+- [ ] Open one fresh photo and one fresh video from a test sender once, retry an interrupted download, close and verify that no shared copy exists without a confirmed export. Retained ordinary media follows its separate rules.
 
 ### 24. Engineering standards and testing · Testing
 
@@ -375,7 +400,7 @@ WhatsApp describes [encrypted peer and relay transport](https://engineering.fb.c
 
 The Orubus plugin negotiates a WebRTC audio stream through the provider relay. Voice and text are separate sessions. Voice never falls back to a web chat, bundled voice model or Android speech synthesis. The plugin still uses Chromium internally for regular SDK initialization.
 
-The [single-open behavior](https://about.fb.com/news/2021/08/view-once-photos-and-videos-on-whatsapp/) is kept for protected media. The Save action applies to eligible ordinary attachments only.
+The [single-open behavior](https://about.fb.com/news/2021/08/view-once-photos-and-videos-on-whatsapp/) is kept for protected media. In EXWA on Android 10 and later, Download in the live photo or video viewer is an explicit extension for media the user owns or has permission to retain. The user confirms permission for each export. EXWA relies on the user’s confirmation and cannot independently verify the grant. A confirmed copy outlives the viewer. No automatic export, replay, batch save or recovery from a missing attachment is provided.
 
 ## Tide verification
 

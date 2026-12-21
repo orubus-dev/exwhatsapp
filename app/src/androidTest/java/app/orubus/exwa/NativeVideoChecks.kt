@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.os.SystemClock
 import android.util.Base64
 import app.orubus.exwa.call.H264Access
+import app.orubus.exwa.call.CameraProgress
 import app.orubus.exwa.call.videoLayout
 import app.orubus.exwa.call.VideoLayout
 import app.orubus.exwa.call.incomingDegrees
@@ -30,7 +31,32 @@ internal suspend fun verifyNativeVideoCodec()=withContext(Dispatchers.IO){
     }
     val full=app.orubus.exwa.call.VideoQuality(1920*1080)
     repeat(48){full.update(0)}
-    check(full.rate==3_000_000)
+    check(full.rate==3_000_000 && full.framePeriodNs==50_000_000L)
+    val fast=app.orubus.exwa.call.VideoQuality(1920*1080,true)
+    check(app.orubus.exwa.call.CameraQuality.FULL.fps==30 && fast.framePeriodNs==33_333_333L)
+    check(fast.rate==2_000_000)
+    repeat(6){
+        fast.congested()
+        fast.congested()
+        fast.update(0)
+    }
+    check(!fast.reduceResolution && fast.rate==2_000_000)
+    check(app.orubus.exwa.ui.screens.callElapsed(3599)=="59:59")
+    check(app.orubus.exwa.ui.screens.callElapsed(3600)=="1:00:00")
+    check(app.orubus.exwa.ui.screens.callElapsed(90061)=="25:01:01")
+    repeat(5){fast.update(it*8L)}
+    check(fast.reduceResolution && fast.framePeriodNs<=50_000_000L)
+    val smooth=app.orubus.exwa.call.VideoQuality(1280*720,true)
+    check(smooth.framePeriodNs==33_333_333L)
+    check(app.orubus.exwa.call.CameraQuality.selected("UHD")==app.orubus.exwa.call.CameraQuality.FULL)
+    repeat(4){smooth.update(it*10L)}
+    check(smooth.framePeriodNs==50_000_000L)
+    smooth.update(40L)
+    check(smooth.reduceResolution)
+    val reduced=app.orubus.exwa.call.VideoQuality(432*768,true,smooth.rate)
+    check(!reduced.reduceResolution && reduced.rate==smooth.rate)
+    val source=app.orubus.exwa.call.CameraQuality.CAPTURE4K
+    check(source.oversample(3840,2160) && !source.supports(3840,2160) && source.supports(1280,720))
     val quality=app.orubus.exwa.call.VideoQuality(1280*720)
     repeat(30){quality.update(0)}
     check(quality.rate==1_800_000)
@@ -40,6 +66,16 @@ internal suspend fun verifyNativeVideoCodec()=withContext(Dispatchers.IO){
     check(quality.rate==480_000)
     quality.congested();quality.congested()
     check(quality.update(100)==336_000)
+    val progress=CameraProgress(100)
+    check(progress.check(899)==CameraProgress.Action.NONE)
+    check(progress.check(900)==CameraProgress.Action.SYNC)
+    check(progress.check(1600)==CameraProgress.Action.NONE)
+    check(!progress.emitted(1800))
+    check(progress.check(2300)==CameraProgress.Action.NONE)
+    repeat(29){check(!progress.emitted(1900+it*100L))}
+    check(progress.emitted(4800))
+    check(progress.check(5800)==CameraProgress.Action.SYNC)
+    check(progress.check(6800)==CameraProgress.Action.REOPEN)
     val chain=H264Access.Continuity()
     check(!chain.gap(14,4,true) && !chain.gap(15,4,false) && !chain.gap(0,4,false))
     check(chain.gap(2,4,false) && !chain.gap(0,4,true) && !chain.gap(1,4,false))
@@ -133,22 +169,27 @@ internal suspend fun verifyNativeVideoCodec()=withContext(Dispatchers.IO){
 
 // Synthetic asymmetric picture, no camera or microphone. Run the production
 // surface pipeline through the hardware encoder and verify decoded pixels.
-internal suspend fun verifyCameraBlit(hd:Boolean=false)=withContext(Dispatchers.IO){
+internal suspend fun verifyCameraBlit(hd:Boolean=false,uhd:Boolean=false,oversample:Boolean=false,resize:Boolean=false)=withContext(Dispatchers.IO){
     val mime=MediaFormat.MIMETYPE_VIDEO_AVC
-    val size=if(hd)android.util.Size(720,1280) else android.util.Size(480,640)
+    val size=if(resize)android.util.Size(432,768) else if(uhd)android.util.Size(2160,3840) else if(hd)android.util.Size(720,1280) else android.util.Size(480,640)
     val worker=android.os.HandlerThread("Synthetic projection").apply{start()}
     val handler=android.os.Handler(worker.looper)
     val encoder=MediaCodec.createEncoderByType(mime)
     var projection:app.orubus.exwa.call.CameraBlit?=null
     var input:android.view.Surface?=null
     val failed=java.util.concurrent.atomic.AtomicBoolean()
-    val stream=H264Access.Stream()
+    val stream=H264Access.Stream(localEncoder=true)
     var key:ByteArray?=null
     try{
         encoder.configure(MediaFormat.createVideoFormat(mime,size.width,size.height).apply{
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_FRAME_RATE,20)
-            setInteger(MediaFormat.KEY_BIT_RATE,840000)
+            setInteger(MediaFormat.KEY_FRAME_RATE,if(hd||uhd)30 else 20)
+            setInteger(MediaFormat.KEY_BIT_RATE,if(uhd)5_000_000 else 1_200_000)
+            if(uhd){
+                setInteger(MediaFormat.KEY_PROFILE,MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                setInteger(MediaFormat.KEY_LATENCY,0)
+                setInteger(MediaFormat.KEY_PRIORITY,0)
+            }
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1)
         },null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
         val surface=encoder.createInputSurface()
@@ -157,8 +198,13 @@ internal suspend fun verifyCameraBlit(hd:Boolean=false)=withContext(Dispatchers.
         val ready=java.util.concurrent.CompletableFuture<android.view.Surface>()
         handler.post{
             try{
-                val pipe=app.orubus.exwa.call.CameraBlit.open(handler,surface,size,size,true,0){failed.set(true)}
+                val sourceSize=if(oversample)android.util.Size(2160,3840) else if(resize)android.util.Size(1080,1920) else size
+                val pipe=app.orubus.exwa.call.CameraBlit.open(handler,surface,sourceSize,size,true,0){failed.set(true)}
                 projection=pipe
+                if(resize){
+                    pipe.detachOutput()
+                    pipe.replaceOutput(surface,size)
+                }
                 ready.complete(pipe.surface)
             }catch(e:Exception){ready.completeExceptionally(e)}
         }
@@ -170,7 +216,7 @@ internal suspend fun verifyCameraBlit(hd:Boolean=false)=withContext(Dispatchers.
             val canvas=source.lockCanvas(null)
             try{
                 canvas.drawColor(android.graphics.Color.BLACK)
-                canvas.drawRect(0f,0f,size.width/2f,size.height/2f,android.graphics.Paint().apply{color=android.graphics.Color.WHITE})
+                canvas.drawRect(0f,0f,canvas.width/2f,canvas.height/2f,android.graphics.Paint().apply{color=android.graphics.Color.WHITE})
             }finally{source.unlockCanvasAndPost(canvas)}
             when(val i=encoder.dequeueOutputBuffer(info,80000)){
                 MediaCodec.INFO_OUTPUT_FORMAT_CHANGED->{
@@ -198,6 +244,7 @@ internal suspend fun verifyCameraBlit(hd:Boolean=false)=withContext(Dispatchers.
     }
     val config=checkNotNull(stream.config())
     check(config.width==size.width && config.height==size.height)
+    if(uhd)check(runCatching{H264Access.Stream().read(checkNotNull(key))}.isFailure)
     val decoder=MediaCodec.createDecoderByType(mime)
     try{
         val format=MediaFormat.createVideoFormat(mime,size.width,size.height).apply{

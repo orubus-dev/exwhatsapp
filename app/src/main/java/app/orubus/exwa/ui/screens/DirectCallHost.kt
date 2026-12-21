@@ -1,8 +1,19 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.callLens
+
 import app.orubus.exwa.glass.liquidLens
 import app.orubus.exwa.glass.glassForeground
 import app.orubus.exwa.ui.components.ChatAvatar
+import app.orubus.exwa.ui.components.portraitSource
+import app.orubus.exwa.ui.components.LocalPortraits
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import app.orubus.exwa.ui.theme.LocalPal
 import androidx.compose.ui.text.style.TextOverflow
 import app.orubus.exwa.glass.liquidTint
@@ -47,6 +58,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import org.webrtc.VideoTrack
 import java.util.UUID
+
+// Ringing another account on this device can temporarily take audio focus.
+// Never write that transient state back into the user's mic or camera choices.
+internal data class CallCapture(val muted:Boolean, val camera:Boolean, val suspended:Boolean) {
+    val silence get()=muted || suspended
+    val showCamera get()=camera && !suspended
+}
 
 // End may arrive from the foreground notification or RTC while the Activity
 // recomposer is paused. Never defer camera or microphone release to recomposition.
@@ -411,6 +429,25 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
             onDispose{if(registered)runCatching{audio.removeOnCommunicationDeviceChangedListener(listener)}}
         }
     }
+    fun applyFocus(suspendCapture:Boolean){
+        if(lifetime.released || interrupted==suspendCapture)return
+        interrupted=suspendCapture
+        if(interrupted && sharing)videoFeed?.stopSharing()
+        if(!interrupted && item.video && camera &&
+            (CallLaunch.minimizedId==item.id || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ||
+                ctx.checkSelfPermission(Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED)){
+            cameraPaused=true
+            camera=false
+        }
+        val capture=CallCapture(muted,camera,interrupted)
+        media?.mute(capture.silence) ?: peer.muted(capture.silence)
+        if(item.video && camera){
+            videoFeed?.let{
+                if(capture.showCamera && connected)it.start()
+                it.setCamera(capture.showCamera)
+            } ?: peer.camera(capture.showCamera)
+        }
+    }
     val focus=remember {
         android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(android.media.AudioAttributes.Builder()
@@ -419,14 +456,8 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
             .setOnAudioFocusChangeListener({change->
                 if(focusHeld)when(change){
                     AudioManager.AUDIOFOCUS_LOSS->hangup()
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK->{
-                        if(sharing)videoFeed?.stopSharing()
-                        interrupted=true
-                        muted=true
-                        media?.mute(true) ?: peer.muted(true)
-                        if(item.video && camera){camera=false;videoFeed?.setCamera(false) ?: peer.camera(false)}
-                    }
-                    AudioManager.AUDIOFOCUS_GAIN->interrupted=false
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK->applyFocus(true)
+                    AudioManager.AUDIOFOCUS_GAIN->applyFocus(false)
                 }
             },android.os.Handler(android.os.Looper.getMainLooper())).build()
     }
@@ -647,7 +678,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                             ctx.notice(reason)
                         }
                     },needKeyframe={media?.requestRemoteKeyframe()})
-                    if(!camera)videoFeed?.setCamera(false)
+                    if(!camera || interrupted)videoFeed?.setCamera(false)
                     if(connected)videoFeed?.start()
                 }
                 if(lifetime.released)return@LaunchedEffect
@@ -655,7 +686,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                     if(it!="connecting" || connectedAt>0L)nativeState(it)
                 },{close(null,it)})
                 media=engine
-                if(muted)engine.mute(true)
+                if(muted || interrupted)engine.mute(true)
                 engine.run()
                 if(!lifetime.released)close(null,"Call ended")
                 return@LaunchedEffect
@@ -677,9 +708,9 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
             phase="Connecting…"
             peer.selectProfile(profile)
             peer.open()
-            if(muted)peer.muted(true)
+            if(muted || interrupted)peer.muted(true)
             local=peer.local
-            if(item.video && !camera)peer.camera(false)
+            if(item.video && (!camera || interrupted))peer.camera(false)
             if(!offerer)peer.remote(false,incoming.sdp)
             val sdp=peer.describe(!offerer)
             ensureActive()
@@ -699,9 +730,10 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
         }
     }
     fun toggleMute(){
-        if(interrupted || lifetime.released)return
+        if(lifetime.released)return
         muted=!muted
-        media?.mute(muted) ?: peer.muted(muted)
+        val silence=muted || interrupted
+        media?.mute(silence) ?: peer.muted(silence)
     }
     fun minimize(){
         if(lifetime.released)return
@@ -713,7 +745,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
         }
         CallLaunch.minimizedId=item.id
     }
-    val caption=if(sharing)"Sharing screen" else if(interrupted)"Audio interrupted" else if(connected)"%02d:%02d".format(elapsed/60,elapsed%60) else phase
+    val caption=if(sharing)"Sharing screen" else if(interrupted && connected)"Audio paused" else if(connected)callElapsed(elapsed) else phase
     if(CallLaunch.minimizedId==item.id){
         val pal=LocalPal.current
         Row(Modifier.glassForeground().zIndex(8f).safeDrawingPadding().padding(horizontal=10.dp,vertical=4.dp)
@@ -735,11 +767,11 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
             if(sharing)IconButton(onClick={videoFeed?.stopSharing()}) {
                 Icon(Icons.Filled.StopScreenShare,"Stop screen sharing",tint=Color(0xFFDF3045))
             }
-            IconButton(onClick=::toggleMute,enabled=!interrupted) {
+            IconButton(onClick=::toggleMute,modifier=Modifier.callLens(active=muted)) {
                 Icon(if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,if(muted)"Unmute" else "Mute",tint=pal.text)
             }
             IconButton(onClick=::hangup) {
-                Icon(Icons.Filled.CallEnd,"End call",Modifier.size(40.dp).background(Color(0xFFBE233B),CircleShape)
+                Icon(Icons.Filled.CallEnd,"End call",Modifier.size(40.dp).callLens(tint=Color(0xbbe31244))
                     .padding(9.dp),tint=Color.White)
             }
         }
@@ -761,47 +793,58 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
             }
             cameraPaused=false
             camera=!camera
+            if(app.orubus.exwa.BuildConfig.DEBUG)
+                android.util.Log.i("ExwaMedia",if(camera)"Camera control enabled" else "Camera control disabled")
             videoFeed?.let { if(camera)it.start();it.setCamera(camera) } ?: peer.camera(camera)
         }
-        Surface(Modifier.fillMaxSize()){
+        CallSurface(item.video,contact ?: Chat(item.chat,item.name,"",0L,0)){
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    IconButton(onClick=::minimize){Icon(Icons.Filled.KeyboardArrowDown,"Minimize call")}
+                    IconButton(onClick=::minimize,modifier=Modifier.callLens()){Icon(Icons.Filled.KeyboardArrowDown,"Minimize call")}
                     Text(item.name,Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall,maxLines=2,
                         overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                     Spacer(Modifier.width(48.dp))
                 }
                 Text(caption)
                 if(bluetooth || headset)Text(if(bluetooth)"Bluetooth audio" else "Headset audio",
-                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    style=MaterialTheme.typography.bodySmall,color=LocalContentColor.current.copy(alpha=.78f))
                 Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                    if(remote==null)Icon(if(item.video)Icons.Filled.Videocam else Icons.Filled.Phone,null,Modifier.size(74.dp))
+                    if(item.video && remote==null)Icon(Icons.Filled.Videocam,null,Modifier.size(74.dp))
                     val native=videoFeed
                     val remoteTrack=remote
                     val localTrack=local
                     if(native!=null || remoteTrack!=null || localTrack!=null){
                         CallPictures(
                             showRemote=native!=null || remoteTrack!=null,
-                            showLocal=camera && (native!=null || localTrack!=null)
+                            showLocal=camera && !interrupted && (native!=null || localTrack!=null)
                         ){ self->
                             if(native!=null)NativeVideoView(native,self,Modifier.fillMaxSize())
                             else (if(self)localTrack else remoteTrack)?.let{Feed(peer,it,self,Modifier.fillMaxSize())}
                         }
                     }
-                    if(connected && cameraPaused && !interrupted && !sharing){
-                        FilledTonalButton(onClick=::toggleCamera,modifier=Modifier.align(Alignment.BottomCenter).padding(8.dp)){
+                    if(connected && item.video && !camera && !interrupted && !sharing && !shareRequest){
+                        FilledTonalButton(onClick=::toggleCamera,modifier=Modifier.align(Alignment.BottomCenter).padding(8.dp).callLens(),
+                            colors=ButtonDefaults.filledTonalButtonColors(containerColor=Color.Transparent,contentColor=Color.White)){
                             Icon(Icons.Filled.VideocamOff,null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Camera paused · Resume video")
+                            Text(if(cameraPaused)"Camera paused · Resume video" else "Camera off · Turn video on")
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+                val rail=if(item.video)Modifier.fillMaxWidth() else Modifier
+                Row(rail.horizontalScroll(rememberScrollState()).padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
                     if(media!=null || local!=null || (!item.video && sent)){
                     CallControl(if(muted)"Unmute" else "Mute",if(muted)Icons.Filled.MicOff else Icons.Filled.Mic,muted,::toggleMute)
                     CallControl(if(speaker)"Earpiece" else "Speaker",if(speaker)Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,speaker){
                         if(route(false,!speaker)){speaker=!speaker;bluetooth=false}
                         else ctx.notice("Audio route unavailable.")
+                    }
+                    if(!sharing && item.video && (videoFeed!=null && connected || local!=null)){
+                        CallControl(if(camera)"Stop video" else "Start video",if(camera)Icons.Filled.Videocam else Icons.Filled.VideocamOff,!camera,::toggleCamera)
+                        CallQualityPicker(profile,live=true){quality->
+                            if(!lifetime.released)videoFeed?.changeQuality(quality) ?: peer.selectProfile(quality)
+                        }
+                        if(camera)CallControl("Flip",Icons.Filled.FlipCameraIos,false){videoFeed?.switchCamera() ?: peer.flip()}
                     }
                     if(videoFeed!=null && (connected || sharing) && projections!=null){
                         CallControl(if(sharing)"Stop sharing" else "Share screen",
@@ -819,13 +862,6 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                             }
                         }
                     }
-                    if(!sharing && item.video && (videoFeed!=null && connected || local!=null)){
-                        CallControl(if(camera)"Video off" else "Video on",if(camera)Icons.Filled.Videocam else Icons.Filled.VideocamOff,!camera,::toggleCamera)
-                        CallQualityPicker(profile,live=true){quality->
-                            if(!lifetime.released)videoFeed?.changeQuality(quality) ?: peer.selectProfile(quality)
-                        }
-                        if(camera)CallControl("Flip",Icons.Filled.FlipCameraIos,false){videoFeed?.switchCamera() ?: peer.flip()}
-                    }
                     if(videoFeed!=null && connected){
                         CallControl("Rotate view",Icons.Filled.RotateRight,false){videoFeed?.rotateRemote()}
                     }
@@ -835,13 +871,56 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                     }
                     }
                 }
-                Button(onClick={hangup()},shape=CircleShape,colors=ButtonDefaults.buttonColors(containerColor=Color(0xFFBE233B),contentColor=Color.White)){
+                if(!item.video)Spacer(Modifier.height(16.dp))
+                Button(onClick={hangup()},modifier=Modifier.heightIn(min=48.dp)
+                    .callLens(tint=Color(0x85e31244)),shape=CircleShape,
+                    colors=ButtonDefaults.buttonColors(containerColor=liquidTint(Color(0xFFBE233B)),contentColor=Color.White)){
                     Icon(Icons.Filled.CallEnd,null)
                     Spacer(Modifier.width(8.dp))
                     Text("End call")
                 }
             }
         }
+    }
+}
+
+// Keep the call dialog's glass source local to the dialog. Never refract the
+// chat beneath it, and keep live camera textures outside the capture pass.
+@Composable
+internal fun CallSurface(video:Boolean,contact:Chat,incoming:Boolean=false,content:@Composable ()->Unit){
+    val preview=portraitSource(contact)
+    val portraits=LocalPortraits.current
+    var full by remember(contact.id,contact.customPhoto){mutableStateOf<String?>(null)}
+    LaunchedEffect(contact.id,contact.customPhoto,portraits){
+        if(!contact.customPhoto && portraits!=null && CoreBus.connected){
+            full=runCatching{portraits.preview(contact.id,true)}.getOrNull()
+        }
+    }
+    val source=full ?: preview
+    val ctx=LocalContext.current
+    val image=remember(ctx,source){source?.let{
+        coil.request.ImageRequest.Builder(ctx).data(it).size(1080,1080)
+            .diskCachePolicy(coil.request.CachePolicy.DISABLED).allowHardware(false).build()
+    }}
+    app.orubus.exwa.glass.CallGlassScene(backdrop={
+        Box(Modifier.fillMaxSize().background(Color(0xff101318)),contentAlignment=Alignment.Center){
+            if(image!=null){
+                coil.compose.AsyncImage(image,null,Modifier.fillMaxSize().blur(7.dp),
+                    contentScale=ContentScale.Crop,alpha=.86f,onError={if(full!=null)full=null})
+                if(!incoming)coil.compose.AsyncImage(image,null,Modifier.fillMaxWidth().aspectRatio(1f)
+                    .graphicsLayer{compositingStrategy=CompositingStrategy.Offscreen}
+                    .drawWithCache{
+                        val feather=Brush.radialGradient(0f to Color.Black,.58f to Color.Black,
+                            .82f to Color.Black.copy(.68f),1f to Color.Transparent,radius=size.minDimension*.5f)
+                        onDrawWithContent{drawContent();drawRect(feather,blendMode=BlendMode.DstIn)}
+                    },contentScale=ContentScale.Crop)
+            }else if(!video && !incoming)ChatAvatar(contact,154.dp)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                0f to Color.Black.copy(.50f),.25f to Color.Black.copy(.14f),
+                .50f to Color.Transparent,.72f to Color.Black.copy(.16f),1f to Color.Black.copy(.48f))))
+        }
+    }){
+        CompositionLocalProvider(LocalContentColor provides Color.White){content()}
     }
 }
 
@@ -901,13 +980,23 @@ private fun Feed(peer:DirectPeer,track:VideoTrack,self:Boolean,modifier:Modifier
     }
 }
 
+internal fun callElapsed(seconds:Int):String {
+    val time=seconds.coerceAtLeast(0)
+    return if(time>=3600)"%d:%02d:%02d".format(java.util.Locale.ROOT,time/3600,time/60%60,time%60)
+        else "%02d:%02d".format(java.util.Locale.ROOT,time/60,time%60)
+}
+
 @Composable
 internal fun CallControl(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,active:Boolean,action:()->Unit){
     val cs=MaterialTheme.colorScheme
+    val glass=app.orubus.exwa.glass.LocalLiquidMode.current
     Column(Modifier.widthIn(min=72.dp).clickable(onClick=action).padding(horizontal=5.dp),
         horizontalAlignment=Alignment.CenterHorizontally){
-        Icon(icon,null,Modifier.size(52.dp).liquidLens(CircleShape,cs.surfaceVariant).background(if(active)cs.onSurface else liquidTint(cs.surfaceVariant),CircleShape).padding(13.dp),
-            tint=if(active)cs.surface else cs.onSurfaceVariant)
-        Text(label,fontSize=13.sp)
+        Icon(icon,null,Modifier.size(52.dp).callLens(active=active)
+            .background(liquidTint(if(active)cs.onSurface else cs.surfaceVariant),CircleShape).padding(13.dp),
+            tint=if(glass){if(active)Color(0xffbaffeb) else Color.White}
+                else if(active)cs.surface else cs.onSurfaceVariant)
+        Spacer(Modifier.height(5.dp))
+        Text(label,fontSize=13.sp,color=Color.White)
     }
 }

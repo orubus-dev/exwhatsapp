@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.headerIcon
+
 import app.orubus.exwa.glass.popupPanel
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
@@ -390,37 +392,44 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
     androidx.activity.compose.BackHandler(enabled=chosen.isNotEmpty()){chosen=emptySet()}
     Column(Modifier.fillMaxSize()) {
     if(chosen.isNotEmpty()) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),
+        Row(Modifier.fillMaxWidth().displayCutoutPadding().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),
             verticalAlignment=Alignment.CenterVertically){
             IconButton({chosen=emptySet()}){Icon(Icons.Default.Close,"Cancel selection")}
             Text(chosen.size.toString()+" selected")
             for(a in listOf("Save","Forward","Delete"))TextButton({batchActions(a,selectedRows)}){Text(a)}
         }
     }
+    val lens=chatNotchGap()
+    val available=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val titleWidth=(if(lens>0.dp)(available-lens)/2 else available-56.dp) - (if(expanded)60.dp else 20.dp)
+    if(chosen.isEmpty()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){
+            if(expanded)IconButton(onClick={back()}){Icon(Icons.Default.ChevronLeft,"Back",Modifier.size(30.dp))}
+            Text(when{mutedOnly->"Muted updates";expanded->"Status";else->"Updates"},
+                Modifier.padding(start=if(expanded)0.dp else 8.dp).widthIn(max=titleWidth.coerceAtLeast(1.dp)),
+                fontSize=if(expanded)20.sp else 26.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
+                fontWeight=FontWeight.Bold,letterSpacing=(-.5).sp)
+            Spacer(Modifier.weight(1f))
+            Box{
+                IconButton(onClick={menu=true},modifier=Modifier.headerIcon()){
+                    Icon(Icons.Default.MoreHoriz,"Updates menu",Modifier.size(24.dp))
+                }
+                DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                    if(own.isNotEmpty())DropdownMenuItem(leadingIcon={Icon(Icons.Filled.Visibility,null)},text={Text("Views and replies")},onClick={menu=false;activityPost=own.first().id})
+                    DropdownMenuItem(text={Text("See all updates")},onClick={menu=false;listOpen=true})
+                    DropdownMenuItem(text={Text("Status privacy")},onClick={menu=false;privacy=true})
+                    DropdownMenuItem(text={Text("Check status connection")},onClick={menu=false;checking=true})
+                    DropdownMenuItem(text={Text("New voice status")},onClick={menu=false;composeStatus("voice")})
+                    if(muted.isNotEmpty() || mutedOnly)DropdownMenuItem(text={Text(if(mutedOnly)"Recent updates" else "Muted updates")},
+                        onClick={menu=false;mutedOnly=!mutedOnly;listOpen=true})
+                    DropdownMenuItem(text={Text("Settings")},onClick={menu=false;onSettings()})
+                }
+            }
+        }
+    }
     key(expanded,mutedOnly){
         LazyColumn(Modifier.fillMaxWidth().weight(1f).then(if(current==null)Modifier else Modifier.clearAndSetSemantics{}),state=if(expanded)historyList else updatesList,contentPadding=PaddingValues(bottom=24.dp+app.orubus.exwa.glass.liquidDockInset())){
             item{
-                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).height(46.dp),verticalAlignment=Alignment.CenterVertically){
-                    if(expanded)IconButton(onClick={back()}){Icon(Icons.Default.ChevronLeft,"Back",Modifier.size(30.dp))}
-                    Box{
-                        IconButton(onClick={menu=true}){
-                            Icon(Icons.Default.MoreHoriz,"Updates menu",Modifier.size(32.dp).background(p.pill,CircleShape).padding(5.dp))
-                        }
-                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                            if(own.isNotEmpty())DropdownMenuItem(leadingIcon={Icon(Icons.Filled.Visibility,null)},text={Text("Views and replies")},onClick={menu=false;activityPost=own.first().id})
-                            DropdownMenuItem(text={Text("See all updates")},onClick={menu=false;listOpen=true})
-                            DropdownMenuItem(text={Text("Status privacy")},onClick={menu=false;privacy=true})
-                            DropdownMenuItem(text={Text("Check status connection")},onClick={menu=false;checking=true})
-                            DropdownMenuItem(text={Text("New voice status")},onClick={menu=false;composeStatus("voice")})
-                            if(muted.isNotEmpty() || mutedOnly)DropdownMenuItem(text={Text(if(mutedOnly)"Recent updates" else "Muted updates")},
-                                onClick={menu=false;mutedOnly=!mutedOnly;listOpen=true})
-                            DropdownMenuItem(text={Text("Settings")},onClick={menu=false;onSettings()})
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                }
-                Text(when{mutedOnly->"Muted updates";expanded->"Status";else->"Updates"},
-                    Modifier.padding(start=16.dp,top=1.dp,bottom=8.dp),fontSize=33.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.7).sp)
                 if(!LocalIos.current || query.isNotEmpty() || expanded)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).popupPanel(p.pill,16.dp)
                     .padding(horizontal=10.dp).heightIn(min=37.dp),verticalAlignment=Alignment.CenterVertically){
                     Icon(Icons.Filled.Search,null,Modifier.size(19.dp),tint=p.textDim)

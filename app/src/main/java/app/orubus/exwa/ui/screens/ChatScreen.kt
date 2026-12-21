@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.controlLens
+
 import app.orubus.exwa.glass.liquidLens
 import app.orubus.exwa.glass.liquidTint
 
@@ -184,11 +186,11 @@ private val reactionRow = listOf("👍", "❤️", "😂", "😮", "😢", "🙏
 @Composable
 fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                memberNames: Map<String,String>, aliases: Map<String,String>, hiddenAuthors:Set<String>?, prefs: ExwaPrefs, o:ExwaPrefs.Options, globalWallpaper:String, onBack: () -> Unit, askAi: (String) -> Unit, messageTarget:String?, targetConsumed:()->Unit,openMember:(String)->Unit,
-               proposedReply:Pair<String,String>?=null, consumeProposal:()->Unit={}) {
+               proposedReply:Pair<String,String>?=null, consumeProposal:()->Unit={},pageReady:()->Unit={},obscured:Boolean=false) {
     val scope = rememberCoroutineScope()
     val style=LocalCollection.current
     val clearDisplay=o.on("clear_display")
-    val iosThread=LocalIos.current || style!=null || clearDisplay
+    val iosThread=LocalIos.current || style!=null || clearDisplay || LocalLiquidMode.current
     val heightDp=LocalConfiguration.current.screenHeightDp
     val shortWindow=heightDp<480
     val keyboardOpen=inboxKeyboardOpen()
@@ -214,6 +216,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     var searchPass by remember {mutableIntStateOf(0)}
     fun closeFind() {finding=false;query="";match=0}
     var recording by remember {mutableStateOf(false)}
+    var callNote by remember(chatId){mutableStateOf(false)}
     var pressY by remember {mutableFloatStateOf(0f)}
     var selected by remember { mutableStateOf<Message?>(null) }
     var editing by remember { mutableStateOf<Message?>(null) }
@@ -387,9 +390,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         keyboard?.show()
     }
     val chatTitle = chat?.name ?: HistoryReader.title(chatId, "")
-    val activityLabel=contactActivity(chatId,o.on("contactPresence",default=true) && chat!=null)
+    val activityLabel=contactActivity(chatId,o.on("contactPresence",default=true))
     val subtitle = when {
-        o.get("about",chatId).isNotEmpty() -> o.get("about",chatId)
+        chatId.endsWith("@g.us") && o.get("about",chatId).isNotEmpty() -> o.get("about",chatId)
         chatId.endsWith("@g.us") -> "Group"
         chat?.phone != null && chat.localMatch -> "Local match · " + HistoryReader.formatted(chat.phone)
         chat?.phone != null && chatTitle.startsWith("+") -> chat.profile.takeIf { it.isNotBlank() }?.let { "~$it" } ?: "Direct chat"
@@ -416,11 +419,6 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             LaunchedEffect(opened.id){viewingMedia=null}
         }else key(opened.id){ConversationMedia(opened.copy(senderName=names.label(row)),file,o){viewingMedia=null}}
     }
-    if(info) PersonPage(chat,chatTitle,subtitle,o.on("calls",default=true),o,
-        remember(authors,hiddenAuthors){
-            if(hiddenAuthors==null)emptyMap() else authors.filterKeys{it !in hiddenAuthors}
-        },
-        {info=false;rename=true},{info=false;library=it},{info=false},{info=false;openMember(it)})
     var pack by remember{mutableStateOf(false)}
     var forwarding by remember{mutableStateOf<Message?>(null)}
     forwarding?.let{msg->ForwardMessage(msg){forwarding=null}}
@@ -549,7 +547,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     var positioned by remember(chatId){mutableStateOf(false)}
     var unreadBoundary by remember(chatId){mutableStateOf<app.orubus.exwa.data.HistoryReader.UnreadBoundary?>(null)}
     val positions=remember(ctx){ctx.getSharedPreferences(app.orubus.exwa.Accounts.scoped("reading_positions"),0)}
-    VisibleReads(chatId,prefs,listState,indexed,positioned && !finding && !tools && !info && !attachments &&
+    LaunchedEffect(positioned,failed){if(positioned || failed)pageReady()}
+    VisibleReads(chatId,prefs,listState,indexed,positioned && !obscured && !finding && !tools && !info && !attachments &&
         viewingMedia==null && !pack && selected==null && library.isEmpty() && forwarding==null && multiForward.isEmpty() && !rename)
     LaunchedEffect(chatId) {
         launch { loadPage(false) }
@@ -586,6 +585,12 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     }
                 }
                 "message.update" -> {
+                    // Calls are persisted as a complete row. The event carries
+                    // only its identifier, so a patch of existing rows misses it.
+                    if(data?.optString("kind")=="call" && destination==chatId){
+                        loadPage(false)
+                        return@collect
+                    }
                     val mid = data?.optString("id").orEmpty()
                     if (data != null && mid.isNotEmpty()) {
                         val deleted = data?.optBoolean("deleted") ?: false
@@ -687,8 +692,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         }
     }
     val backDispatcher=androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val notchGap=if(iosThread && !(shortWindow && keyboardOpen)) chatNotchGap() else 0.dp
     ConversationFrame(backdropName,art,o.get("wallTone").toIntOrNull()?.coerceIn(0,85) ?: 0,
-        o.get("wallPhoto",chatId),iosThread,body={
+        o.get("wallPhoto",chatId),iosThread,notchGap>0.dp,body={
             val tightTyping=shortWindow && keyboardOpen && !finding && !recording && !pack
             val compactQuote=if(tightTyping)editing?:replyTo else null
             if(tightTyping){
@@ -703,9 +709,17 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     if(editing!=null)input=""
                     editing=null;replyTo=null
                 })
-            }else ThreadHeader(chat,chatTitle,subtitle,activityLabel,recording,finding,o.on("calls",default=true),
-                {if(recording) backDispatcher?.onBackPressed() else if(finding) closeFind() else onBack()},
-                {info=true},{tools=!tools},clearDisplay)
+            }else Box(Modifier.fillMaxWidth().zIndex(2f)){
+                ThreadHeader(chat,chatTitle,subtitle,activityLabel,recording,finding,o.on("calls",default=true),
+                    {if(recording) backDispatcher?.onBackPressed() else if(finding) closeFind() else onBack()},
+                    {keyboard?.hide();info=true},{tools=!tools},clearDisplay,notchGap)
+                if(!recording && !finding && !tools && !info && !keyboardOpen && !shortWindow &&
+                    app.orubus.exwa.call.CallWire.direct(chatId)){
+                    ProfileAbout(chatId,Modifier.align(Alignment.BottomStart)
+                        .offset(x=if(notchGap>0.dp)49.dp else 58.dp,y=25.dp)
+                        .glassForeground(),inHeader=true)
+                }
+            }
             androidx.activity.compose.BackHandler(enabled=tools){tools=false}
             var timer by remember{mutableStateOf(false)}
             val choices=mapOf("0" to "Off","86400" to "24 hours","604800" to "7 days","7776000" to "90 days")
@@ -918,11 +932,21 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     else->"${match+1} of ${hits.size}"+(if(older!=null)" or more" else "")+" · "+dayStamp(hit.ts)
                 },Modifier.fillMaxWidth().background(cp.header).padding(start=16.dp,bottom=6.dp),color=cp.textDim,fontSize=13.sp)
             }
+            // Only the timeline reaches underneath the system insets. The
+            // interactive capsules stay inside the safe area on every device.
+            val density=androidx.compose.ui.platform.LocalDensity.current
+            val insetTop=maxOf(WindowInsets.displayCutout.getTop(density),WindowInsets.statusBars.getTop(density))
+            val navHeight=WindowInsets.navigationBars.getBottom(density)
+            val insetBottom=when{
+                pack || keyboardOpen -> 0.dp
+                LocalImmersive.current && !shortWindow && navHeight==0 -> 14.dp
+                else -> with(density){navHeight.toDp()}
+            }
             val topReach=if(iosThread && !tightTyping && !finding && !tools && ttl=="0"){
-                if(shortWindow)48.dp else 58.dp
+                if(notchGap>0.dp)52.dp else 46.dp + with(density){insetTop.toDp()}
             }else 0.dp
             val bottomReach=if((iosThread || LocalLiquidMode.current) && !tightTyping && !finding && !recording && pending==null && sendError==null &&
-                replyTo==null && editing==null)46.dp else 0.dp
+                replyTo==null && editing==null)54.dp + insetBottom else 0.dp
             Box(Modifier.weight(1f).fillMaxWidth()){
             LazyColumn(
                 state = listState, reverseLayout = true,
@@ -1042,7 +1066,18 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         }else quoted?.let(names::label)?:"Quoted message"
                         Box(Modifier.fillMaxWidth().background(if(msg.id==hit?.id || msg.id==highlight || msg.id in basket)accent.copy(alpha=.23f) else Color.Transparent,RoundedCornerShape(12.dp))){
                             SwipeReply(msg, enabled = job==null && editing == null && !sending && !recording, onReply = { startReply(msg) }) {
-                                MessageBubble(peer=chat,ownPhoto=LocalOwnPortrait.current,
+                                if(msg.kind=="call" && !msg.deleted && !msg.viewOnce){
+                                    ThreadCallCard(msg,cp,chat,o.on("calls",default=true),
+                                        available=!recording && !sending && editing==null && !callNote,
+                                        note={
+                                            keyboard?.hide()
+                                            if(finding)closeFind()
+                                            tools=false
+                                            pack=false
+                                            replyTo=null
+                                            callNote=true
+                                        },hold={y->pressY=y;selected=msg;keyboard?.hide()})
+                                }else MessageBubble(peer=chat,ownPhoto=LocalOwnPortrait.current,
                                     participants=participants,openMember=openMember,msg = pendingReactions[msg.id]?.let{msg.copy(reactions=msg.reactions+"\nlocal:"+it+" ◷")}?:msg, options=o, end=end, author = author, quote = quoted,quoteName=quotedBy,
                                     hasQuote = !quoteId.isNullOrEmpty(), share={forwarding=msg}, present={m,f->viewingMedia=m to f}, jumpToQuote={
                                         if(isStory && quoteId!=null)scope.launch{
@@ -1141,7 +1176,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 val liquid=app.orubus.exwa.glass.LocalLiquidMode.current
                 val right=o.rightComposer(iosBar)
                 val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
-                val glass=if(liquid || clearDisplay)Color.Transparent else if(style!=null)LocalPal.current.surface.copy(.96f) else if(LocalPal.current.dark)Color(0x78101418) else Color.White.copy(.82f)
+                val glass=if(liquid || clearDisplay)cp.header.copy(.09f) else if(style!=null)LocalPal.current.surface.copy(.96f) else if(LocalPal.current.dark)Color(0x78101418) else Color.White.copy(.82f)
                 val togglePack={
                     pack=!pack
                     if(pack){focusManager.clearFocus();keyboard?.hide()} else {composerFocus.requestFocus();keyboard?.show()}
@@ -1153,7 +1188,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                         pack=false;keyboard?.hide();focusManager.clearFocus();attachments=true
                     },contentAlignment=Alignment.Center){
                         Icon(Icons.Filled.Add,"Attach",
-                            Modifier.size(36.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).padding(6.dp),tint=cp.text)
+                            Modifier.size(36.dp).controlLens().background(glass,CircleShape).border(.65.dp,cp.text.copy(.14f),CircleShape).padding(6.dp),tint=cp.text)
                     }
                     Spacer(Modifier.width(3.dp))
                 }else if(!recording && editing==null && !right){
@@ -1167,7 +1202,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 if(!recording) Column(
                     Modifier
                         .weight(1f)
-                        .liquidLens(RoundedCornerShape(22.dp),cp.header)
+                        .controlLens(RoundedCornerShape(22.dp))
                         .clip(RoundedCornerShape(22.dp))
                         .background(if(iosBar || liquid)glass else if(LocalPal.current.dark) Color(0xFF303031) else Color.White)
                         .border(.65.dp,cp.hairline,RoundedCornerShape(22.dp))
@@ -1238,21 +1273,22 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     Box(Modifier.size(42.dp).clickable(enabled=!sending){
                         pack=false;keyboard?.hide();focusManager.clearFocus();camera=true
                     },contentAlignment=Alignment.Center){
-                        LineSymbol("camera",cp.text,"Camera",modifier=Modifier.size(36.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).padding(7.dp))
+                        LineSymbol("camera",cp.text,"Camera",modifier=Modifier.size(36.dp).controlLens().background(glass,CircleShape).border(.65.dp,cp.text.copy(.14f),CircleShape).padding(7.dp))
                     }
                 }
                 if(right && !recording && editing==null){
                     IconButton(onClick=togglePack,enabled=!sending){if(pack)Icon(Icons.Filled.Keyboard,"Keyboard") else LineSymbol("sticker",cp.text,"Stickers",modifier=Modifier.size(26.dp))}
                 }
                 if(right && !recording && editing==null)IconButton(onClick={attachments=true},enabled=!sending){Icon(if(LocalIos.current)Icons.Filled.Add else Icons.Filled.AttachFile,"Attach",modifier=Modifier.size(26.dp),tint=cp.text)}
-                if (recording || (input.isBlank() && editing == null &&
+                if (recording || callNote || (input.isBlank() && editing == null &&
                     (chatId.endsWith("@lid") || chatId.endsWith("@s.whatsapp.net") || chatId.endsWith("@g.us")))) {
 
-                    VoiceRecorder(chatId, accent, reply=replyTo, ownNumber=ownNumber, onRecording={recording=it;if(it){tools=false;pack=false}}, shareRecording= !o.quiet(chatId) && !o.on("recording",default=true),onSent = {
+                    VoiceRecorder(chatId, accent, reply=replyTo, ownNumber=ownNumber,
+                        startLocked=callNote,onRecording={recording=it;if(it){tools=false;pack=false;callNote=false}}, shareRecording= !o.quiet(chatId) && !o.on("recording",default=true),onSent = {
                         replyTo=null
                         sendError = null
                         scope.launch { loadPage(false) }
-                    }, onError = { sendError = it })
+                    }, onError = { callNote=false;sendError = it })
                 } else Box(
                     Modifier
                         .size(if(iosBar)42.dp else 46.dp)
@@ -1441,7 +1477,13 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                 selected = null
                             }
                         }
-                        if(expanded && o.on("export",default=true) && permanentEligible(target)) SavePermanent(target)
+                        if(o.on("export",default=true) && permanentEligible(target))
+                            SavePermanent(target,when(target.kind){
+                                "text" -> "Save text"
+                                "image" -> "Save photo"
+                                "video" -> "Save video"
+                                else -> "Save to device"
+                            })
                         if(!target.deleted && !target.viewOnce) {
                             fun toggle(key:String,v:Any) {scope.launch{prefs.option(key,v,chatId)};selected=null}
                             if(polls && target.kind=="text" && ReplyPoll.parse(target.body)!=null)
@@ -1469,7 +1511,6 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                 }
                                 if(o.on("calendar",default=true)) MessageMenuRow(Icons.Filled.Check,"Add reminder"){calendar(ctx,target.body);selected=null}
                                 if(o.on("speech",default=true)) SpeakButton(target.body)
-                                if(o.on("export",default=true)) ExportText(target.body,"Export message")
                             }
                             if(target.kind in setOf("ptt","audio") && o.on("export",default=true)) AudioExport(target)
                             if(o.on("transcribe",default=true) && target.kind in setOf("ptt","audio")) {
@@ -1525,12 +1566,23 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         }
         }
     })
+    if(info){
+        var returning by remember(chatId){mutableStateOf(false)}
+        androidx.activity.compose.BackHandler {returning=true}
+        SlidingPage(leaving=returning,closed={info=false}){
+            PersonPage(chatId,chat,chatTitle,subtitle,o.on("calls",default=true),o,
+                remember(authors,hiddenAuthors){
+                    if(hiddenAuthors==null)emptyMap() else authors.filterKeys{it !in hiddenAuthors}
+                },
+                {info=false;rename=true},{info=false;library=it},{returning=true},{info=false;openMember(it)})
+        }
+    }
 }
 
 // Keep the timeline and long-press actions in separate composition scopes. In
 // particular the Android 10 verifier can reject a single excessively large method.
 @Composable
-private fun ConversationFrame(backdropName:String,art:CollectionStyle?,wallTone:Int,photo:String,iosThread:Boolean,
+private fun ConversationFrame(backdropName:String,art:CollectionStyle?,wallTone:Int,photo:String,iosThread:Boolean,splitHeader:Boolean,
     body:@Composable androidx.compose.foundation.layout.ColumnScope.()->Unit,
     menu:@Composable androidx.compose.foundation.layout.BoxScope.()->Unit){
     // Keep the wallpaper edge-to-edge throughout navigation. Slide only
@@ -1541,13 +1593,23 @@ private fun ConversationFrame(backdropName:String,art:CollectionStyle?,wallTone:
         // Use actual dp distances, independent of the keyboard and screen ratio.
         if(art!=null || photo.isNotEmpty() || GalleryWallpaper.isPhoto(backdropName) || iosThread && backdropName!="Default"){
             val surface=LocalPal.current.bg
-            Box(Modifier.fillMaxWidth().height(156.dp).align(Alignment.TopCenter).background(
-                Brush.verticalGradient(0f to surface.copy(.95f),.39f to surface.copy(.8f),
-                    .56f to surface.copy(.54f),1f to Color.Transparent)))
-            if(!LocalLiquidMode.current)Box(Modifier.fillMaxWidth().height(146.dp).align(Alignment.BottomCenter).background(
-                Brush.verticalGradient(0f to Color.Transparent,.5f to surface.copy(.4f),1f to surface.copy(.91f))))
+            if(iosThread){
+                // Keep the wallpaper visible. ChatFade handles the moving content.
+                Box(Modifier.fillMaxWidth().height(if(splitHeader)64.dp else 88.dp).align(Alignment.TopCenter).background(
+                    Brush.verticalGradient(0f to surface.copy(.16f),.62f to surface.copy(.07f),1f to Color.Transparent)))
+                Box(Modifier.fillMaxWidth().height(62.dp).align(Alignment.BottomCenter).background(
+                    Brush.verticalGradient(0f to Color.Transparent,.45f to surface.copy(.07f),1f to surface.copy(.16f))))
+            }else{
+                Box(Modifier.fillMaxWidth().height(156.dp).align(Alignment.TopCenter).background(
+                    Brush.verticalGradient(0f to surface.copy(.95f),.39f to surface.copy(.8f),
+                        .56f to surface.copy(.54f),1f to Color.Transparent)))
+                if(!LocalLiquidMode.current)Box(Modifier.fillMaxWidth().height(146.dp).align(Alignment.BottomCenter).background(
+                    Brush.verticalGradient(0f to Color.Transparent,.5f to surface.copy(.4f),1f to surface.copy(.91f))))
+            }
         }
-        Column(Modifier.fillMaxSize().then(pageEntrance(fade=false)).displayCutoutPadding(),content=body)
+        val avoid=if(splitHeader)WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom)
+            else WindowInsets.displayCutout
+        Column(Modifier.fillMaxSize().windowInsetsPadding(avoid),content=body)
         menu()
     }
 }
@@ -1592,10 +1654,35 @@ private fun SwipeReply(message: Message, enabled: Boolean, onReply: () -> Unit, 
     }
 }
 
+internal fun reactionBadgeText(raw:String):String {
+    val counts=raw.lineSequence().mapNotNull { line ->
+        line.substringAfterLast(':',"").trim().takeIf { it.isNotBlank() && it.length<=64 }
+    }.groupingBy{it}.eachCount()
+    val total=counts.values.sum()
+    if(total==0)return ""
+    return counts.entries.sortedByDescending{it.value}.take(3).joinToString(""){it.key}+
+        (if(total>1)" $total" else "")
+}
+
+@Composable
+private fun ReactionBadge(msg:Message,actions:()->Unit){
+    if(msg.viewOnce || msg.deleted || msg.reactions.isBlank())return
+    val text=remember(msg.reactions){reactionBadgeText(msg.reactions)}
+    if(text.isBlank())return
+    val dark=LocalPal.current.dark
+    val bg=if(dark)Color(0xff202124) else Color.White
+    Text(text,Modifier.padding(horizontal=8.dp).offset(y=(-2).dp).clip(CircleShape)
+        .background(bg).border(1.dp,Color.Black.copy(if(dark).55f else .13f),CircleShape)
+        .clickable(onClickLabel="Message reactions",onClick=actions).padding(horizontal=8.dp,vertical=2.dp),
+        fontSize=14.sp,lineHeight=18.sp,color=if(dark)Color.White else Color(0xff25262a),
+        maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(participants:Map<String,String>,openMember:(String)->Unit,peer:app.orubus.exwa.data.Chat?,ownPhoto:String,msg: Message, options:ExwaPrefs.Options, end:Boolean, author: String?, quote: Message?, quoteName:String, hasQuote: Boolean, jumpToQuote:()->Unit, edits:()->Unit, photo:()->Unit, share:()->Unit, present:(Message,java.io.File)->Unit, onLongPress: (Float) -> Unit) {
     var y by remember(msg.id){mutableFloatStateOf(0f)}
+    val ctx=LocalContext.current
     val held={onLongPress(y)}
     val mine = msg.fromMe
     val cp = bubblePalette()
@@ -1668,8 +1755,8 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                 if(retained) Text("Deleted by sender · Kept on this device",fontSize=11.sp,color=cp.textDim)
                 if(hasQuote && !msg.deleted)QuoteCard(quote,quoteName,cp.text,Modifier.widthIn(max=255.dp).background(cp.bubbleIn,RoundedCornerShape(12.dp)),jumpToQuote,held)
                 StickerView(display)
-                if(msg.reactions.isNotBlank())Text(msg.reactions.lines().map{it.substringAfterLast(':',"")}.joinToString(" "),color=cp.text)
                 Box(Modifier.background(cp.header,CircleShape).padding(horizontal=7.dp,vertical=2.dp)){Stamp(msg,cp.text,cp)}
+                ReactionBadge(msg,held)
             }
             }
             return@Row
@@ -1713,7 +1800,17 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                         else Modifier.background(cp.bubbleIn, bubbleShape)
                     )
                     .clip(bubbleShape)
-                    .combinedClickable(onClick={},onDoubleClick=held,onLongClick=held)
+                    .then(if(msg.viewOnce && !msg.deleted) Modifier.combinedClickable(
+                        onClickLabel=if(mine || msg.protectedOpened())"View once details" else "Open once",
+                        onLongClick=held,
+                        onClick={
+                            when {
+                                msg.canOpenProtected()->photo()
+                                mine->ctx.notice("Sent view-once media can only be opened by the recipient.")
+                                else->ctx.notice("This view-once attachment has already been opened.")
+                            }
+                        })
+                    else Modifier.combinedClickable(onClick={},onDoubleClick=held,onLongClick=held))
                     .padding(horizontal = if(mediaBubble)0.dp else if(statusQuote || msg.kind in setOf("image","video"))3.dp else 10.dp, vertical = if(mediaBubble)0.dp else 5.dp)
             ) {
                 var textWidth by remember(msg.id,msg.body,maxBubble){mutableIntStateOf(0)}
@@ -1740,7 +1837,7 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                     if (retained) Text("Deleted by sender · Kept on this device", fontSize = 11.sp,
                         color = cp.textDim, fontStyle = FontStyle.Italic)
                     val inline=msg.kind=="text" && msg.body.isNotBlank() && !msg.viewOnce && !msg.deleted &&
-                        !msg.edited && local.isBlank() && msg.reactions.isBlank()
+                        !msg.edited && local.isBlank()
                     val preview=remember(msg.kind,msg.body,msg.meta,msg.deleted,msg.viewOnce,local){
                         if(local.isEmpty())messageDetails(msg) else null
                     }
@@ -1787,12 +1884,11 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                         val caption=if(msg.kind=="document")remember(display.meta){runCatching{JSONObject(display.meta).optString("caption")}.getOrDefault("")}else msg.body
                         if(caption.isNotBlank()) Text(mentionText(msg.copy(body=caption),participants,openMember),Modifier.padding(start=7.dp,end=7.dp,top=5.dp),color=if(mine) onOut else cp.text,fontSize=size,lineHeight=(size.value+5).sp)
                     }else if(msg.viewOnce && !display.deleted){
-                        val opened=(mine && msg.status=="played") || remember(msg.meta){runCatching{JSONObject(msg.meta).optBoolean("opened")}.getOrDefault(false)}
-                        Row(Modifier.combinedClickable(onClick={if(!mine && !opened)photo()},onLongClick=held)
-                            .padding(vertical=9.dp,horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+                        val opened=remember(msg.meta,msg.status){msg.protectedOpened()}
+                        Row(Modifier.heightIn(min=48.dp).padding(vertical=9.dp,horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
                             Icon(Icons.Filled.LooksOne,null,tint=if(mine)onOut else cp.text)
                             val kind=remember(msg.meta){runCatching{JSONObject(msg.meta).optString("protectedKind")}.getOrNull()}
-                            Text(if(opened)"  Opened" else when(kind){"video"->"  View once video";"image"->"  View once photo";"ptt"->"  Listen once";else->"  View once"},color=if(mine)onOut else cp.text,fontSize=size)
+                            Text(if(opened)"  Opened" else if(msg.kind=="view_once_notice")"  View once · Check primary phone" else when(kind){"video"->"  View once video";"image"->"  View once photo";"ptt"->"  Listen once";else->"  View once"},color=if(mine)onOut else cp.text,fontSize=size)
                         }
                     }else Text(
                         if(local.isNotBlank()) AnnotatedString(local) else if(msg.body.isBlank())AnnotatedString(HistoryReader.preview(msg.kind,"",false,false))
@@ -1805,14 +1901,11 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                     if(!msg.deleted && !msg.viewOnce && (local.isNotBlank() || (msg.edited && options.showEdits(msg.chatId)))) Text(if(local.isNotBlank())"Edited locally" else "Edited",
                         modifier=if(msg.edited)Modifier.combinedClickable(onClick=edits,onLongClick=edits).padding(vertical=3.dp)else Modifier,
                         color=if(mine)onOut else cp.textDim,fontSize=11.sp)
-                    if(msg.reactions.isNotBlank() && !msg.deleted && !msg.viewOnce)
-                        Text(msg.reactions.lines().map{it.substringAfterLast(':',"")}.filter{it.isNotBlank()}
-                            .groupingBy{it}.eachCount().entries.take(6).joinToString(" "){it.key+(if(it.value>1)" "+it.value else "")},
-                            color=if(mine)onOut else cp.text,fontSize=16.sp)
                     if(!(mediaBubble && msg.body.isBlank()) && !inline && (msg.viewOnce || display.deleted || msg.kind !in setOf("audio","ptt"))) Box(Modifier.align(Alignment.End).padding(horizontal=if(msg.kind in setOf("image","video"))8.dp else 0.dp,vertical=if(mediaBubble)3.dp else 0.dp)){Stamp(msg,onOut,cp)}
 
                 }
             }
+            ReactionBadge(msg,held)
         }
         if(!mine && mediaBubble && options.on("forward",default=true))mediaForward()
 
@@ -1820,7 +1913,7 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
 }
 
 @Composable
-private fun MessageMenuRow(
+internal fun MessageMenuRow(
     icon: ImageVector,
     label: String,
     tint: Color = chatPal(LocalPal.current.dark).text,
@@ -2036,39 +2129,78 @@ private fun TypingHeader(title:String,quote:String?,hide:()->Unit,cancel:()->Uni
     }
 }
 
+// Leave a real gap for the camera, including the rounded edge around the lens.
+// Side cutouts, split windows and visible system bars keep their safe insets.
+internal fun chatCameraGap(width:Float,left:Float,right:Float):Float{
+    if(width<350f || left<=0 || right<=left || right>=width)return 0f
+    val half=maxOf(width/2-left,right-width/2)+6f
+    return if(half<=34f && width/2-half>=149f)half*2f else 0f
+}
+
+@Composable
+internal fun chatNotchGap():androidx.compose.ui.unit.Dp {
+    val config=LocalConfiguration.current
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val view=androidx.compose.ui.platform.LocalView.current
+    if(android.os.Build.VERSION.SDK_INT<28 || !LocalImmersive.current || density.fontScale>1.3f ||
+        config.screenHeightDp<=config.screenWidthDp || WindowInsets.statusBars.getTop(density)>0 ||
+        WindowInsets.displayCutout.getTop(density)==0)return 0.dp
+    val rect=view.rootWindowInsets?.displayCutout?.boundingRects?.singleOrNull{it.top==0 && it.bottom>0} ?:return 0.dp
+    return with(density){chatCameraGap(view.width/density.density,rect.left/density.density,rect.right/density.density).dp}
+}
+
 @Composable
 private fun ThreadHeader(chat:app.orubus.exwa.data.Chat?,chatTitle:String,subtitle:String,activityLabel:String,
-    recording:Boolean,finding:Boolean,calls:Boolean,back:()->Unit,details:()->Unit,menu:()->Unit,clearDisplay:Boolean){
+    recording:Boolean,finding:Boolean,calls:Boolean,back:()->Unit,details:()->Unit,menu:()->Unit,clearDisplay:Boolean,notchGap:androidx.compose.ui.unit.Dp){
     val cp=bubblePalette()
-    if(clearDisplay || LocalIos.current || LocalCollection.current!=null){
-        val glass=if(clearDisplay || app.orubus.exwa.glass.LocalLiquidMode.current)Color.Transparent else if(LocalCollection.current!=null)LocalPal.current.surface.copy(.9f) else if(LocalPal.current.dark)Color(0x4A121722) else Color.White.copy(.72f)
-        val edge=cp.text.copy(alpha=.15f)
+    if(clearDisplay || LocalIos.current || LocalCollection.current!=null || LocalLiquidMode.current){
+        val glass=when{
+            LocalLiquidMode.current || clearDisplay -> cp.header.copy(alpha=.09f)
+            LocalPal.current.dark -> Color.Black.copy(alpha=.30f)
+            else -> Color.White.copy(alpha=.58f)
+        }
+        val edge=cp.text.copy(alpha=.14f)
         val small=LocalConfiguration.current.screenWidthDp<345 || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.2f
-        val short=LocalConfiguration.current.screenHeightDp<480
-        Row(Modifier.fillMaxWidth().zIndex(2f).statusBarsPadding().padding(horizontal=if(small)3.dp else 10.dp,vertical=if(short)2.dp else 7.dp),
+        @Composable fun Modifier.capsule()=if(LocalLiquidMode.current)controlLens(tint=glass)
+            else clip(CircleShape).background(glass).border(.65.dp,edge,CircleShape)
+        val split=notchGap>0.dp
+        Row(Modifier.fillMaxWidth().zIndex(2f).glassForeground().statusBarsPadding()
+            .padding(horizontal=if(split)8.dp else if(small)4.dp else 9.dp,vertical=if(split)4.dp else 1.dp),
             verticalAlignment=Alignment.CenterVertically){
-            Box(Modifier.size(44.dp).clickable(onClick=back),contentAlignment=Alignment.Center){
-                Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(39.dp).liquidLens(CircleShape,cp.header).background(glass,CircleShape).border(1.dp,edge,CircleShape).padding(10.dp),tint=cp.text)
-            }
-            Row(Modifier.weight(1f).clickable(enabled=!recording,onClick=details).padding(horizontal=5.dp),
-                verticalAlignment=Alignment.CenterVertically){
-                val portraitSize=if(small)30.dp else 35.dp
-                if(chat!=null)ExpandableAvatar(chat,portraitSize,!recording) else Avatar(chatTitle,portraitSize)
-                Spacer(Modifier.width(if(small)4.dp else 7.dp))
-                Column{
-                    Text(chatTitle,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        fontWeight=FontWeight.SemiBold,fontSize=if(small)12.sp else 13.sp,lineHeight=16.sp,color=cp.text)
-                    val status=activityLabel.ifBlank{if(chat?.isGroup==true)subtitle else "tap for contact info"}
-                    Text(status,modifier=if(activityLabel.isNotBlank() && app.orubus.exwa.features.LocalMotion.current)
-                        Modifier.basicMarquee(iterations=Int.MAX_VALUE,initialDelayMillis=1150,velocity=32.dp) else Modifier,
-                        maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        fontSize=10.sp,lineHeight=13.sp,color=cp.text.copy(alpha=.88f))
+            Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.size(if(split)40.dp else 44.dp).clickable(onClick=back),contentAlignment=Alignment.Center){
+                    Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(if(split)36.dp else 40.dp).capsule().padding(10.dp),tint=cp.text)
+                }
+                Row(Modifier.weight(1f).padding(start=if(small || split)3.dp else 5.dp,end=if(split)0.dp else 5.dp)
+                    .heightIn(min=40.dp).capsule().clickable(enabled=!recording,onClick=details)
+                    .padding(start=3.dp,end=8.dp,top=2.dp,bottom=2.dp),
+                    verticalAlignment=Alignment.CenterVertically){
+                    val portraitSize=if(small || split)30.dp else 34.dp
+                    Box(Modifier.border(.9.dp,Brush.linearGradient(listOf(Color.White.copy(.62f),
+                        cp.text.copy(.24f),Color.White.copy(.28f))),CircleShape).padding(2.dp)){
+                        if(chat!=null)ExpandableAvatar(chat,portraitSize,!recording) else Avatar(chatTitle,portraitSize)
+                    }
+                    Spacer(Modifier.width(if(small)4.dp else 5.dp))
+                    Column(Modifier.weight(1f)){
+                        Text(chatTitle,modifier=if(split && app.orubus.exwa.features.LocalMotion.current)
+                            Modifier.basicMarquee(iterations=2,initialDelayMillis=1800,velocity=24.dp) else Modifier,
+                            maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            fontWeight=FontWeight.SemiBold,fontSize=if(small)12.sp else if(split)13.sp else 14.sp,lineHeight=17.sp,color=cp.text)
+                        val status=activityLabel.ifBlank{if(chat?.isGroup==true)subtitle else if(split)"contact info" else "tap for contact info"}
+                        Text(status,modifier=if(activityLabel.isNotBlank() && app.orubus.exwa.features.LocalMotion.current)
+                            Modifier.basicMarquee(iterations=Int.MAX_VALUE,initialDelayMillis=1150,velocity=32.dp) else Modifier,
+                            maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            fontSize=10.sp,lineHeight=13.sp,color=cp.text.copy(alpha=.88f))
+                    }
                 }
             }
-            Row(Modifier.liquidLens(CircleShape,cp.header).clip(CircleShape).background(glass).border(1.dp,edge,CircleShape).padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
-                if(!recording && calls)CallActions(chat)
-                IconButton(modifier=Modifier.size(40.dp),enabled=!recording && !finding,onClick=menu){
-                    Icon(Icons.Filled.MoreHoriz,"Chat details",Modifier.size(22.dp),tint=cp.text)
+            if(split)Spacer(Modifier.width(notchGap))
+            Box(if(split)Modifier.weight(1f) else Modifier,contentAlignment=Alignment.CenterEnd){
+                Row(Modifier.heightIn(min=40.dp).capsule().padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
+                    if(!recording && calls)CallActions(chat,besideCamera=split)
+                    IconButton(modifier=if(split)Modifier.size(44.dp,40.dp) else Modifier.size(if(small)32.dp else 38.dp),enabled=!recording && !finding,onClick=menu){
+                        Icon(Icons.Filled.MoreHoriz,"Chat details",Modifier.size(22.dp),tint=cp.text)
+                    }
                 }
             }
         }

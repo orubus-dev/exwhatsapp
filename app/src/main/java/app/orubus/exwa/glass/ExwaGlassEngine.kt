@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -72,7 +73,7 @@ import kotlin.math.roundToInt
  * Tiers: API 33+ full AGSL, API 31+ backdrop blur, earlier versions use
  * the library's drawn frost. A shader failure falls back to blur.
  */
-internal class ExwaGlassState(val layer: GraphicsLayer, private val owner: android.view.View) {
+internal class ExwaGlassState(val layer: GraphicsLayer, private val owner: android.view.View, private val independentBackdrop: Boolean = false) {
     // A cached descendant may be recorded independently AFTER the capture
     // pass. Referring back to the capture from that node creates a cycle in
     // RenderThread.prepareTree, which cannot be caught by Kotlin. Only the
@@ -81,6 +82,9 @@ internal class ExwaGlassState(val layer: GraphicsLayer, private val owner: andro
     var foregroundCanvas: android.graphics.Canvas? = null
     fun canSample(view: android.view.View, target: android.graphics.Canvas): Boolean {
         if (recording || layer.isReleased || !target.isHardwareAccelerated) return false
+        // Only CallGlassScene provides a sibling-only layer. It cannot contain
+        // the scrolling controls, even when they have separate RenderNodes.
+        if (independentBackdrop && owner === view) return true
         if (foregroundCanvas === target) return true
         val token = owner.windowToken ?: return false
         val other = view.windowToken ?: return false
@@ -104,7 +108,37 @@ internal fun Modifier.glassForeground(): Modifier {
 @Volatile
 private var agslOk: Boolean = true
 
-/** The window's glass root - everything inside is what panels refract. */
+/** Call controls may only refract their sibling backdrop. */
+@Composable
+internal fun CallGlassScene(
+    backdrop: @Composable BoxScope.() -> Unit,
+    controls: @Composable BoxScope.() -> Unit
+) {
+    val layer = rememberGraphicsLayer()
+    val owner = LocalView.current
+    val enabled = Build.VERSION.SDK_INT >= 31
+    val state = remember(layer, owner) {
+        ExwaGlassState(layer, owner, independentBackdrop = true).apply { captureScale = 1f }
+    }
+    Box(Modifier.fillMaxSize()) {
+        // Record the portrait once at native resolution. No camera, labels,
+        // chat contents or lens will ever be part of this display list.
+        CompositionLocalProvider(LocalExwaGlass provides null) {
+            Box(Modifier.matchParentSize().onGloballyPositioned { state.rootCoordinates = it }
+                .drawWithContent {
+                    if (enabled && !layer.isReleased) {
+                        val scope = this
+                        layer.record { scope.drawContent() }
+                        drawLayer(layer)
+                    } else drawContent()
+                }, content = backdrop)
+        }
+        CompositionLocalProvider(LocalLiquidMode provides true, LocalExwaGlass provides if (enabled) state else null) {
+            Box(Modifier.matchParentSize(), content = controls)
+        }
+    }
+}
+
 @Composable
 fun ExwaGlassRoot(
     modifier: Modifier = Modifier,
@@ -166,7 +200,8 @@ fun Modifier.exwaLiquidGlass(
     shape: Shape,
     style: GlassStyle,
     enabled: Boolean = true,
-    dark: Boolean = true
+    dark: Boolean = true,
+    alexandrite: Boolean = false
 ): Modifier {
     val state = LocalExwaGlass.current
     if (state == null || Build.VERSION.SDK_INT < 31 || !enabled) {
@@ -213,7 +248,7 @@ fun Modifier.exwaLiquidGlass(
                 buildEffect(
                     RuntimeShader(AGSL_EXWA_GLASS), (w + 2 * pad).toFloat(), (h + 2 * pad).toFloat(),
                     pad.toFloat(), w.toFloat(), h.toFloat(), cornerPx, blurPx,
-                    edgePx, distortPx, flowPx, style, 0f, dark
+                    edgePx, distortPx, flowPx, style, 0f, dark, alexandrite
                 )
             }.getOrElse {
                 agslOk = false
@@ -268,7 +303,7 @@ fun Modifier.exwaLiquidGlass(
                     // Cached descendants can be drawn during capture and reused
                     // without a second pass. Always give those a legible base.
                     val neutral=if(dark)Color(0xff242424) else Color(0xfff5f5f5)
-                    drawPath(path,neutral.copy(alpha=if(drawn).24f else .92f))
+                    drawPath(path,neutral.copy(alpha=if(alexandrite).10f else if(drawn).24f else .92f))
                 }
                 // Keep a restrained glass rim; a bright full-strength
                 // outline reads as a horizontal light streak on the dock.
@@ -276,6 +311,12 @@ fun Modifier.exwaLiquidGlass(
                     val shine=androidx.compose.ui.graphics.Brush.radialGradient(
                         listOf(Color.White.copy(.12f*strength),Color.Transparent),
                         center=location,radius=max(size.minDimension*.86f,42.dp.toPx()))
+                    if (alexandrite) {
+                        val flash = androidx.compose.ui.graphics.Brush.radialGradient(
+                            listOf(Color(0xff9fffe1).copy(.74f*strength), Color(0xffcd99ff).copy(.28f*strength), Color.Transparent),
+                            center=location, radius=size.minDimension)
+                        drawPath(path, flash, style=Stroke(width=4.dp.toPx()))
+                    }
                     drawPath(path,shine)
                     drawPath(path,shine,style=Stroke(width=2.dp.toPx()))
                 }
@@ -290,7 +331,7 @@ private fun buildEffect(
     shader: RuntimeShader,
     layerW: Float, layerH: Float, pad: Float, panelW: Float, panelH: Float,
     cornerPx: Float, blurPx: Float, edgePx: Float, distortPx: Float, flowPx: Float,
-    style: GlassStyle, time: Float, dark: Boolean
+    style: GlassStyle, time: Float, dark: Boolean, alexandrite: Boolean
 ): RenderEffect {
     shader.setFloatUniform("uLayerSize", layerW, layerH)
     shader.setFloatUniform("uFragOffset", 0f, 0f)
@@ -305,6 +346,7 @@ private fun buildEffect(
     shader.setFloatUniform("uSpec", style.spec)
     shader.setFloatUniform("uSat", style.sat)
     shader.setFloatUniform("uTime", time)
+    shader.setFloatUniform("uJewel", if (alexandrite) 1f else 0f)
     shader.setFloatUniform("uDark", if (dark) 1f else 0f)
     val blur = android.graphics.RenderEffect.createBlurEffect(
         blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP
@@ -381,6 +423,7 @@ uniform float  uSpec;
 uniform float  uSat;
 uniform float  uTime;
 uniform float uDark;
+uniform float uJewel;
 
 // Signed distance to a rounded rectangle centered at origin, half extents h.
 // (Same SDF family as Kyant0/backdrop's sdRoundedRect.)
@@ -467,7 +510,8 @@ float4 main(float2 fragCoord) {
         scene = uBackdrop.eval(clamp(sPos, float2(0.0), safeMax)).rgb;
     }
     float activity = glassChroma(scene);
-    col.rgb = adaptGlass(col.rgb, scene, activity, p.y / max(uPanelSize.y, 1.0));
+    float3 adjusted = adaptGlass(col.rgb, scene, activity, p.y / max(uPanelSize.y, 1.0));
+    col.rgb = mix(adjusted, col.rgb, 0.80 * uJewel);
 
     // ---- directional highlight (Kyant0) — light from the top-left, Plus ----
     float2 n = gradSdRRect(c, h, gradRadius);
@@ -480,6 +524,15 @@ float4 main(float2 fragCoord) {
     // A thin counter-reflection defines edges on light wallpapers.
     col.rgb -= float3((1.0 - uDark) * rim * (0.10 - 0.05 * dh));
     col.rgb += float3(hl * 0.21);
+    if (uJewel > 0.5) {
+        // Dichroic edge light varies with the surface normal and light in the portrait.
+        float facing = dot(n, float2(0.8, -0.6));
+        float hue = smoothstep(-0.7, 0.7, facing + 0.5 * (scene.g - scene.r));
+        float3 jewel = mix(float3(0.76, 0.43, 1.0), float3(0.20, 1.0, 0.73), hue);
+        float edgeFocus = (1.0 - band) * (1.0 - band);
+        col.rgb = mix(col.rgb, jewel, edgeFocus * (0.11 + 0.19 * abs(facing)) * reflection);
+        col.rgb += float3(0.48 * rim * glint * reflection);
+    }
 
     // bright hairline just inside the rim — the glass thickness cue
     float hairDistance = (n_in - 1.6) * 1.1;

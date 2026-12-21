@@ -13,6 +13,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.material3.*
@@ -35,6 +38,29 @@ internal fun Modifier.liquidLens(shape: Shape, base: Color): Modifier =
 @Composable
 internal fun liquidTint(base: Color): Color =
     if (LocalLiquidMode.current) Color.Transparent else base
+
+// One lens per control. The icon remains sharp while the live backdrop
+// is sampled beneath it. Never paint an opaque strip behind a row of lenses.
+@Composable
+internal fun Modifier.controlLens(
+    shape:Shape=CircleShape,
+    dark:Boolean=app.orubus.exwa.ui.theme.LocalPal.current.dark,
+    tint:Color=Color.Transparent
+):Modifier {
+    if(!LocalLiquidMode.current)return this
+    val edge=if(dark)Color.White else Color.Black
+    return glassForeground().glassPanel(shape,dark,1.06f,8.dp,9.dp,5.dp)
+        .clip(shape).background(tint)
+        .background(Brush.verticalGradient(listOf(
+            Color.White.copy(if(dark).12f else .18f),
+            Color.White.copy(.018f),Color.Black.copy(.045f))))
+        .border(.8.dp,Brush.linearGradient(listOf(Color.White.copy(.44f),
+            edge.copy(.12f),edge.copy(.07f),Color.White.copy(.29f))),shape)
+}
+
+@Composable
+internal fun Modifier.headerIcon():Modifier =
+    if(LocalLiquidMode.current)padding(4.dp).controlLens() else this
 
 // Reserve the dock in scrollable content, so the last item can scroll clear
 // without masking the live backdrop with an empty strip below the list.

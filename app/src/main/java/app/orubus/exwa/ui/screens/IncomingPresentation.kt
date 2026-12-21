@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.callLens
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
@@ -70,25 +72,15 @@ internal fun IncomingPresentation(
     Dialog(onDismissRequest={if(!asking)expanded=false},properties=DialogProperties(
         usePlatformDefaultWidth=false,securePolicy=SecureFlagPolicy.SecureOn,
         decorFitsSystemWindows=false,dismissOnClickOutside=false)){
-        BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            listOf(Color(0xff101e25),Color(0xff081115)))).drawBehind{
-            val step=49.dp.toPx()
-            val stroke=Stroke(1.dp.toPx())
-            val ink=Color.White.copy(alpha=.038f)
-            for(row in 0..(size.height/step).toInt())for(col in 0..(size.width/step).toInt()){
-                val center=Offset((col+.25f+.5f*(row%2))*step,(row+.4f)*step)
-                drawCircle(ink,step*.24f,center,style=stroke)
-                drawArc(ink,30f,100f,false,center-Offset(step*.14f,step*.14f),
-                    androidx.compose.ui.geometry.Size(step*.28f,step*.28f),style=stroke)
-            }
-        }.safeDrawingPadding()){
+        CallSurface(item.video,caller,incoming=true) {
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()){
             val avatarSize=minOf(maxWidth*.56f,maxHeight*.33f,224.dp)
             val compact=maxHeight<540.dp
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min=maxHeight)
                 .padding(horizontal=10.dp,vertical=12.dp),horizontalAlignment=Alignment.CenterHorizontally,
                 verticalArrangement=Arrangement.SpaceBetween){
                 Column(horizontalAlignment=Alignment.CenterHorizontally){
-                    IconButton(onClick={expanded=false},enabled=!asking,modifier=Modifier.align(Alignment.Start)){
+                    IconButton(onClick={expanded=false},enabled=!asking,modifier=Modifier.align(Alignment.Start).callLens()){
                         Icon(Icons.Filled.KeyboardArrowDown,"Minimize call",tint=Color.White)
                     }
                     Text(caller.name,Modifier.fillMaxWidth(),textAlign=TextAlign.Center,
@@ -116,6 +108,7 @@ internal fun IncomingPresentation(
                 }
             }
         }
+        }
     }
 }
 
@@ -133,7 +126,7 @@ private fun RowScope.IncomingAction(label:String,icon:ImageVector,color:Color,
             onVerticalDrag={change,delta->change.consume();drag=(drag+delta).coerceIn(-threshold*2,0f)})
     }
     Column(Modifier.weight(if(swipe)1.45f else 1f),horizontalAlignment=Alignment.CenterHorizontally){
-        Box(Modifier.offset{IntOffset(0,offset.roundToInt())}.size(60.dp).background(color,CircleShape)
+        Box(Modifier.offset{IntOffset(0,offset.roundToInt())}.size(60.dp).callLens(tint=if(icon==Icons.Filled.Message) Color.Transparent else color.copy(.49f)).background(liquidTint(color),CircleShape)
             .clip(CircleShape).then(gesture).clickable(enabled=enabled,role=Role.Button,onClick=action),
             contentAlignment=Alignment.Center){
             Icon(icon,if(swipe)"Answer" else if(label=="Message")"Decline and open chat" else label,

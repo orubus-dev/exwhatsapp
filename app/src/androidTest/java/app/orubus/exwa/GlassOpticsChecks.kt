@@ -11,6 +11,10 @@ import android.view.PixelCopy
 import android.view.Window
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import app.orubus.exwa.glass.CallGlassScene
+import app.orubus.exwa.glass.callLens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
@@ -21,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import app.orubus.exwa.glass.LocalExwaGlass
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -238,6 +243,86 @@ internal fun Instrumentation.verifyGlassOptics(host: MainActivity, out: Bundle) 
         waitForIdleSync()
         check(draws.get()>10 && !sampled.get())
         out.putString("retainedGlass","passed")
+        val lensReady=CountDownLatch(1)
+        runOnMainSync {
+            host.setContent {
+                Dialog({}, properties=DialogProperties(usePlatformDefaultWidth=false,securePolicy=SecureFlagPolicy.SecureOff)) {
+                    source=(LocalView.current.parent as DialogWindowProvider).window
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+                        Box(Modifier.width(236.dp).height(192.dp).onGloballyPositioned {
+                            val b=it.boundsInWindow()
+                            bounds=Rect(b.left.roundToInt(),b.top.roundToInt(),b.right.roundToInt(),b.bottom.roundToInt())
+                            lensReady.countDown()
+                        }){
+                            CallGlassScene(backdrop={
+                                Canvas(Modifier.fillMaxSize()){
+                                    drawRect(Color(0xff343434))
+                                    drawRect(Color.Red,Offset(size.width*.25f,0f),Size(size.width*.25f,size.height))
+                                    drawRect(Color.Blue,Offset(size.width*.50f,0f),Size(size.width*.25f,size.height))
+                                }
+                            }){
+                                Row(Modifier.align(Alignment.Center).horizontalScroll(rememberScrollState())){
+                                    Box(Modifier.size(64.dp).graphicsLayer().callLens())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        check(lensReady.await(6,TimeUnit.SECONDS))
+        waitForIdleSync()
+        Thread.sleep(450)
+        val copiedLens=CountDownLatch(1)
+        var lensStatus=-1
+        runOnMainSync {
+            PixelCopy.request(source,Rect(bounds),pixels,{lensStatus=it;copiedLens.countDown()},Handler(Looper.getMainLooper()))
+        }
+        check(copiedLens.await(4,TimeUnit.SECONDS) && lensStatus==PixelCopy.SUCCESS)
+        val mid=pixels.width/2
+        val y=pixels.height/2
+        val leftColor=pixels.getPixel(mid-pixels.width/14,y)
+        val rightColor=pixels.getPixel(mid+pixels.width/14,y)
+        check(red(leftColor)>160 && blue(rightColor)>160)
+        val inner=(mid-4..mid+4).count { x->
+            val c=pixels.getPixel(x,y)
+            red(c)>16 && blue(c)>16
+        }
+        check(inner>=2){"Call control did not sample across the backdrop boundary"}
+        out.putString("scrollingCallLens","passed")
+
+        // Disposable synthetic media only. Do not read pixels from the secure dialog.
+        val synthetic=Bitmap.createBitmap(64,32,Bitmap.Config.ARGB_8888)
+        synthetic.eraseColor(android.graphics.Color.CYAN)
+        val bytes=java.io.ByteArrayOutputStream()
+        check(synthetic.compress(Bitmap.CompressFormat.PNG,100,bytes))
+        synthetic.recycle()
+        val encoded=android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP)
+        val opens=java.util.concurrent.atomic.AtomicInteger()
+        val rendered=CountDownLatch(1)
+        val drawn=CountDownLatch(1)
+        val fake=app.orubus.exwa.data.Message("test","test",false,1L,"","view_once",viewOnce=true)
+        runOnMainSync {
+            host.setContent {
+                app.orubus.exwa.ui.screens.ProtectedPhoto(fake,{},false,pictureModifier=Modifier.drawWithContent{
+                    drawContent()
+                    if(size.width>0 && size.height>0)drawn.countDown()
+                },fetch={
+                    opens.incrementAndGet()
+                    org.json.JSONObject().put("ok",true).put("result",org.json.JSONObject()
+                        .put("kind","image").put("photo",encoded))
+                }){rendered.countDown()}
+            }
+        }
+        check(rendered.await(5,TimeUnit.SECONDS))
+        waitForIdleSync()
+        Thread.sleep(300)
+        check(opens.get()==1)
+        // Secure windows need not expose accessibility text to automation.
+        // Verify an actual nonempty draw traversal without taking a screenshot.
+        check(drawn.await(4,TimeUnit.SECONDS)){"No protected image drawn"}
+        check(opens.get()==1)
+        out.putString("securePhotoViewer","passed")
     } finally {
         pixels.recycle()
         runOnMainSync {

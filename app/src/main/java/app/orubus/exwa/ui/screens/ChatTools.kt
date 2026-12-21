@@ -133,7 +133,7 @@ internal fun ChatSettingsPage(id:String,person:Chat?,title:String,subtitle:Strin
                         OutlinedTextField(name,{name=it.take(80)},Modifier.fillMaxWidth(),singleLine=true,
                             shape=RoundedCornerShape(14.dp),label={Text(if(group)"Group name" else "Name")})
                         OutlinedTextField(about,{about=it.take(180)},Modifier.fillMaxWidth(),maxLines=3,
-                            shape=RoundedCornerShape(14.dp),label={Text(if(group)"Description" else "About")})
+                            shape=RoundedCornerShape(14.dp),label={Text(if(group)"Description" else "Private note")})
                         Row(verticalAlignment=Alignment.CenterVertically){
                             TextButton(onClick={scope.launch{prefs.label(id,"");close()}}){Text("Use default name")}
                         }

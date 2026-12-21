@@ -38,7 +38,7 @@ internal fun videoLayout(w:Int,h:Int,rotation:Int,previewSensor:Int=0):VideoLayo
     return VideoLayout(if(sideways)h else w,if(sideways)w else h,(rotation-previewSensor+360)%360)
 }
 
-internal data class NativeVideoFrame(val video:String,val rotation:Int,val keyframe:Boolean)
+internal data class NativeVideoFrame(val video:String,val rotation:Int,val captureUs:Long)
 
 /** Camera and codec objects never cross threads. The caller polls a small
  * queue of complete Annex B access units. No frame is written to disk. */
@@ -53,7 +53,16 @@ internal class NativeVideo(
     private val worker=HandlerThread("EXWA video").apply{start()}
     private val io=Handler(worker.looper)
     private val closed=AtomicBoolean()
-    private val out=ArrayBlockingQueue<NativeVideoFrame>(4)
+    private val out=ArrayBlockingQueue<NativeVideoFrame>(3)
+    private val ready=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    // Wake the RPC pump on a camera frame instead of waiting for the next
+    // audio tick. A conflated signal holds no picture or call identifiers.
+    suspend fun awaitFrame(maxWaitMs:Long){
+        if(!enabled.get()){kotlinx.coroutines.delay(maxWaitMs);return}
+        if(out.isNotEmpty())return
+        kotlinx.coroutines.withTimeoutOrNull(maxWaitMs){ready.receive()}
+    }
     private val queued=AtomicInteger()
     private val dropped=AtomicBoolean()
     private val enabled=AtomicBoolean(true)
@@ -75,7 +84,11 @@ internal class NativeVideo(
     private var quality=VideoQuality(640*480)
     private var profile=initialQuality
     private var selected=initialQuality
+    private var lastSyncMs=0L
+    private var refreshes=0
+    private var overflows=0
     private var oversized=0
+    private var progress:CameraProgress?=null
     private var cameraAttempts=0
     fun changeQuality(value:CameraQuality)=post{
         if(selected!=value){
@@ -92,6 +105,16 @@ internal class NativeVideo(
         val codec=encoder?:return@post
         val rate=quality.update(retransmits)
         blit?.framePeriodNs=quality.framePeriodNs
+        if(app.orubus.exwa.BuildConfig.DEBUG && (rate!=appliedRate || refreshes>0 || overflows>0)){
+            android.util.Log.i("ExwaMedia","Video bps=$rate retransmits=$retransmits queueDrops=$overflows refresh=$refreshes")
+        }
+        refreshes=0
+        overflows=0
+        if(quality.reduceResolution && profile.motion &&
+            projection.get()==null && enabled.get()){
+            // Keep both Camera2 surfaces open while adapting the encoder.
+            if(resizeMotion(rate))return@post
+        }
         if(rate!=appliedRate)runCatching{
             codec.setParameters(Bundle().apply{putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,rate)})
             appliedRate=rate
@@ -159,7 +182,7 @@ internal class NativeVideo(
         stopped=null
     }
     private var decoder:MediaCodec?=null
-    private var encoderStream=H264Access.Stream()
+    private var encoderStream=H264Access.Stream(localEncoder=true)
     private var decoderStream=H264Access.Stream()
     private var decoderConfig:H264Access.Config?=null
     private var awaitLocalKey=true
@@ -193,17 +216,27 @@ internal class NativeVideo(
         val turning=generation
         io.postDelayed({if(turning==generation)openCamera()},180L)
     }
-    fun requestKeyframe(){
+    fun refreshPicture()=post{
+        val now=SystemClock.elapsedRealtime()
+        if(now-lastSyncMs>=250 && encoder!=null){
+            refreshes++
+            syncFrame()
+        }
+    }
+    fun requestKeyframe(dropped:Boolean=false){
         // An accepted call must never transmit queued pre-answer images.
         out.clear()
         post{
             out.clear()
-            if(!awaitLocalKey)quality.congested()
+            if(dropped){overflows++;quality.congested()}
             awaitLocalKey=true
             syncFrame()
         }
     }
-    fun poll():NativeVideoFrame?=if(enabled.get() && !closed.get())out.poll() else null
+    fun poll():NativeVideoFrame?{
+        ready.tryReceive()
+        return if(enabled.get() && !closed.get())out.poll() else null
+    }
 
     fun consume(video:String,rotation:Int=0,keyframe:Boolean=false){
         if(closed.get() || video.length !in 4..((H264Access.LIMIT+2)/3*4) || rotation !in rotations)return
@@ -241,6 +274,7 @@ internal class NativeVideo(
     }
 
     private fun syncFrame(){
+        lastSyncMs=SystemClock.elapsedRealtime()
         runCatching{encoder?.setParameters(Bundle().apply{putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0)})}
     }
 
@@ -248,20 +282,23 @@ internal class NativeVideo(
         val screen=local?.displayDegrees?:0
         return (sensor+(if(front)screen else -screen)+360)%360
     }
-    private fun produce(bytes:ByteArray){
+    private fun produce(bytes:ByteArray,captureUs:Long=0L){
         val au=try{encoderStream.read(bytes)}catch(_:Exception){awaitLocalKey=true;syncFrame();return}?:return
         if(au.brokenChain){awaitLocalKey=true;syncFrame();return}
         if(awaitLocalKey && !au.key)return
-        val frame=NativeVideoFrame(Base64.encodeToString(au.bytes,Base64.NO_WRAP),0,au.key)
+        val frame=NativeVideoFrame(Base64.encodeToString(au.bytes,Base64.NO_WRAP),0,captureUs)
         if(closed.get() || !enabled.get())return
         if(!out.offer(frame)){
+            overflows++
             quality.congested()
             // Dropping a predictive frame requires a new dependency chain.
             out.clear()
             if(!au.key){awaitLocalKey=true;syncFrame();return}
             out.offer(frame)
         }
+        ready.trySend(Unit)
         awaitLocalKey=false
+        if(progress?.emitted(SystemClock.elapsedRealtime())==true)cameraAttempts=0
     }
 
     private fun encodeOutput(){
@@ -280,11 +317,11 @@ internal class NativeVideo(
                         val buffer=codec.getOutputBuffer(index)?:return@repeat
                         buffer.position(info.offset)
                         buffer.limit(info.offset+info.size)
-                        produce(ByteArray(info.size).also{buffer.get(it)})
+                        produce(ByteArray(info.size).also{buffer.get(it)},info.presentationTimeUs)
                         oversized=0
                     }else if(info.size>H264Access.LIMIT){
                         awaitLocalKey=true
-                        if(++oversized>=3 && profile==CameraQuality.FULL){
+                        if(++oversized>=3 && profile!=CameraQuality.SD && projection.get()==null){
                             // Finish releasing this buffer before replacing the codec.
                             post{if(codec===encoder)cameraFailed("Video exceeds the call frame size.")}
                             return
@@ -368,18 +405,45 @@ internal class NativeVideo(
                 try{decodeOutput()}catch(_:Exception){stopDecoder();requestRemote()}
                 if(encoder!=null || decoder!=null)pumpSoon()
             }
-        },10)
+        },if(encoder!=null)5L else 10L)
     }
 
-    private fun startEncoder(size:Size,screen:Boolean=false){
+    private fun resizeMotion(rate:Int):Boolean{
+        val renderer=blit ?:return false
+        val size=renderer.outputSize
+        val long=maxOf(size.width,size.height)
+        if(long*9!=minOf(size.width,size.height)*16 || long<1280)return false
+        val width=if(long>1280 && rate>=650_000)1280 else 768
+        val height=width*9/16
+        val reduced=if(size.width>size.height)Size(width,height) else Size(height,width)
+        try{
+            renderer.detachOutput()
+            stopEncoder()
+            startEncoder(reduced,initialRate=rate)
+            renderer.replaceOutput(requireNotNull(input),reduced)
+            renderer.framePeriodNs=quality.framePeriodNs
+            syncFrame()
+            if(app.orubus.exwa.BuildConfig.DEBUG)
+                android.util.Log.i("ExwaMedia","Reduced encoder to $reduced at $rate bps")
+        }catch(_:Exception){cameraFailed("Couldn’t adjust video quality.")}
+        return true
+    }
+
+    private fun startEncoder(size:Size,screen:Boolean=false,initialRate:Int?=null){
         val format=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,size.width,size.height)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         oversized=0
-        quality=VideoQuality(size.width*size.height)
+        quality=VideoQuality(size.width*size.height,!screen && profile.motion,initialRate)
         appliedRate=quality.rate
         format.setInteger(MediaFormat.KEY_BIT_RATE,appliedRate)
 
-        format.setInteger(MediaFormat.KEY_FRAME_RATE,if(screen)15 else 20)
+        format.setInteger(MediaFormat.KEY_FRAME_RATE,if(screen)15 else profile.fps)
+        // Avoid encoder lookahead on the live camera. Retry without
+        // optional settings if a vendor codec rejects this mode.
+        if(!screen && profile.motion && cameraAttempts==0){
+            format.setInteger(MediaFormat.KEY_LATENCY,0)
+            format.setInteger(MediaFormat.KEY_PRIORITY,0)
+        }
         if(screen){
             if(Build.VERSION.SDK_INT>=29)format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,15f)
             format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,200_000L)
@@ -407,7 +471,7 @@ internal class NativeVideo(
         // still cannot support its two surfaces, reduce resolution before failing.
         cameraAttempts++
         if(cameraAttempts>3){fail(message);return}
-        if(cameraAttempts>=2)profile=if(profile==CameraQuality.FULL)CameraQuality.HD else CameraQuality.SD
+        if(cameraAttempts>=2 || profile==CameraQuality.SMOOTH)profile=profile.fallback
         val retry=generation
         io.postDelayed({if(generation==retry && !closed.get())openCamera()},250L*cameraAttempts)
     }
@@ -439,22 +503,36 @@ internal class NativeVideo(
                 finally{codec.release()}
             // Both Camera2 targets are SurfaceTextures. The encoder only receives
             // the rendered GL texture and need not appear in Camera2's codec list.
-            val size=previewSizes.filter{
+            val sendSize=previewSizes.filter{
                 profile.supports(it.width,it.height) &&
                 caps?.areSizeAndRateSupported(if(sideways)it.height else it.width,
-                    if(sideways)it.width else it.height,20.0)==true}
+                    if(sideways)it.width else it.height,profile.fps.toDouble())==true}
                 .maxByOrNull{it.width*it.height}
-                ?:return fail("This camera has no compatible video size.")
+                ?:return cameraFailed("This camera has no compatible video size.")
+            // Never send an unnegotiated 4K SPS to a standard WhatsApp decoder.
+            val size=if(sendSize.width==1280 && sendSize.height==720 && cameraAttempts==0)
+                previewSizes.firstOrNull { profile.oversample(it.width,it.height) &&
+                    config.getOutputMinFrameDuration(SurfaceTexture::class.java,it)<=1_000_000_000L/profile.fps
+                } ?:sendSize else sendSize
             val fps=settings[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES]
-                ?.filter{it.upper in 15..30}?.minByOrNull{kotlin.math.abs(it.upper-20)}
-            preview.texture.setDefaultBufferSize(size.width,size.height)
-            preview.layout(size.width,size.height,outputRotation(),front)
-            val encoded=if(sideways)Size(size.height,size.width) else size
+                ?.filter{it.upper in 15..30}
+                ?.minWithOrNull(compareBy({kotlin.math.abs(it.upper-profile.fps)},{-it.lower}))
+            // Match the preview aspect without encoding a second full-sized stream.
+            val previewSize=previewSizes.filter{
+                it.width<=minOf(1280,size.width) && it.width*size.height==size.width*it.height
+            }.maxByOrNull{it.width} ?: size
+            preview.texture.setDefaultBufferSize(previewSize.width,previewSize.height)
+            preview.layout(previewSize.width,previewSize.height,outputRotation(),front)
+            val encoded=if(sideways)Size(sendSize.height,sendSize.width) else sendSize
             startEncoder(encoded)
             val renderer=CameraBlit.open(io,requireNotNull(input),size,encoded,front,preview.displayDegrees){
                 cameraFailed("Camera rendering stopped. Try turning video on again.")
             }
+            renderer.framePeriodNs=quality.framePeriodNs
+            renderer.backlogged={out.size>=2}
             blit=renderer
+            if(app.orubus.exwa.BuildConfig.DEBUG)
+                android.util.Log.i("ExwaMedia","Camera output ${encoded.width}x${encoded.height} target=${profile.fps} source=$size")
             val track=renderer.surface
             val current=++generation
             manager.openCamera(id,object:CameraDevice.StateCallback(){
@@ -480,7 +558,25 @@ internal class NativeVideo(
                                     }.build()
                                     value.setRepeatingRequest(request,null,io)
                                     syncFrame()
-                                    io.postDelayed({if(valid())cameraAttempts=0},3000L)
+                                    val monitor=CameraProgress(SystemClock.elapsedRealtime())
+                                    progress=monitor
+                                    val watch=object:Runnable {
+                                        override fun run(){
+                                            if(!valid() || progress!==monitor || projection.get()!=null)return
+                                            when(monitor.check(SystemClock.elapsedRealtime())){
+                                                CameraProgress.Action.NONE -> Unit
+                                                CameraProgress.Action.SYNC -> syncFrame()
+                                                CameraProgress.Action.REOPEN -> {
+                                                    if(app.orubus.exwa.BuildConfig.DEBUG)
+                                                        android.util.Log.w("ExwaMedia","Restarting stalled camera")
+                                                    cameraFailed("Camera paused. Tap to resume video.")
+                                                    return
+                                                }
+                                            }
+                                            io.postDelayed(this,250L)
+                                        }
+                                    }
+                                    io.postDelayed(watch,1000L)
                                 }catch(_:Exception){cameraFailed("Couldn’t start the camera stream.")}
                             }
                             override fun onConfigureFailed(value:CameraCaptureSession){
@@ -503,13 +599,17 @@ internal class NativeVideo(
     }
 
     private fun stopCamera(){
+        progress=null
         generation++
         runCatching{session?.close()};session=null
         runCatching{camera?.close()};camera=null
         blit?.close();blit=null
+        stopEncoder()
+    }
+    private fun stopEncoder(){
         runCatching{encoder?.stop()};runCatching{encoder?.release()};encoder=null
         runCatching{input?.release()};input=null
-        encoderStream=H264Access.Stream()
+        encoderStream=H264Access.Stream(localEncoder=true)
         out.clear()
         awaitLocalKey=true
     }

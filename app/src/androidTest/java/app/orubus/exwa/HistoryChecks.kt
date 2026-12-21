@@ -87,6 +87,10 @@ class HistoryChecks : Instrumentation() {
         start()
     }
     private fun interfaceChecks(out:Bundle) {
+        val aboutResult=JSONObject().put("text","Here").put("emoji","🌀").put("expiresAt",5L)
+        check(visibleAbout(aboutResult,4).label=="🌀 Here")
+        check(visibleAbout(aboutResult,5).label.isEmpty() && visibleAbout(JSONObject(),4).label.isEmpty())
+        out.putString("profileAboutVisibility","passed")
         // Old saved indices are identity keys, including after the tab reorder.
         check(destinations(true,true,true)==listOf(1,3,2,0,4))
         check(destinations(false,false,false)==listOf(0,4))
@@ -254,7 +258,21 @@ class HistoryChecks : Instrumentation() {
         check(decoded66.width<=3072 && decoded66.width==32*decoded66.height)
         decoded66.recycle()
         check(runCatching{decodeProtectedPhoto(ByteArray(24))}.isFailure)
+        check(exportType(png66.toByteArray(),true)==("png" to "image/png"))
+        check(exportType("....ftypisom".toByteArray(),false)==("mp4" to "video/mp4"))
+        check(exportType(byteArrayOf(),true)==null)
+        check(exportType(png66.toByteArray(),false)==null)
+        out.putString("protectedExportTypes","passed")
+        verifiedVideoChecks(targetContext.cacheDir,out)
         out.putString("protectedDecode","passed")
+        val once=app.orubus.exwa.data.Message("fixture","fixture",false,1L,"","view_once",viewOnce=true)
+        check(once.canOpenProtected())
+        check(!once.copy(deleted=true).canOpenProtected())
+        check(!once.copy(viewOnce=false).canOpenProtected())
+        check(!once.copy(status="played").canOpenProtected())
+        check(!once.copy(meta=JSONObject().put("opened",true).toString()).canOpenProtected())
+        check(!once.copy(fromMe=true).canOpenProtected())
+        out.putString("protectedBubble","passed")
         check(promptTask(AiTask.Chat,"Please generate an image of a blue cup")==AiTask.Create)
         check(promptTask(AiTask.Chat,"Create an image prompt for a dog")==AiTask.Chat)
         check(promptTask(AiTask.Chat,"Explain how to generate an image")==AiTask.Chat)
@@ -574,16 +592,29 @@ class HistoryChecks : Instrumentation() {
     }
 
     private suspend fun synthetic(out: Bundle) {
+        check(app.orubus.exwa.ui.screens.reactionBadgeText("a:❤️")=="❤️")
+        check(app.orubus.exwa.ui.screens.reactionBadgeText("a:😂\nb:❤️\nc:❤️")=="❤️😂 3")
+        check(app.orubus.exwa.ui.screens.reactionBadgeText("a:\ninvalid").isEmpty())
+        out.putString("reactionBadge","passed")
         verifyStickerEdits(targetContext)
         out.putString("stickerEdits","passed")
         verifyCameraBlit()
         out.putString("cameraProjection","passed")
         val avc=android.media.MediaCodec.createEncoderByType("video/avc")
-        val hd=try{avc.codecInfo.getCapabilitiesForType("video/avc").videoCapabilities
-            ?.areSizeAndRateSupported(720,1280,20.0)==true}finally{avc.release()}
-        if(hd){
+        val caps=try{avc.codecInfo.getCapabilitiesForType("video/avc").videoCapabilities}finally{avc.release()}
+        if(caps?.areSizeAndRateSupported(2160,3840,30.0)==true){
+            verifyCameraBlit(uhd=true)
+            out.putString("portraitUltraHd","passed")
+            verifyCameraBlit(hd=true,oversample=true)
+            out.putString("uhdCaptureHdSend","passed")
+        }else out.putString("portraitUltraHd","unsupported")
+        if(caps?.areSizeAndRateSupported(720,1280,30.0)==true){
             verifyCameraBlit(true)
             out.putString("portraitHd","passed")
+            if(caps.areSizeAndRateSupported(432,768,30.0)){
+                verifyCameraBlit(hd=true,resize=true)
+                out.putString("adaptiveEncoderSurface","passed")
+            }
         }
         verifyCaptureLens()
         out.putString("captureLens","passed")
@@ -880,6 +911,7 @@ class HistoryChecks : Instrumentation() {
 
         interfaceChecks(out)
         statusGapChecks(out)
+        statusPreloadChecks(out)
         val file = java.io.File.createTempFile("history-test", ".db", targetContext.cacheDir)
         val chat = "2345678999@lid"
         try {
@@ -909,6 +941,28 @@ class HistoryChecks : Instrumentation() {
                     out.putString("singleUseCard","passed")
                 } finally { staged.delete() }
             } finally { privateCard.recycle() }
+            val lens=app.orubus.exwa.ui.screens.chatCameraGap(384f,680f/3.75f,760f/3.75f)
+            check(lens in 33f..34f)
+            check(app.orubus.exwa.ui.screens.chatCameraGap(384f,10f,40f)==0f)
+            check(app.orubus.exwa.ui.screens.chatCameraGap(320f,148f,172f)==0f)
+            out.putString("cameraGap","passed")
+            val testCard=app.orubus.exwa.data.Message("card","12@lid",false,4000L,"Voice call","call")
+            fun cardLabel(outcome:String,seconds:Int=-1)=app.orubus.exwa.ui.screens.threadCall(testCard.copy(
+                meta=org.json.JSONObject().put("callResult",outcome).put("durationSeconds",seconds).toString()))
+            check(cardLabel("missed").detail=="Tap to call back")
+            check(cardLabel("answered_elsewhere").detail=="Answered on another device")
+            check(cardLabel("answered",2825).detail=="47 min")
+            check(cardLabel("silenced").detail!="Focus mode")
+            check(app.orubus.exwa.ui.screens.threadCall(testCard.copy(body="Video call")).video)
+            out.putString("threadCalls","passed")
+            val liveCall=app.orubus.exwa.ui.screens.CallCapture(muted=false,camera=true,suspended=false)
+            val ringing=liveCall.copy(suspended=true)
+            check(ringing.silence && !ringing.showCamera)
+            val answered=ringing.copy(suspended=false)
+            check(!answered.silence && answered.showCamera)
+            val manual=ringing.copy(muted=true,camera=false,suspended=false)
+            check(manual.silence && !manual.showCamera)
+            out.putString("callFocusRestore","passed")
             val callLife=app.orubus.exwa.ui.screens.CallLifetime()
             var releasedCount=0
             callLife.cleanup={releasedCount++;Unit}
@@ -1047,7 +1101,12 @@ class HistoryChecks : Instrumentation() {
             val activity=org.json.JSONObject().put("chatId","12@lid").put("online",true)
             check(app.orubus.exwa.ui.screens.sharedActivity(activity,"12@lid",50000L)=="online")
             check(app.orubus.exwa.ui.screens.sharedActivity(activity,"42@lid",50000L)==null)
+            val alternate="12025550122@s.whatsapp.net"
+            activity.put("alias",alternate)
+            check(app.orubus.exwa.ui.screens.sharedActivity(activity,alternate,50000L)=="online")
+            check(!app.orubus.exwa.ui.screens.activityMatches(activity,"42@lid"))
             activity.put("online",false).put("last","deny")
+            check(app.orubus.exwa.ui.screens.sharedActivity(activity,alternate,50000L)=="")
             check(app.orubus.exwa.ui.screens.sharedActivity(activity,"12@lid",50000L)=="")
             check(app.orubus.exwa.ui.screens.sharedActivity(activity.put("last",20),"12@lid",50000L)!!.startsWith("last seen today at "))
             out.putString("presence","passed")

@@ -7,7 +7,9 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Base64
+import app.orubus.exwa.features.UploadEncoding
 import app.orubus.exwa.features.convertVideo
+import app.orubus.exwa.features.usesSoftwareVideo
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.*
@@ -15,7 +17,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 
 internal object VideoUpload {
-    private data class Tracks(val compatible:Boolean,val sound:Boolean,val duration:Long)
+    private data class Tracks(val compatible:Boolean,val sound:Boolean,val duration:Long,val width:Int,val height:Int)
     private fun inspect(file:File):Tracks{
         val extractor=MediaExtractor()
         val meta=MediaMetadataRetriever()
@@ -31,30 +33,66 @@ internal object VideoUpload {
             meta.setDataSource(file.path)
             val duration=requireNotNull(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())
             require(duration>0)
-            return Tracks(compatible,audio.isNotEmpty(),duration)
+            val width=video.getInteger(MediaFormat.KEY_WIDTH)
+            val height=video.getInteger(MediaFormat.KEY_HEIGHT)
+            val rotated=(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?:0)%180!=0
+            return Tracks(compatible,audio.isNotEmpty(),duration,if(rotated)height else width,if(rotated)width else height)
         }finally{extractor.release();meta.release()}
     }
 
-    internal fun needsConversion(compatible:Boolean,bytes:Long)=!compatible || bytes>64L*1024*1024
+    internal fun needsConversion(compatible:Boolean,bytes:Long)=!compatible || bytes>=8L*1024*1024
 
     // Only operates on the app's private staging copy. Documents remain byte-exact.
-    suspend fun prepare(ctx:Context,file:File,p:JSONObject,hd:Boolean)=withContext(Dispatchers.IO){
+    suspend fun prepare(ctx:Context,file:File,p:JSONObject,hd:Boolean,rendered:Boolean=false,
+                        progress:(Int)->Unit={})=withContext(Dispatchers.IO){
         val input=inspect(file)
-        // A padded MP4 may fit without a lossy transcode. Only remove padding
-        // from this private copy, never mutate the original or a document.
-        if(input.compatible && p.optString("mime")=="video/mp4" && needsConversion(true,file.length())){
-            Uploads.checkRoom(file,file.length())
-            fastStart(file,compactOnly=true)
+        if(!rendered && convertIfUseful(ctx,file,p,input,hd,progress))p.put("converted",true)
+        else describe(file,p,input,input)
+        val sha=MessageDigest.getInstance("SHA-256")
+        file.inputStream().use{stream->
+            val chunk=ByteArray(131072)
+            while(true){
+                ensureActive()
+                val count=stream.read(chunk)
+                if(count<0)break
+                sha.update(chunk,0,count)
+            }
         }
-        if(needsConversion(input.compatible,file.length()) || p.optString("mime")!="video/mp4"){
-            val source=File.createTempFile("encode-",".mp4",ctx.cacheDir)
+        p.put("stagedHash",java.math.BigInteger(1,sha.digest()).toString(16).padStart(64,'0'))
+    }
+
+    private suspend fun convertIfUseful(ctx:Context,file:File,p:JSONObject,input:Tracks,hd:Boolean,
+                                        progress:(Int)->Unit):Boolean{
+        val playable=input.compatible && p.optString("mime")=="video/mp4"
+        if(!needsConversion(playable,file.length()))return false
+        val settings=UploadEncoding.forUpload(input.width,input.height,hd,usesSoftwareVideo())
+        if(playable){
+            // Discount large free/skip boxes before estimating the source bitrate.
+            // Avoid copying an entire camera video to strip an eight-byte free box.
+            fastStart(file,compactOnly=true,minPadding=1024*1024L)
+            if(!needsConversion(true,file.length()) ||
+                !settings.worthEncoding(file.length(),input.duration,input.sound))return false
+        }
+        val source=File.createTempFile("encode-",".mp4",ctx.cacheDir)
+        try{
+            check(file.renameTo(source))
             try{
-                check(file.renameTo(source))
-                convertVideo(ctx,Uri.fromFile(source),file,hd || input.duration<180000L){}
-                p.put("converted",true)
-            }finally{source.delete()}
-        }
-        val output=inspect(file)
+                convertVideo(ctx,Uri.fromFile(source),file,hd,settings,progress)
+                if(!playable || settings.keepResult(source.length(),file.length())){
+                    describe(file,p,input,inspect(file))
+                    return true
+                }
+            }catch(failure:Exception){
+                currentCoroutineContext().ensureActive()
+                // An optional compression failure must not block an otherwise playable send.
+                if(!playable)throw failure
+            }
+            check(source.renameTo(file))
+            return false
+        }finally{source.delete()}
+    }
+
+    private suspend fun describe(file:File,p:JSONObject,input:Tracks,output:Tracks){
         require(output.compatible && (!input.sound || output.sound) &&
             kotlin.math.abs(input.duration-output.duration)<=maxOf(1000L,input.duration/100)){
             "Choose another video or send the original as a document."
@@ -90,22 +128,11 @@ internal object VideoUpload {
                 }
             }finally{frame.recycle()}
         }finally{meta.release()}
-        val sha=MessageDigest.getInstance("SHA-256")
-        file.inputStream().use{stream->
-            val chunk=ByteArray(131072)
-            while(true){
-                ensureActive()
-                val count=stream.read(chunk)
-                if(count<0)break
-                sha.update(chunk,0,count)
-            }
-        }
-        p.put("stagedHash",java.math.BigInteger(1,sha.digest()).toString(16).padStart(64,'0'))
     }
 
     // Progressive MP4. Move a trailing moov in front of mdat without touching
     // samples. Only stco/co64 offsets in known, non-fragmented tracks are moved.
-    internal suspend fun fastStart(file:File,compactOnly:Boolean=false):Boolean{
+    internal suspend fun fastStart(file:File,compactOnly:Boolean=false,minPadding:Long=0):Boolean{
         RandomAccessFile(file,"r").use{src->
             var media=-1L
             var mediaEnd=-1L
@@ -140,6 +167,7 @@ internal object VideoUpload {
             if(padding.isEmpty() && (compactOnly || moov<media))return false
             val delta=(if(moov>media)size else 0L)-padding.filter{it.first<media}.sumOf{it.second}
             val compacted=length-padding.sumOf{it.second}
+            if(compactOnly && (length-compacted<minPadding || file.usableSpace in 1..(compacted+16L*1024*1024)))return false
             val bytes=ByteArray(size.toInt())
             src.seek(moov);src.readFully(bytes)
             val data=ByteBuffer.wrap(bytes)

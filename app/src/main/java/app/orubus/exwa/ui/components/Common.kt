@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.components
 
+import app.orubus.exwa.glass.headerIcon
+
 import app.orubus.exwa.glass.LiquidDropdownMenu as DropdownMenu
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -8,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -116,10 +120,12 @@ fun ExwaTopBar(
     menuItems: List<Pair<String, () -> Unit>> = emptyList()
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val lens=if(onSettings!=null && onBack==null)app.orubus.exwa.ui.screens.chatNotchGap() else 0.dp
+    val titleMax=(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp-lens)/2-22.dp
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .padding(horizontal = 18.dp, vertical = if(lens>0.dp)2.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
@@ -128,11 +134,11 @@ fun ExwaTopBar(
                     tint = MaterialTheme.colorScheme.onBackground)
             }
         }
-        Column(Modifier.weight(1f)) {
+        Column(if(lens>0.dp)Modifier.widthIn(max=titleMax) else Modifier.weight(1f)) {
             Text(
-                title,
+                title, maxLines=if(lens>0.dp)1 else Int.MAX_VALUE, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleLarge,
-                fontSize=if(onSettings!=null) 32.sp else 21.sp, lineHeight=if(onSettings!=null) 38.sp else 27.sp,
+                fontSize=if(lens>0.dp)26.sp else if(onSettings!=null) 32.sp else 21.sp, lineHeight=if(onSettings!=null) 38.sp else 27.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -144,8 +150,9 @@ fun ExwaTopBar(
                 )
             }
         }
+        if(lens>0.dp)Spacer(Modifier.weight(1f))
         if (onSettings != null) {
-            IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground) }
+            IconButton(onClick = onSettings,modifier=Modifier.headerIcon()) { Icon(Icons.Filled.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground) }
         }
         if (menuItems.isNotEmpty()) {
             Box {

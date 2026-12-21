@@ -62,7 +62,7 @@ internal object H264Access {
 
     /** Keep parameter sets across config-only buffers. Include fresh copies
      * on every outbound IDR to allow joining, packet loss and camera flips. */
-    class Stream{
+    class Stream(private val localEncoder:Boolean=false){
         private var sps:ByteArray?=null
         private var pps:ByteArray?=null
         private var frameBits=0
@@ -70,7 +70,7 @@ internal object H264Access {
         fun config():Config?{
             val sequence=sps?:return null
             val picture=pps?:return null
-            val (width,height)=dimensions(sequence)
+            val (width,height)=dimensions(sequence,localEncoder)
             return Config(prefix+sequence,prefix+picture,width,height)
         }
         fun read(bytes:ByteArray):Access?{
@@ -91,7 +91,7 @@ internal object H264Access {
                 append(pps?:return null)
             }
             parts.filterNot{type(it)==7 || type(it)==8}.forEach(::append)
-            if(key)frameBits=dimensions(requireNotNull(sps)).third
+            if(key)frameBits=dimensions(requireNotNull(sps),localEncoder).third
             val picture=parts.firstOrNull{type(it) in listOf(1,5) && (it[0].toInt() and 0x60)!=0}
             val lost=if(frameBits!=0 && picture!=null){
                 val header=Bits(picture.copyOf(minOf(picture.size,64)))
@@ -137,7 +137,7 @@ internal object H264Access {
             return if(n%2==0)-n/2 else (n+1)/2
         }
     }
-    private fun dimensions(sps:ByteArray):Triple<Int,Int,Int> = with(Bits(sps)){
+    private fun dimensions(sps:ByteArray,localEncoder:Boolean):Triple<Int,Int,Int> = with(Bits(sps)){
         val profile=take(8)
         take(16);ue()
         if(profile in listOf(100,110,122,244,44,83,86,118,128,138,139,134,135)){
@@ -168,7 +168,11 @@ internal object H264Access {
         val rows=ue()+1
         val progressive=take(1)
         val height=rows*16*(2-progressive)
-        require(width in 16..1920 && height in 16..1920 && width.toLong()*height<=1920L*1088)
+        // Only the device encoder may opt in to 4K. Keep the existing
+        // decoder budget for untrusted remote parameter sets.
+        val side=if(localEncoder)3840 else 1920
+        val area=if(localEncoder)3840L*2160 else 1920L*1088
+        require(width in 16..side && height in 16..side && width.toLong()*height<=area)
         Triple(width,height,if(gaps==0 && progressive==1)frameBits else 0)
     }
 }

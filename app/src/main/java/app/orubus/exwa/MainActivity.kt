@@ -672,11 +672,26 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
         app.orubus.exwa.ui.screens.edgeWindow(host.window,immersive)
     }
     val inChat = openChatId != null
+    var chatLeaving by remember(openChatId){mutableStateOf(false)}
+    var chatSettled by remember(openChatId){mutableStateOf(false)}
+    var chatReady by remember(openChatId){mutableStateOf(false)}
+    // Only keep the inbox mounted for the duration of the slide. Other
+    // destinations may run video, mark a status viewed or require a lock.
+    val inboxBehind=current==0 && inChat && !privatePage && opts.on("motion",default=true) &&
+        (!chatSettled || chatLeaving)
+    fun closeConversation(){
+        messageTarget=null
+        openChatId=null
+    }
+    fun returnToList(){
+        if(current==0 && !privatePage && opts.on("motion",default=true))chatLeaving=true
+        else closeConversation()
+    }
     BackHandler(enabled = privateList || aiDraft != null || inChat || current != 0) {
         when {
             privateList -> privateList=false
             aiDraft != null -> aiDraft = null
-            inChat -> {messageTarget=null;openChatId=null}
+            inChat -> returnToList()
             else -> current = 0
         }
     }
@@ -685,7 +700,10 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     androidx.compose.runtime.CompositionLocalProvider(app.orubus.exwa.features.LocalMotion provides opts.on("motion",default=true),app.orubus.exwa.ui.screens.LocalIos provides ios,app.orubus.exwa.ui.screens.LocalImmersive provides immersive) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val dark = darkMode == "dark" || darkMode == "amoled" || (darkMode == "system" && androidx.compose.foundation.isSystemInDarkTheme())
-        Box(Modifier.fillMaxSize().padding(top=if(app.orubus.exwa.ui.screens.CallLaunch.minimizedId!=null)64.dp else 0.dp).then(if(inChat || focusPage)Modifier else Modifier.displayCutoutPadding())){
+        // Only top-level pages with two separate control groups can share the camera row.
+        val acrossLens = !privateList && !focusPage && app.orubus.exwa.ui.screens.chatNotchGap()>0.dp
+        Box(Modifier.fillMaxSize().padding(top=if(app.orubus.exwa.ui.screens.CallLaunch.minimizedId!=null)64.dp else 0.dp)
+            .then(if((inChat && !inboxBehind) || focusPage || acrossLens)Modifier else Modifier.displayCutoutPadding())){
         when {
             aiDraft != null -> {
                 val publicChats=remember(rows,privateAuthors,opts) {
@@ -707,10 +725,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                     privateList=false; messageTarget=null; openChatId=c.id
                 }) }
             }
-            inChat -> androidx.compose.runtime.key(openChatId) { androidx.compose.runtime.CompositionLocalProvider(
-                app.orubus.exwa.ui.screens.LocalPosters provides remember{app.orubus.exwa.ui.screens.ConversationPosters()},
-                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto){ChatScreen(openChatId.orEmpty(), allRows.firstOrNull { it.id == openChatId }, memberNames, authorLinks, privateAuthors, prefs, opts, globalWallpaper, { messageTarget=null;openChatId = null }, { aiDraft = it }, messageTarget, {messageTarget=null},::navigateTo,
-                    localReply?.takeIf{it.first==openChatId}?.second,{localReply=null}) } }
+            inChat && !inboxBehind -> Unit
             else -> {
                 val sectionMotion=sectionEntrance(current)
                 stash.SaveableStateProvider(current) {
@@ -763,7 +778,28 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
             }
         }
         }
-        if(!inChat && !focusPage && statusMode==null)app.orubus.exwa.ui.screens.PlaybackStrip(Modifier.align(Alignment.TopCenter).statusBarsPadding())
+        if(inChat && aiDraft==null && !privateList)key(openChatId){
+            val id=requireNotNull(openChatId)
+            BackHandler {returnToList()}
+            CompositionLocalProvider(
+                app.orubus.exwa.ui.screens.LocalPosters provides remember{app.orubus.exwa.ui.screens.ConversationPosters()},
+                app.orubus.exwa.ui.screens.LocalOwnPortrait provides accountPhoto
+            ){
+                Box(Modifier.fillMaxSize().padding(top=if(app.orubus.exwa.ui.screens.CallLaunch.minimizedId!=null)64.dp else 0.dp)){
+                    val thread:@Composable ()->Unit={
+                        ChatScreen(id,allRows.firstOrNull{it.id==id},memberNames,authorLinks,privateAuthors,prefs,
+                            opts,globalWallpaper,::returnToList,{aiDraft=it},messageTarget,{messageTarget=null},::navigateTo,
+                            localReply?.takeIf{it.first==id}?.second,{localReply=null},
+                            pageReady={chatReady=true},obscured=inboxBehind)
+                    }
+                    if(current==0 && !privatePage)app.orubus.exwa.ui.screens.SlidingPage(
+                        leaving=chatLeaving,ready=chatReady,settled={chatSettled=true},
+                        closed={if(openChatId==id)closeConversation()},content=thread)
+                    else thread()
+                }
+            }
+        }
+        if(!inChat && !focusPage && statusMode==null)app.orubus.exwa.ui.screens.PlaybackStrip(Modifier.align(Alignment.TopCenter).displayCutoutPadding().statusBarsPadding())
         if(!inChat && !privateList && aiDraft==null && !focusPage)MascotOverlay(drag,rows,opts){aiDraft=it}
         statusMode?.let { mode->
             BackHandler {statusMode=null}

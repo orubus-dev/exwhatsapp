@@ -147,6 +147,7 @@ internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null
     val seconds=meta.optInt("seconds").coerceAtLeast(0)
     val identity=remember(m.chatId,m.id,meta){listOf(m.chatId,m.id,meta.optString("directPath"),meta.optString("mediaKey"))}
     var file by remember(identity){mutableStateOf<File?>(null)}
+    var stream by remember(identity){mutableStateOf<VerifiedVideo?>(null)}
     var opened by remember(identity){mutableStateOf(false)}
     var failed by remember(identity){mutableStateOf(false)}
     var loading by remember(identity){mutableStateOf(false)}
@@ -167,9 +168,10 @@ internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null
                     net.restrictBackgroundStatus==android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)
                     return@LaunchedEffect
             }
-            file=StickerMedia.mediaFile(ctx,m,previewOnly=request==0)
+            file=StickerMedia.mediaFile(ctx,m,previewOnly=request==0,
+                stream=if(request>0 && video)({item:VerifiedVideo->stream=item})else null)
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){if(request>0){failed=true;opened=false}}
+        catch(_:Exception){if(request>0){stream=null;failed=true;opened=false}}
         finally{loading=false}
     }
     val f=file
@@ -179,7 +181,7 @@ internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null
     }
     fun openItem(){
         opened=true
-        if(f==null) request++
+        if(f==null && stream==null) request++
     }
     val title=meta.optString("fileName").ifBlank{m.body.ifBlank{"Document"}}
     val bytes=meta.optLong("fileLength").coerceAtLeast(0L)
@@ -226,14 +228,25 @@ internal fun MediaItem(m:Message,options:ExwaPrefs.Options,hold:(()->Unit)?=null
                 .background(Color.Black.copy(.7f),CircleShape).padding(horizontal=10.dp,vertical=4.dp),color=Color.White,fontSize=13.sp)
         }
     }
-    if(!opened || f==null)return
+    if(!opened)return
+    // Do not replace the player when this same download completes.
+    val currentStream=stream
+    if(currentStream!=null){
+        ConversationMedia(m,currentStream.target,options,currentStream,f!=null){
+            opened=false
+            if(file!=null)stream=null
+        }
+        return
+    }
+    if(f==null)return
     if(present!=null){
         LaunchedEffect(f){opened=false;present(m,f)}
     }else ConversationMedia(m,f,options){opened=false}
 }
 
 @Composable
-internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:()->Unit){
+internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,
+    stream:VerifiedVideo?=null,complete:Boolean=true,close:()->Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val doc=m.kind=="document"
@@ -312,7 +325,8 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
                             else android.text.format.DateUtils.getRelativeTimeSpanString(m.ts,System.currentTimeMillis(),60000).toString(),
                             fontSize=12.sp,lineHeight=16.sp,color=Color.White.copy(.78f),maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
-                    if(options.on("export",default=true)){
+                    if(!complete)CircularProgressIndicator(Modifier.size(22.dp),color=Color.White,strokeWidth=2.dp)
+                    if(complete && options.on("export",default=true)){
                         IconButton(onClick={save.launch("exwa."+mediaSuffix(m))}){Icon(Icons.Filled.Download,"Download")}
                         IconButton(onClick={forward=true}){Icon(Icons.Filled.Forward,"Forward")}
                         IconButton(onClick={sticker=true}){LineSymbol("sticker",Color.White,"Create sticker")}
@@ -323,7 +337,7 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
                     if(video){
                         val problem=clipError
                         if(problem==null)key(f,clipAttempt){
-                            InlineClip(f,!sticker && !forward,{imageRatio=it},{clipError=it})
+                            InlineClip(f,!sticker && !forward,{imageRatio=it},{clipError=it},stream=stream)
                         }else{
                             Column(Modifier.padding(horizontal=12.dp).verticalScroll(rememberScrollState()),
                                 horizontalAlignment=Alignment.CenterHorizontally){
@@ -387,7 +401,7 @@ internal fun ConversationMedia(m:Message,f:File,options:ExwaPrefs.Options,close:
 
                 Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=9.dp),
                         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                        if(video && clipError==null && options.on("pip",default=true) && !options.concealed(m.chatId))
+                        if(complete && video && clipError==null && options.on("pip",default=true) && !options.concealed(m.chatId))
                             IconButton(onClick={close();ClipPlayer.open(ctx,f,null,true,options.on("speed",default=true),download=options.on("export",default=true))}){
                                 Icon(Icons.Filled.PictureInPictureAlt,"Speed and picture in picture",tint=Color.White)
                             }
@@ -454,7 +468,7 @@ internal fun clipProblem(code:Int)=when(code){
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-internal fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(ClipProblem)->Unit,documentZoom:DocumentZoom?=null){
+internal fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(ClipProblem)->Unit,documentZoom:DocumentZoom?=null,stream:VerifiedVideo?=null){
     val ctx=LocalContext.current
     val player=remember(file){
         try{ExoPlayer.Builder(ctx).build()}catch(_:RuntimeException){null}
@@ -477,7 +491,8 @@ internal fun InlineClip(file:File,active:Boolean,onRatio:(Float)->Unit,fail:(Cli
         player.addListener(observer)
         try{
             player.setAudioAttributes(AudioAttributes.DEFAULT,true)
-            player.setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.fromFile(file)))
+            if(stream!=null)player.setMediaSource(stream.source())
+            else player.setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.fromFile(file)))
             player.prepare()
             if(active)player.play()
         }catch(_:RuntimeException){failure(ClipProblem.TEMPORARY)}

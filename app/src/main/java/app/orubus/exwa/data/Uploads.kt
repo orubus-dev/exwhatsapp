@@ -21,7 +21,7 @@ internal object Uploads {
         p.put("file",UUID.randomUUID().toString().replace("-",""))
         return requireNotNull(Outbox.file(ctx,p)).also{it.parentFile?.mkdirs()}
     }
-    suspend fun stage(ctx:Context,u:Uri,caption:String="",once:Boolean=false,force:String="",hd:Boolean=false,progress:(Long)->Unit={})=withContext(Dispatchers.IO){
+    suspend fun stage(ctx:Context,u:Uri,caption:String="",once:Boolean=false,force:String="",hd:Boolean=false,encoding:(Int)->Unit={},progress:(Long)->Unit={})=withContext(Dispatchers.IO){
         require(u.scheme=="content")
         val resolver=ctx.contentResolver
         var mime=resolver.getType(u)?:"application/octet-stream"
@@ -60,7 +60,9 @@ internal object Uploads {
                 mime="image/jpeg"
             }else{
 
-                resolver.openInputStream(u)!!.use{input->sink().use{out->
+                // Hash videos only after encoding and moving the MP4 index.
+                val target=if(kind=="video")file.outputStream() else sink()
+                target.use{out->resolver.openInputStream(u)!!.use{input->
                     val buf=ByteArray(65536)
                     var size=0L
                     while(true){
@@ -68,14 +70,14 @@ internal object Uploads {
                         val n=input.read(buf)
                         if(n<0)break
                         size+=n
-                        if(size%(4L*1024*1024)<n)checkRoom(file,size)
+                        if(size%(4L*1024*1024)<n)checkRoom(file,if(kind=="video")0L else size)
                         out.write(buf,0,n)
                         if(size%(4L*1024*1024)<n)progress(size)
                     }
                 }}
                 if(kind=="video"){
                     p.put("mime",mime)
-                    VideoUpload.prepare(ctx,file,p,hd)
+                    VideoUpload.prepare(ctx,file,p,hd,progress=encoding)
                     checkRoom(file,file.length())
                     progress(file.length())
                     return@withContext p
@@ -92,6 +94,19 @@ internal object Uploads {
             checkRoom(file,file.length())
             progress(file.length())
             p.put("stagedHash",java.math.BigInteger(1,digest.digest()).toString(16).padStart(64,'0')).put("mime",mime)
+        }catch(e:Throwable){file.delete();throw e}
+    }
+    // Editor exports already use the upload encoder. Move the private result into
+    // the queue, validate playback and hash it without a second copy or encode.
+    suspend fun stageMovie(ctx:Context,movie:java.io.File,caption:String,once:Boolean,hd:Boolean)=withContext(Dispatchers.IO){
+        require(caption.length<=4096)
+        val p=JSONObject().put("name",movie.name).put("kind","video").put("mime","video/mp4")
+            .put("text",caption).put("once",once)
+        val file=fresh(ctx,p)
+        try{
+            check(movie.renameTo(file))
+            VideoUpload.prepare(ctx,file,p,hd,rendered=true)
+            p
         }catch(e:Throwable){file.delete();throw e}
     }
     suspend fun queue(ctx:Context,to:String,p:JSONObject){

@@ -301,7 +301,7 @@ internal class NativeMedia(
                             sampleAt=tick+1000
                         }
                         video?.poll()?.let {
-                            frame.put("video", it.video).put("rotation", it.rotation)
+                            frame.put("video", it.video).put("rotation", it.rotation).put("captureUs",it.captureUs)
                         }
                         if (remoteKeyframe.getAndSet(false)) frame.put("requestKeyframe", true)
                         if (pcm != null && command === desired) frame.put("audio", pcm)
@@ -327,9 +327,10 @@ internal class NativeMedia(
                             nextReport=tick+3000
                         }
                     }
+                    val justConnected=next=="connected" && next!=state
                     if (next != state) {
                         when (next) {
-                            "connected" -> if (!result.optBoolean("needKeyframe")) video?.requestKeyframe()
+                            "connected" -> video?.requestKeyframe()
                             "connecting" -> release()
                             "ended", "failed" -> {
                                 release()
@@ -351,7 +352,8 @@ internal class NativeMedia(
                             }
                         }
                         reason = "Couldn’t display call video."
-                        if (result.optBoolean("needKeyframe")) video?.requestKeyframe()
+                        if(result.optBoolean("videoQueueFull"))video?.requestKeyframe(dropped=true)
+                        else if(!justConnected && result.optBoolean("needKeyframe"))video?.refreshPicture()
                         if(video!=null && result.has("retransmitted")){
                             val drops=result.optLong("sinkDrops")
                             video.feedback(result.optLong("retransmitted"),drops>previousDrops)
@@ -361,7 +363,9 @@ internal class NativeMedia(
                         if (encoded.isNotEmpty()) video?.consume(encoded, result.optInt("rotation", 0),
                             result.optBoolean("keyframe"))
                     }
-                    delay((20L - (SystemClock.elapsedRealtime() - tick)).coerceAtLeast(1L))
+                    val remaining=(20L-(SystemClock.elapsedRealtime()-tick)).coerceAtLeast(1L)
+                    if(video!=null && state=="connected")video.awaitFrame(remaining)
+                    else delay(remaining)
                 }
             } catch (_: Exception) {
                 // SocketStopped is a CancellationException too. Only suppress it

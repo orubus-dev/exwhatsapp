@@ -108,6 +108,8 @@ class ExwaPrefs(private val context: Context) {
         // ---- 0.2.0 feature matrix ------------------------------------
         val appLock = booleanPreferencesKey("app_lock")
         val statusAlerts = booleanPreferencesKey("status_alerts")
+        val statusPreloadOwner = stringPreferencesKey("status_preload_owner")
+        val statusPreloadMobile = booleanPreferencesKey("status_preload_mobile")
         val hiddenPreviews = booleanPreferencesKey("hidden_previews")
         val screenshotProtection = booleanPreferencesKey("screenshot_protection")
         val dndEnabled = booleanPreferencesKey("dnd_enabled")
@@ -231,14 +233,16 @@ class ExwaPrefs(private val context: Context) {
         fun privateAuthors(vault:String?,links:Map<String,String>):Set<String>? =
             privateAuthors(vault){links}
 
-        internal inline fun privateAuthors(vault:String?,loadLinks:()->Map<String,String>):Set<String>?{
+        internal inline fun privateAuthors(vault:String?,forPreload:Boolean=false,loadLinks:()->Map<String,String>):Set<String>?{
             val entries=runCatching{org.json.JSONArray(requireNotNull(vault))}.getOrNull() ?: return null
             val ids=hashSetOf<String>()
             for(i in 0 until entries.length())ids+=HistoryReader.base(entries.optString(i))
             for(key in data.keys()){
-                if(!key.endsWith("|locked") && !key.endsWith("|hidden"))continue
+                val skipPreload=forPreload && (key.endsWith("|private") || key.endsWith("|mutedStatus"))
+                if(!skipPreload && !key.endsWith("|locked") && !key.endsWith("|hidden"))continue
                 val chat=key.substringBeforeLast('|')
-                if(chat.isNotBlank() && concealed(chat))ids+=HistoryReader.base(chat)
+                if(chat.isNotBlank() && (concealed(chat) || skipPreload && on(key.substringAfterLast('|'),chat)))
+                    ids+=HistoryReader.base(chat)
             }
             ids.remove("")
             if(ids.isEmpty())return emptySet()
@@ -571,6 +575,8 @@ class ExwaPrefs(private val context: Context) {
         val old=data[K.phone].orEmpty().filter(Char::isDigit)
         val next=phone.filter(Char::isDigit)
         if(old==next)return
+        data.remove(K.statusPreloadOwner)
+        data.remove(K.statusPreloadMobile)
         // Preserve the previous owner's templates privately. A returning owner must
         // explicitly enable each rule again. Never transfer responders or drafts.
         val json=org.json.JSONObject(data[K.options]?:"{}")
@@ -624,6 +630,8 @@ class ExwaPrefs(private val context: Context) {
         edit {
             it[K.linked] = v
             if (!v) {
+                it.remove(K.statusPreloadOwner)
+                it.remove(K.statusPreloadMobile)
                 it[K.aiGrant]=java.util.UUID.randomUUID().toString()
                 it.remove(K.aiReviewOnly)
                 it.remove(K.aiReplies)
@@ -749,6 +757,35 @@ class ExwaPrefs(private val context: Context) {
     val appLock: Flow<Boolean> = safeData.map { it[K.appLock] ?: false }
     val statusAlerts = safeData.map { it[K.statusAlerts] ?: false }
     suspend fun setStatusAlerts(v: Boolean) { edit { it[K.statusAlerts] = v } }
+
+    // Consent belongs to the linked number in this slot, including in the engine process.
+    internal data class PreloadPolicy(val owner:String,val mobile:Boolean)
+    private fun preloadPolicy(data:Preferences):PreloadPolicy? {
+        val account=owner(data) ?:return null
+        if(data[K.statusPreloadOwner]!=account)return null
+        return PreloadPolicy(account,data[K.statusPreloadMobile]==true)
+    }
+    internal val statusPreload=safeData.map(::preloadPolicy).distinctUntilChanged()
+    internal suspend fun setStatusPreload(enabled:Boolean)=edit { data ->
+        val account=owner(data)
+        if(enabled && account!=null)data[K.statusPreloadOwner]=account else data.remove(K.statusPreloadOwner)
+        // Enabling background downloads always starts on unmetered Wi-Fi.
+        data.remove(K.statusPreloadMobile)
+    }
+    internal suspend fun setMobileStatusPreload(expected:PreloadPolicy,enabled:Boolean)=edit { data ->
+        if(preloadPolicy(data)==expected)data[K.statusPreloadMobile]=enabled
+    }
+    internal suspend fun statusPreloadExclusions(expected:PreloadPolicy):Set<String>? {
+        val data=safeData.first()
+        if(preloadPolicy(data)!=expected)return null
+        return Options(data[K.options]?:"{}").privateAuthors(data[K.vaultChats]?:"[]",forPreload=true) {
+            fun links(raw:String?):Map<String,String>{
+                val json=org.json.JSONObject(raw?:"{}")
+                return json.keys().asSequence().associateWith{json.getString(it)}
+            }
+            links(data[K.localMatches])+links(data[K.phoneAliases])
+        }
+    }
     val hiddenPreviews: Flow<Boolean> = safeData.map { it[K.hiddenPreviews] ?: false }
     val screenshotProtection: Flow<Boolean> = safeData.map { it[K.screenshotProtection] ?: false }
     val dndEnabled: Flow<Boolean> = safeData.map { it[K.dndEnabled] ?: false }

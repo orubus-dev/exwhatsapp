@@ -35,17 +35,29 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
 
 // Decode upright from RAM without writing the user's one-use media to a cache.
-internal fun decodeProtectedPhoto(bytes:ByteArray):android.graphics.Bitmap {
-    val bound=3072
+internal fun decodeProtectedPhoto(bytes:ByteArray):android.graphics.Bitmap =
+    try { decodeProtectedPhoto(bytes,3072) }
+    catch(_:OutOfMemoryError) {
+        // Reuse this download, never request a second copy.
+        decodeProtectedPhoto(bytes,1280)
+    }
+
+private fun decodeProtectedPhoto(bytes:ByteArray,bound:Int):android.graphics.Bitmap {
     if(android.os.Build.VERSION.SDK_INT>=28){
-        val source=android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
-        return android.graphics.ImageDecoder.decodeBitmap(source){decoder,info,_->
-            decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-            val size=info.size
-            val longest=maxOf(size.width,size.height)
-            if(longest>bound)decoder.setTargetSize(
-                (size.width.toLong()*bound/longest).toInt().coerceAtLeast(1),
-                (size.height.toLong()*bound/longest).toInt().coerceAtLeast(1))
+        try {
+            val source=android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+            return android.graphics.ImageDecoder.decodeBitmap(source){decoder,info,_->
+                decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                val size=info.size
+                val longest=maxOf(size.width,size.height)
+                if(longest>bound)decoder.setTargetSize(
+                    (size.width.toLong()*bound/longest).toInt().coerceAtLeast(1),
+                    (size.height.toLong()*bound/longest).toInt().coerceAtLeast(1))
+            }
+        } catch(_:java.io.IOException) {
+            // The ticket is already spent. Try the other decoder on these same bytes.
+        } catch(_:RuntimeException) {
+            // A vendor decoder may reject the color space or target size.
         }
     }
     val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
@@ -75,13 +87,20 @@ internal fun decodeProtectedPhoto(bytes:ByteArray):android.graphics.Bitmap {
         .also{if(it!==bitmap)bitmap.recycle()}
 }
 
+internal fun Message.protectedOpened() = status=="played" ||
+    runCatching{JSONObject(meta).optBoolean("opened")}.getOrDefault(false)
+
+internal fun Message.canOpenProtected() = viewOnce && !fromMe && !deleted && !protectedOpened()
+
 @Composable
-internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,opened:()->Unit){
-    if(photo.fromMe || photo.deleted || !photo.viewOnce ||
-        runCatching{JSONObject(photo.meta).optBoolean("opened")}.getOrDefault(false)){
+internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,
+    pictureModifier:Modifier=Modifier,
+    fetch:suspend (JSONObject)->JSONObject={CoreBus.request("photo.open",it)},opened:()->Unit){
+    if(!photo.canOpenProtected()){
         LaunchedEffect(photo.chatId,photo.id){close()}
         return
     }
+    var original by remember(photo.id){mutableStateOf<ByteArray?>(null)}
     var image by remember(photo.id){mutableStateOf<android.graphics.Bitmap?>(null)}
     var clip by remember(photo.id){mutableStateOf<ByteArray?>(null)}
     var audio by remember(photo.id){mutableStateOf(false)}
@@ -90,6 +109,8 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,ope
     fun discard(){
         discarded=true
         runCatching{playback?.pause()}
+        original?.fill(0)
+        original=null
         clip?.fill(0)
         clip=null
         image=null
@@ -98,22 +119,35 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,ope
     DisposableEffect(photo.id){onDispose{discard()}}
     var failure by remember(photo.id){mutableStateOf("")}
     var retryable by remember(photo.id){mutableStateOf(false)}
+    var ready by remember(photo.chatId,photo.id){mutableStateOf(false)}
     var attempt by remember(photo.id){mutableIntStateOf(0)}
     val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE,owner){exit()}
     // Keep redemption outside MediaWindow. Recreating the window while
     // handling an inset or theme change must not redeem the ticket twice.
-    LaunchedEffect(photo.chatId,photo.id,attempt){
+    LaunchedEffect(photo.chatId,photo.id,ready,attempt){
+        if(!ready || discarded)return@LaunchedEffect
+        // Do not spend a single-use open while the secure window is still
+        // starting or the app is in the background.
+        withFrameNanos { }
+        if(discarded || !owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            exit()
+            return@LaunchedEffect
+        }
         var decoded:ByteArray?=null
         var consumed=false
         try {
+            if(photo.kind=="view_once_notice"){
+                failure="WhatsApp sent a view-once notice without the file. Check your primary phone before opening it."
+                return@LaunchedEffect
+            }
             if(runCatching{JSONObject(photo.meta).optString("protectedKind")}.getOrNull()=="unsupported"){
                 failure="This type of view-once attachment isn’t supported on this device."
                 return@LaunchedEffect
             }
-            val answer=CoreBus.request("photo.open",JSONObject().put("chatId",photo.chatId).put("id",photo.id).put("shareOpened",shareOpened))
+            val answer=fetch(JSONObject().put("chatId",photo.chatId).put("id",photo.id).put("shareOpened",shareOpened))
             if(!answer.optBoolean("ok")){
-                retryable=answer.optString("error")=="Download failed"
+                retryable=answer.optString("error") !in setOf("Photo unavailable","Unsupported media","Invalid photo")
                 failure=when(answer.optString("error")){
                     "Photo unavailable"->"This attachment has expired, was opened, or wasn’t delivered to this device."
                     "Unsupported media","Invalid photo"->"This attachment is damaged or unsupported."
@@ -122,18 +156,17 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,ope
                 return@LaunchedEffect
             }
             consumed=true
-            opened()
             if(discarded)return@LaunchedEffect
             val result=answer.getJSONObject("result")
             val kind=result.optString("kind","image")
             require(kind in setOf("video","ptt","image"))
             val bitmap=withContext(Dispatchers.Default){
-                val bytes=android.util.Base64.decode(result.getString("photo"),android.util.Base64.DEFAULT)
+                val bytes=android.util.Base64.decode(result.remove("photo") as String,android.util.Base64.DEFAULT)
                 decoded=bytes
                 if(kind=="image")decodeProtectedPhoto(bytes) else null
             }
             if(!discarded){
-                if(bitmap!=null)image=bitmap
+                if(bitmap!=null){image=bitmap;original=decoded;decoded=null}
                 else {audio=kind=="ptt";clip=decoded;decoded=null}
             }
         }catch(e:CancellationException){
@@ -147,22 +180,32 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,ope
         }catch(_:Exception){
             failure=if(consumed)"This device couldn’t display this attachment." else "Couldn’t load the attachment. Check your connection."
             retryable=!consumed
-        }finally{decoded?.fill(0)}
+        }finally{
+            decoded?.fill(0)
+            if(consumed)opened()
+        }
     }
     if(discarded)return
     MediaWindow({exit()}){
-        Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding(),contentAlignment=Alignment.Center){
+        val window=androidx.compose.ui.platform.LocalView.current
+        Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding().onSizeChanged {
+            if(it.width>0 && it.height>0 && window.isAttachedToWindow)ready=true
+        },contentAlignment=Alignment.Center){
             val bitmap=image
             when{
                 clip!=null->ProtectedStream(requireNotNull(clip),audio,{exit()},{playback=it}){
                     failure="This attachment could not be played.";clip?.fill(0);clip=null
                 }
-                bitmap!=null->ProtectedPicture(bitmap)
+                bitmap!=null->ProtectedPicture(bitmap,pictureModifier)
                 failure.isNotEmpty()->Column(horizontalAlignment=Alignment.CenterHorizontally){
                     Text(failure,Modifier.padding(30.dp),color=Color.White,textAlign=TextAlign.Center)
                     if(retryable)Button(onClick={failure="";retryable=false;attempt++}){Text("Retry download")}
                 }
                 else->CircularProgressIndicator(color=Color.White)
+            }
+            val payload=original ?: clip
+            if(!audio && payload!=null && failure.isEmpty()){
+                AuthorizedDownload(payload,bitmap!=null,playback,Modifier.align(Alignment.TopEnd).padding(10.dp))
             }
             IconButton(onClick={exit()},modifier=Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(.55f),CircleShape)){
                 Icon(Icons.Filled.Close,"Close",tint=Color.White)
@@ -172,7 +215,7 @@ internal fun ProtectedPhoto(photo:Message,close:()->Unit,shareOpened:Boolean,ope
 }
 
 @Composable
-private fun ProtectedPicture(bitmap:android.graphics.Bitmap){
+private fun ProtectedPicture(bitmap:android.graphics.Bitmap,modifier:Modifier){
     var zoom by remember(bitmap){mutableFloatStateOf(1f)}
     var offset by remember(bitmap){mutableStateOf(Offset.Zero)}
     val ratio=bitmap.width.toFloat()/bitmap.height
@@ -192,13 +235,13 @@ private fun ProtectedPicture(bitmap:android.graphics.Bitmap){
             offset=bounded(focus+(offset-focus)*(zoom/old)+pan,size)
         }
     }){
-        Image(bitmap.asImageBitmap(),"View once photo",Modifier.fillMaxSize().graphicsLayer {
+        Image(bitmap.asImageBitmap(),"View once photo",modifier.fillMaxSize().graphicsLayer {
             scaleX=zoom;scaleY=zoom;translationX=offset.x;translationY=offset.y
         },contentScale=ContentScale.Fit)
     }
 }
 
-// Keep the single-use stream in memory. No seek bar, replay, downloads or disk cache.
+// Playback uses RAM only. No seek bar, replay or automatic disk cache.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun ProtectedStream(bytes:ByteArray,audio:Boolean,close:()->Unit,

@@ -74,10 +74,11 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackgro
     return graphicsLayer{compositingStrategy=CompositingStrategy.Offscreen}.drawWithCache{
         val w=size.width
         val h=size.height
-        val blur=if(Build.VERSION.SDK_INT>=31)BlurEffect(8.dp.toPx(),8.dp.toPx(),TileMode.Clamp) else null
+        val radius=if(behindBars)2.4.dp.toPx() else 8.dp.toPx()
+        val blur=if(Build.VERSION.SDK_INT>=31)BlurEffect(radius,radius,TileMode.Clamp) else null
         upper.renderEffect=blur
         lower.renderEffect=blur
-        val paint=Paint()
+        val paint=Paint().apply { if(behindBars) blendMode=BlendMode.Plus }
         onDrawWithContent{
             if(w<1f || h<1f)return@onDrawWithContent
             val source=this
@@ -86,11 +87,11 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackgro
                 list.record(size=IntSize(w.roundToInt(),h.roundToInt())){source.drawContent()}
                 drawLayer(list)
             }
-            val extra=(11f+moving*7f).dp.toPx()
+            val extra=if(behindBars)10.dp.toPx() else (11f+moving*7f).dp.toPx()
             val head=top.toPx()
             val foot=bottom.toPx()
             val a=if(behindBars)controlBand(h,head,foot,extra) else if(head>0f)minOf(head+extra,h*.46f) else 0f
-            val b=if(behindBars)controlBand(h,foot,head,extra) else if(foot>0f)minOf(foot+extra,h*.46f) else 0f
+            val b=if(behindBars)controlBand(h,foot,head,2.dp.toPx()) else if(foot>0f)minOf(foot+extra,h*.46f) else 0f
             fun band(start:Float,length:Float,flip:Boolean){
                 if(length<1f)return
                 val end=start+length
@@ -105,10 +106,19 @@ internal fun Modifier.chatFade(state:LazyListState,top:Dp,bottom:Dp, flatBackgro
                         layer.record(source,layoutDirection,IntSize(w.roundToInt(),length.roundToInt().coerceAtLeast(1))){
                             translate(top=-start){drawLayer(list)}
                         }
+                        // Crossfade complementary masks in the isolated timeline.
+                        // Overlay alone leaves sharp glyphs beneath the softened copy.
+                        val softness=if(behindBars) Brush.verticalGradient(
+                            0f to Color.Black,boundary*.60f to Color.Black,
+                            boundary*.82f to Color.Black.copy(.72f),
+                            boundary to Color.Black.copy(if(flip).14f else .28f),1f to Color.Transparent,
+                            startY=y0,endY=y1)
+                        else Brush.verticalGradient(0f to Color.Black,.68f to Color.Black,
+                            1f to Color.Transparent,startY=y0,endY=y1)
+                        if(behindBars)drawRect(softness,blendMode=BlendMode.DstOut)
                         drawContext.canvas.saveLayer(Rect(0f,start,w,end),paint)
                         translate(top=start){drawLayer(layer)}
-                        drawRect(Brush.verticalGradient(0f to Color.Black,(if(behindBars)boundary*.95f else .68f) to Color.Black,
-                            1f to Color.Transparent,startY=y0,endY=y1),blendMode=BlendMode.DstIn)
+                        drawRect(softness,blendMode=BlendMode.DstIn)
                         drawContext.canvas.restore()
                     }
                     drawRect(alpha,blendMode=BlendMode.DstIn)
@@ -130,10 +140,10 @@ internal fun fadeColor(opacity:Float, surface:Color?):Color =
 private fun controlBrush(from:Float,to:Float,boundary:Float,blur:Boolean) =
     Brush.verticalGradient(
         0f to Color.Transparent,
-        boundary*.58f to fadeColor(if(blur).08f else .012f,null),
-        boundary*.87f to fadeColor(if(blur).16f else .035f,null),
-        boundary to fadeColor(if(blur).35f else .19f,null),
-        boundary+(1f-boundary)*.55f to fadeColor(.79f,null),
+        boundary*.58f to fadeColor(if(blur).28f else .012f,null),
+        boundary*.87f to fadeColor(if(blur).58f else .035f,null),
+        boundary to fadeColor(if(blur).88f else .19f,null),
+        boundary+(1f-boundary)*.55f to fadeColor(.92f,null),
         1f to Color.Black,
         startY=from,endY=to)
 

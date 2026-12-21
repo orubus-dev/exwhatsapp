@@ -121,6 +121,7 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
     var once by remember {mutableStateOf(false)}
     var original by remember{mutableStateOf(false)}
     var copied by remember{mutableStateOf(0L)}
+    var encoding by remember{mutableIntStateOf(-1)}
     var document by remember {mutableStateOf(false)}
     var file by remember {mutableStateOf<File?>(null)}
     var selected by remember {mutableStateOf(listOfNotNull(pasted))}
@@ -177,8 +178,9 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
             try {
                 while(selected.isNotEmpty()){
                     copied=0L
+                    encoding=-1
                     val item=stageEdited(ctx,selected.first(),edits[selected.first()],if(visual && !original)captions[selected.first()] ?: caption else "",
-                        once && visual && !original,if(document || original)"document" else "",hd=hd){copied=it}
+                        once && visual && !original,if(document || original)"document" else "",hd=hd,encoding={encoding=it}){copied=it}
                     if(item.optBoolean("converted"))ctx.notice("Video converted for playback. Send as a document to keep the original.")
                     Uploads.queue(ctx,to,item)
                     edits.remove(selected.first());captions.remove(selected.first())
@@ -235,8 +237,10 @@ internal fun Attachments(to:String,pasted:Uri?,camera:Boolean,draft:String,close
                     else key(current){PickedVideo(current,Modifier.fillMaxSize())}
                 }
                 if(busy){
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("Preparing · "+android.text.format.Formatter.formatFileSize(ctx,copied),Modifier.padding(16.dp),color=Color.White)
+                    if(encoding>=0)LinearProgressIndicator(progress={encoding/100f},modifier=Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(if(encoding>=0)"Optimizing video · $encoding%" else "Preparing · "+android.text.format.Formatter.formatFileSize(ctx,copied),
+                        Modifier.padding(16.dp),color=Color.White)
                 }else if(!tools){
                     if(selected.size>1)LazyRow(Modifier.fillMaxWidth().padding(6.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                         items(selected.size){n->

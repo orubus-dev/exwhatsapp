@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.headerIcon
+
 import app.orubus.exwa.glass.ExwaField as OutlinedTextField
 
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
@@ -320,7 +322,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     var showingProfile by remember {mutableStateOf(false)}
     if(showingProfile)FullPage({showingProfile=false}) {
         val palette=LocalPal.current
-        Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()),
+        Column(Modifier.fillMaxSize().displayCutoutPadding().systemBarsPadding().verticalScroll(rememberScrollState()),
             horizontalAlignment=Alignment.CenterHorizontally) {
             ExwaTopBar("Profile",onBack={showingProfile=false})
             Box(Modifier.padding(vertical=16.dp)){ Avatar(title,180.dp,imageUrl=profPic) }
@@ -332,6 +334,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                     Text("Phone",color=palette.textDim,fontSize=14.sp)
                     Text(if(number.isBlank())"Unavailable" else "+$number",fontSize=18.sp)
                 }
+                Divider()
+                ProfileAbout()
             }
             internationalNumber("+"+number)?.let {digits->
                 val link="https://wa.me/"+digits
@@ -350,7 +354,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                     androidx.compose.material3.TextButton(onClick={shareText(ctx,link)}){Text("Share contact link")}
                 }
             }
-            Text("Linked profile · read only",Modifier.padding(22.dp),color=palette.textDim,fontSize=15.sp)
+            Text("Your WhatsApp privacy settings control who can see your About.",Modifier.padding(22.dp),color=palette.textDim,fontSize=15.sp)
         }
     }
     var searchSettings by remember {mutableStateOf(false)}
@@ -361,13 +365,15 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             "Diagnostics and refresh" to "recovery","Chat receipts" to "receipts","Privacy" to "privacy","Linked devices" to "sessions","Customize exwa" to "tools",
             "Orubus AI" to "ai","Permissions" to "permissions","Media gallery" to "gallery",
             "Notes" to "notes","Reminders" to "reminders")
-        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal=16.dp)) {
+        Column(Modifier.fillMaxSize().displayCutoutPadding().systemBarsPadding().imePadding().padding(horizontal=16.dp)) {
             ExwaTopBar("Settings",onBack={searchSettings=false})
             OutlinedTextField(term,{term=it.take(80)},singleLine=true,
                 placeholder={Text("Search settings")},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp))
             val found=links.filter{it.first.contains(term.trim(),true)}
+            val showPreload=PRELOAD_TITLE.contains(term.trim(),true) || MOBILE_PRELOAD_TITLE.contains(term.trim(),true)
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                if(found.isEmpty())Text("No matching settings",Modifier.padding(16.dp))
+                if(found.isEmpty() && !showPreload)Text("No matching settings",Modifier.padding(16.dp))
+                if(showPreload)StatusPreloadToggle(prefs)
                 found.forEach { (label,key)->
                     Text(label,Modifier.fillMaxWidth().clickable {
                         searchSettings=false
@@ -383,7 +389,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
         }
     }
     if(expanded!=null) SettingsWindow({expanded=null}){
-        Column(Modifier.fillMaxSize().systemBarsPadding()){
+        Column(Modifier.fillMaxSize().displayCutoutPadding().systemBarsPadding()){
             app.orubus.exwa.ui.components.ExwaTopBar(if(expanded=="appearance")"Appearance" else "Chat wallpaper",onBack={expanded=null})
             LazyColumn(Modifier.fillMaxWidth().padding(horizontal=14.dp),contentPadding=androidx.compose.foundation.layout.PaddingValues(bottom=32.dp)){
         if (expanded == "appearance") {
@@ -562,22 +568,23 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             }
         }
     }
-    LazyColumn(
-        Modifier.fillMaxSize().systemBarsPadding(),
+    Column(Modifier.fillMaxSize().systemBarsPadding()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+            androidx.compose.material3.IconButton(onClick={searchSettings=true},modifier=Modifier.headerIcon()) {Icon(Icons.Filled.Search,"Search settings")}
+            Spacer(Modifier.weight(1f))
+            androidx.compose.material3.IconButton(onClick={accounts=true},modifier=Modifier.headerIcon()) {Icon(Icons.Filled.SwitchAccount,"Switch account")}
+        }
+        LazyColumn(
+        Modifier.fillMaxWidth().weight(1f),
         state=list,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         item {
             val palette=LocalPal.current
             Box(Modifier.fillMaxWidth()){
-            Box(Modifier.fillMaxWidth().height(139.dp).background(if(palette.dark)androidx.compose.ui.graphics.Color(0xFF101010) else androidx.compose.ui.graphics.Color(0xFFF5F0E8))){ChatPattern()}
+            Box(Modifier.fillMaxWidth().height(91.dp).background(if(palette.dark)androidx.compose.ui.graphics.Color(0xFF101010) else androidx.compose.ui.graphics.Color(0xFFF5F0E8))){ChatPattern()}
             Column(Modifier.fillMaxWidth().padding(bottom=16.dp),
                 horizontalAlignment=Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
-                    androidx.compose.material3.IconButton(onClick={searchSettings=true}) {Icon(Icons.Filled.Search,"Search settings")}
-                    Spacer(Modifier.weight(1f))
-                    androidx.compose.material3.IconButton(onClick={accounts=true}) {Icon(Icons.Filled.SwitchAccount,"Switch account")}
-                }
                 Spacer(Modifier.height(32.dp))
                 Box(Modifier.clip(CircleShape).background(palette.bg).padding(3.dp).clip(CircleShape).clickable(onClickLabel="View profile") {showingProfile=true}) {Avatar(title,98.dp,imageUrl=profPic)}
                 Spacer(Modifier.height(10.dp))
@@ -622,6 +629,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                 ToggleRow("Status alerts", "Notify me about new status updates", statusAlerts) { value ->
                     scope.launch { prefs.setStatusAlerts(value) }
                 }
+                Divider()
+                StatusPreloadToggle(prefs)
                 Divider()
                 CardRow(Icons.Filled.Notifications, "Notifications", subtitle = "Messages, calls and status updates") {
                     ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -740,6 +749,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             Spacer(Modifier.height(100.dp))
         }
     }
+    }
 }
 
 @Composable
@@ -824,6 +834,25 @@ private fun CardRow(
                 tint = p.text.copy(alpha = 0.35f),
                 modifier = Modifier.size(18.dp)
             )
+        }
+    }
+}
+
+private const val PRELOAD_TITLE="Preload status media"
+
+private const val MOBILE_PRELOAD_TITLE="Use mobile data for status"
+
+@Composable
+private fun StatusPreloadToggle(prefs:ExwaPrefs) {
+    val policy by prefs.statusPreload.collectAsStateWithLifecycle(initialValue = null)
+    val scope=rememberCoroutineScope()
+    ToggleRow(PRELOAD_TITLE, "Cache photos and videos up to 16 MB on unmetered Wi-Fi. Upcoming posts get priority. Preloading doesn’t mark them viewed.", policy!=null) { value ->
+        scope.launch { prefs.setStatusPreload(value) }
+    }
+    policy?.let { current ->
+        Spacer(Modifier.height(8.dp))
+        ToggleRow(MOBILE_PRELOAD_TITLE, "Also download in the background over mobile data, up to 8 MB every five minutes. Pauses while roaming or using Data Saver.", current.mobile) { value ->
+            scope.launch { prefs.setMobileStatusPreload(current,value) }
         }
     }
 }

@@ -21,11 +21,15 @@ import java.io.File
 import kotlinx.coroutines.*
 
 @androidx.annotation.OptIn(UnstableApi::class)
-internal suspend fun convertVideo(ctx:Context,source:Uri,output:File,hd:Boolean,
+internal fun usesSoftwareVideo()=android.os.Build.VERSION.SDK_INT==29 &&
+    EncoderSelector.DEFAULT.selectEncoderInfos(MimeTypes.VIDEO_H264).firstOrNull()?.name=="c2.android.avc.encoder"
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal suspend fun convertVideo(ctx:Context,source:Uri,output:File,hd:Boolean,upload:UploadEncoding?=null,
                                   progress:(Int)->Unit) = withContext(Dispatchers.Main) {
     require(source.scheme=="content" || (source.scheme=="file" &&
         File(requireNotNull(source.path)).canonicalFile.parentFile==ctx.cacheDir.canonicalFile))
-    val (width,height)=withContext(Dispatchers.IO){
+    val settings=upload ?: withContext(Dispatchers.IO){
         val meta=android.media.MediaMetadataRetriever()
         try {
             meta.setDataSource(ctx,source)
@@ -35,17 +39,16 @@ internal suspend fun convertVideo(ctx:Context,source:Uri,output:File,hd:Boolean,
             require(w>0 && h>0)
             val scale=minOf(1.0,(if(hd)720.0 else 480.0)/minOf(w,h),(if(hd)1280.0 else 864.0)/maxOf(w,h))
             fun align(x:Int)=((kotlin.math.ceil(x*scale/16).toInt())*16).coerceAtLeast(64)
-            if(angle%180==0)align(w) to align(h) else align(h) to align(w)
+            val (width,height)=if(angle%180==0)align(w) to align(h) else align(h) to align(w)
+            UploadEncoding(width,height,if(hd)2_500_000 else 1_100_000)
         } finally {meta.release()}
     }
-    val bitrate=if(hd)2_500_000 else 1_100_000
-    if(android.os.Build.VERSION.SDK_INT==29 &&
-        EncoderSelector.DEFAULT.selectEncoderInfos(MimeTypes.VIDEO_H264).firstOrNull()?.name=="c2.android.avc.encoder") {
+    val (width,height,bitrate)=settings
+    if(usesSoftwareVideo()) {
         withTimeout(15*60_000L){softwareVideo(ctx,source,output,width,height,bitrate,progress=progress)}
         return@withContext
     }
-    val encoder=DefaultEncoderFactory.Builder(ctx)
-        .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build()).build()
+    val encoder=settings.encoder(ctx)
     val outcome=CompletableDeferred<Unit>()
     val transformer=Transformer.Builder(ctx)
         .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)

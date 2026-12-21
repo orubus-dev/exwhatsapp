@@ -6,6 +6,8 @@ import android.os.Bundle
 import app.orubus.exwa.data.ExwaPrefs
 import app.orubus.exwa.data.HistoryReader
 import app.orubus.exwa.data.Message
+import app.orubus.exwa.ui.screens.statusLiked
+import app.orubus.exwa.ui.screens.statusReaction
 import java.io.File
 import org.json.JSONObject
 
@@ -16,6 +18,16 @@ internal suspend fun Instrumentation.statusGapChecks(out:Bundle){
     val phone="12025550155@s.whatsapp.net"
     val lid="559988@lid"
     val own=Message("my-post","status@broadcast",true,now-30000L,"Day","status")
+    val post=own.copy(id="post",fromMe=false,sender="559988:2@lid")
+    val like=checkNotNull(post.statusReaction(true,now))
+    check(like.getString("chatId")==lid && like.getString("id")==post.id && like.getString("emoji")=="❤️")
+    check(!like.has("text") && !like.has("audience") && !like.has("toggle"))
+    check(post.statusReaction(false,now)?.getString("emoji")=="")
+    check(post.copy(reactions=phone+":❤️").statusLiked() && post.copy(reactions=phone+":💚").statusLiked())
+    check(!post.copy(reactions=phone+":❤️‍🔥").statusLiked())
+    check(listOf(own,post.copy(deleted=true),post.copy(viewOnce=true),post.copy(sender="42@g.us"),
+        post.copy(chatId=phone),post.copy(ts=now-86400000L)).all{it.statusReaction(true,now)==null})
+    out.putString("privateStatusLike","passed")
     val reader=HistoryReader(targetContext,fixture)
     try {
         SQLiteDatabase.openOrCreateDatabase(fixture,null).use{db->

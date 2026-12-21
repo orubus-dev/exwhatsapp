@@ -252,8 +252,8 @@ internal fun StatusComposer(onDismiss: () -> Unit, prefs: ExwaPrefs, seed:Status
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick={hd=!hd;context.notice(if(hd)"HD photos" else "Standard photos")}){
-                    Icon(Icons.Default.Hd,"HD photos",tint=if(hd)green else Color.White)
+                IconButton(onClick={hd=!hd;context.notice(if(hd)"HD photos and videos" else "Standard photos and videos")}){
+                    Icon(Icons.Default.Hd,"HD photos and videos",tint=if(hd)green else Color.White)
                 }
             }
             if(!gallery.albums)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=10.dp),horizontalArrangement=Arrangement.SpaceEvenly){
