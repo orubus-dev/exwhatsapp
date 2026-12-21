@@ -532,6 +532,9 @@ pub(super) async fn deliver_pending(
                     .and_then(|m|m.context_info.as_mut()).ok_or("Missing status quote")?;
                 info.remote_jid=Some("status@broadcast".into());
                 if let Some(media)=quoted_attachment(story){info.quoted_message=Some(Box::new(media));}
+            }else if let Some(row)=original.as_ref().filter(|r|r.view_once) {
+                if row.chat_id!=group || row.deleted {return Err("Original message unavailable".into())}
+                apply_quote(&mut wmi,id,author,"View once");
             }else{
                 apply_quote(&mut wmi, id, author, body);
                 if let Some(row)=original.as_ref().filter(|m|m.chat_id==group && !m.deleted && !m.view_once){
@@ -558,6 +561,21 @@ pub(super) async fn deliver_pending(
             }
         }
         let data = crate::pipeline::extract_message(&message);
+        let posted_to = if status && change.is_none() {
+            Some(members.iter().filter(|id| *id != &author && peers.contains(*id)).cloned().collect::<Vec<_>>())
+        } else { None };
+        if status {
+            if let Some((target_id,_))=change {
+                let sent=db_of(shared).status_targets(target_id,&author,crate::pipeline::now_millis())
+                    .ok_or("Status audience unavailable")?;
+                if !sent.iter().eq(members.iter().filter(|v| *v!=&author)) {
+                    return Err("Status audience unavailable".into())
+                }
+            }
+        }
+        if status && change.is_some() && skipped!=0 {
+            return Err("Incomplete status audience".into());
+        }
         let plan = Plan {
             group: group.into(),
             mode,
@@ -595,6 +613,11 @@ pub(super) async fn deliver_pending(
                 ts,
                 data.meta.to_string(),
             );
+            if let Some(targets) = posted_to {
+                if db_of(shared).save_status_targets(&id,&author,ts,&targets).is_err() {
+                    warn!("status: could not save deletion audience");
+                }
+            }
         }
         Ok(if status{json!({"id":id,"ts":ts,"skipped":skipped})}else{json!({"id":id,"ts":ts})})
     };
@@ -699,6 +722,9 @@ impl Plan {
             if !grouped && media.is_some() {
                 enc.attrs.push(("mediatype".into(), media.unwrap().into()));
             }
+            if !grouped && self.message.reaction_message.is_some() {
+                enc.attrs.push(("decrypt-fail".into(),"hide".into()));
+            }
             enc.content = NodeContent::Bytes(bytes);
             nodes.push(children("to", vec![("jid", peer)], vec![enc]));
             updates.push((
@@ -711,6 +737,9 @@ impl Plan {
             let mut enc = Node::new("enc", vec![("v", "2"), ("type", "skmsg")]);
             if media.is_some() {
                 enc.attrs.push(("mediatype".into(), media.unwrap().into()));
+            }
+            if self.message.reaction_message.is_some() {
+                enc.attrs.push(("decrypt-fail".into(),"hide".into()));
             }
             enc.content = NodeContent::Bytes(signal::encrypt_group_message(&mut key, &direct));
             payload.push(enc);
@@ -752,6 +781,9 @@ impl Plan {
             Some(0) => attrs.push(("edit", "7")),
             Some(14) => attrs.push(("edit", "1")),
             _ => {}
+        }
+        if self.message.reaction_message.as_ref().is_some_and(|r|r.text.as_deref().unwrap_or("").is_empty()){
+            attrs.push(("edit","7"));
         }
         if self.group.ends_with("@g.us") {
             attrs.push(("addressing_mode", &self.mode));
@@ -1093,7 +1125,7 @@ fn apply_mentions(m:&mut proto::Message,wanted:&[String],roster:&[String]){
     let tokens:std::collections::HashSet<_>=text.split('@').skip(1)
         .map(|s|s.split(|c:char|!c.is_ascii_digit()).next().unwrap_or("")).collect();
     let mut selected=Vec::new();
-    for member in wanted.iter().take(256){
+    for member in wanted.iter(){
         if valid_member(member) && roster.contains(member) && !selected.contains(member)
             && tokens.contains(member.split('@').next().unwrap_or("")){
             selected.push(member.clone());
@@ -1153,7 +1185,7 @@ fn expiry_preserves_text_and_media(){
 
 // Only a visual reference travels in a reply. No original file paths or keys.
 pub(super) fn can_quote_voice(row:&crate::store::MessageRow, chat:&str, author:&str, now:i64)->bool {
-    if row.deleted || row.view_once || !valid_member(author) {return false;}
+    if row.deleted || (row.view_once && (row.chat_id=="status@broadcast" || row.kind!="view_once")) || !valid_member(author) {return false;}
     if row.chat_id=="status@broadcast" {
         return row.kind=="status" && !row.from_me && author==chat && strip_device(&row.sender)==chat
             && (0..86400000).contains(&now.saturating_sub(row.ts));

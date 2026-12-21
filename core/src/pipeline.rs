@@ -305,12 +305,17 @@ fn status_replies_keep_only_the_supplied_card(){
     assert!(status_reply_card(&src).is_none());
 }
 
-pub fn extract_message(m: &proto::Message) -> Extracted {
+fn unwrap_protected(m:&proto::Message)->(proto::Message,bool) {
     let mut view_once = false;
     let m = unwrap_message(m, 0, &mut view_once);
     view_once |= m.image_message.as_ref().and_then(|v|v.view_once).unwrap_or(false)
         || m.video_message.as_ref().and_then(|v|v.view_once).unwrap_or(false)
         || m.audio_message.as_ref().and_then(|v|v.view_once).unwrap_or(false);
+    (m,view_once)
+}
+
+pub fn extract_message(m: &proto::Message) -> Extracted {
+    let (m,view_once)=unwrap_protected(m);
     let mut e = Extracted {
         view_once,
         body: String::new(),
@@ -341,7 +346,10 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
         if !members.is_empty(){e.meta["mentions"]=serde_json::json!(members);}
         if let Some(id)=ctx.stanza_id.as_deref().filter(|id|!id.is_empty()){
             let mut quote=json!({"stanzaId":id,"participant":ctx.participant.as_deref().unwrap_or("")});
-            if ctx.remote_jid.as_deref()==Some("status@broadcast"){
+            if ctx.quoted_message.as_deref().is_some_and(|q|unwrap_protected(q).1) {
+                // Only a marker. No protected thumbnails, body, path or keys.
+                quote["viewOnce"]=json!(true);
+            } else if ctx.remote_jid.as_deref()==Some("status@broadcast"){
                 quote["status"]=json!(true);
                 if let Some(card)=ctx.quoted_message.as_deref().and_then(status_reply_card) {
                     quote["card"]=card;
@@ -649,7 +657,7 @@ pub fn build_receipt(chat: &str, msg_id: &str, author: &str, rtype: &str) -> Nod
     }
     if chat=="status@broadcast" {attrs.push(("class","status"));}
     let stamp = (now_millis() / 1000).to_string();
-    if rtype == "read" { attrs.push(("t",&stamp)); }
+    if matches!(rtype,"read"|"played") { attrs.push(("t",&stamp)); }
     if (chat.ends_with("@g.us") || chat.ends_with("@broadcast")) && author != chat && !author.is_empty() {
         attrs.push(("participant",author));
     }

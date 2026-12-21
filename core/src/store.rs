@@ -124,11 +124,38 @@ impl Store {
              BEGIN DELETE FROM edit_history WHERE mid=OLD.id; END;
              CREATE TRIGGER IF NOT EXISTS forget_revoked_edits AFTER UPDATE OF deleted,view_once ON messages
              WHEN NEW.deleted<>0 OR NEW.view_once<>0 BEGIN DELETE FROM edit_history WHERE mid=OLD.id; END;")?;
+        // A revoke can only target the actual audience of an acknowledged post.
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS status_targets (
+            post TEXT PRIMARY KEY, owner TEXT NOT NULL, expiry INTEGER NOT NULL, recipients TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS forget_status_targets AFTER DELETE ON messages
+            WHEN OLD.chat_id='status@broadcast' BEGIN DELETE FROM status_targets WHERE post=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS revoke_status_targets AFTER UPDATE OF deleted ON messages
+            WHEN NEW.chat_id='status@broadcast' AND NEW.deleted<>0
+            BEGIN DELETE FROM status_targets WHERE post=NEW.id; END;")?;
+        conn.execute("DELETE FROM status_targets WHERE expiry<=?1", [crate::pipeline::now_millis()])?;
         Ok(Store {
             conn,
             submitting: Default::default(),
             msg_counter: AtomicU64::new(1),
         })
+    }
+
+    pub(crate) fn save_status_targets(&self,id:&str,owner:&str,ts:i64,targets:&[String])->rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM status_targets WHERE expiry<=?1",[ts])?;
+        self.conn.execute("INSERT OR REPLACE INTO status_targets(post,owner,expiry,recipients)
+            SELECT id,?2,?3,?4 FROM messages WHERE id=?1 AND chat_id='status@broadcast'
+            AND kind='status' AND from_me=1 AND deleted=0 AND view_once=0 AND ts=?5",
+            params![id,owner,ts.saturating_add(86400000),serde_json::json!(targets).to_string(),ts])?;
+        Ok(())
+    }
+
+    pub(crate) fn status_targets(&self,id:&str,owner:&str,now:i64)->Option<Vec<String>> {
+        let raw:String=self.conn.query_row("SELECT t.recipients FROM status_targets t
+            JOIN messages m ON m.id=t.post WHERE t.post=?1 AND t.owner=?2 AND t.expiry>?3
+            AND m.ts<=?3 AND m.ts+86400000=t.expiry AND m.chat_id='status@broadcast'
+            AND m.kind='status' AND m.from_me=1 AND m.deleted=0 AND m.view_once=0",
+            params![id,owner,now],|r|r.get(0)).ok()?;
+        serde_json::from_str(&raw).ok()
     }
 
     pub(crate) fn record_view(&self,id:&str,who:&str,seconds:u64,now:i64)->rusqlite::Result<bool>{
@@ -480,7 +507,9 @@ impl Store {
                status = CASE WHEN messages.status='played' OR
                  (messages.status='read' AND ?9 IN ('sent','delivered')) OR
                  (messages.status='delivered' AND ?9='sent') THEN messages.status ELSE ?9 END,
-               meta = ?10, sender = ?11, edited = ?12, reactions = ?13
+               meta = ?10, sender = ?11, edited = ?12,
+               reactions = CASE WHEN excluded.deleted=1 OR excluded.view_once=1 THEN ''
+                 WHEN excluded.reactions='' THEN messages.reactions ELSE excluded.reactions END
              WHERE messages.deleted = 0 AND messages.chat_id = excluded.chat_id
                AND (messages.edited=0 OR excluded.edited=1 OR excluded.deleted=1)
                AND (messages.view_once=0 OR excluded.deleted=1)
@@ -1081,6 +1110,28 @@ fn partial_reads_survive_reentry_and_do_not_consume_other_messages() {
     let rest: Vec<_>=(14..=20).map(|i|i.to_string()).collect();
     db.read_visible(chat,&rest).unwrap();
     assert_eq!(db.list_chat_row(chat).unwrap().unread,0);
+}
+
+#[test]
+fn status_deletion_is_limited_to_original_sender_audience_and_lifetime() {
+    let db=Store::open(":memory:").unwrap();
+    let mut row=MessageRow{id:"s".into(),chat_id:"status@broadcast".into(),from_me:false,ts:19,
+        body:"".into(),kind:"status".into(),deleted:false,view_once:false,status:"sent".into(),
+        meta:String::new(),sender:String::new(),edited:false,reactions:String::new()};
+    let audience=vec!["123@s.whatsapp.net".to_string()];
+    db.insert_message(&row).unwrap();
+    db.save_status_targets("s","me",19,&audience).unwrap();
+    assert_eq!(db.status_targets("s","me",20),None);
+    // An upsert cannot change ownership of an incoming post.
+    row.id="own".into();
+    row.from_me=true;
+    db.insert_message(&row).unwrap();
+    db.save_status_targets("own","me",19,&audience).unwrap();
+    assert_eq!(db.status_targets("own","other",20),None);
+    assert_eq!(db.status_targets("own","me",86400019),None);
+    assert_eq!(db.status_targets("own","me",20),Some(audience));
+    db.revoke_message("status@broadcast","own",false).unwrap();
+    assert_eq!(db.status_targets("own","me",20),None);
 }
 
 #[test]

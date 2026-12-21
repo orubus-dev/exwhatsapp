@@ -207,7 +207,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if to.is_empty() || text.is_empty() {
                 return Err("Bad request".into());
             }
-            let mentions:Vec<String>=params["mentions"].as_array().into_iter().flatten().take(256)
+            let mentions:Vec<String>=params["mentions"].as_array().into_iter().flatten()
                 .filter_map(|v|v.as_str().map(str::to_owned)).collect();
             crate::session::send_text(shared, to, text,params["expiration"].as_u64().unwrap_or(0) as u32,&mentions).await
         }
@@ -221,7 +221,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             if to.is_empty() || text.is_empty() || qid.is_empty() {
                 return Err("Bad request".into());
             }
-            let mentions:Vec<String>=params["mentions"].as_array().into_iter().flatten().take(256)
+            let mentions:Vec<String>=params["mentions"].as_array().into_iter().flatten()
                 .filter_map(|v|v.as_str().map(str::to_owned)).collect();
             crate::session::send_reply(shared, to, text, qid, qauthor, qbody,params["expiration"].as_u64().unwrap_or(0) as u32,&mentions).await
         }
@@ -243,7 +243,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             let chat = params.get("chatId").and_then(|t| t.as_str()).unwrap_or("");
             let id = params.get("id").and_then(|t| t.as_str()).unwrap_or("");
             let emoji = params.get("emoji").and_then(|t| t.as_str()).unwrap_or("");
-            crate::session::send_reaction(shared, chat, id, emoji).await
+            crate::session::send_reaction(shared, chat, id, emoji,params["toggle"].as_bool()==Some(true)).await
         }
 
         "photo.open" => {
@@ -262,6 +262,12 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             }
             if !shared.db.lock().unwrap().consume_photo(chat,id,crate::pipeline::now_millis()).unwrap_or(false){
                 return Err("Photo unavailable".into());
+            }
+            // Never fail an already consumed open because the socket dropped.
+            let privacy=shared.privacy.read().unwrap().clone();
+            if params["shareOpened"].as_bool()==Some(true) && !privacy.hide_played && privacy.reads_for(chat) {
+                let played=crate::pipeline::build_receipt(chat,id,&row.sender,"played");
+                let _=crate::session::queue_signal(shared,played);
             }
             shared.emit("message.update",json!({"chatId":chat,"id":id,"opened":true}));
             Ok(json!({"kind":kind,"photo":crate::pipeline::b64(&bytes)}))
@@ -351,6 +357,10 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             Ok(json!({ "messages": arr }))
         }
 
+        "status.delete" => {
+            let id=params["id"].as_str().filter(|v| !v.is_empty()).ok_or("Missing status")?;
+            crate::session::delete_status(shared,id).await
+        }
         "status.discardRetained" => {
             let id=params["id"].as_str().filter(|s|!s.is_empty()).ok_or("Bad request")?;
             let ts=params["ts"].as_i64().ok_or("Bad request")?;

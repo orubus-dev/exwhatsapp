@@ -1829,7 +1829,10 @@ fn import_relay_history(
             kind: if chat_id == "status@broadcast" { "status".into() } else { extracted.kind },
             deleted: false,
             view_once: extracted.view_once,
-            status: if key.from_me.unwrap_or(false) { "delivered".into() } else { "sent".into() },
+            status: if key.from_me.unwrap_or(false) && extracted.view_once &&
+                (wmi.status==Some(5) || wmi.user_receipt.iter().any(|r|r.played_ts.unwrap_or(0)>0)) {
+                "played".into()
+            } else if key.from_me.unwrap_or(false) { "delivered".into() } else { "sent".into() },
             meta: extracted.meta.to_string(),
             sender,
             edited: false,
@@ -2132,7 +2135,7 @@ pub async fn compose(shared:&Arc<Shared>, params:&serde_json::Value, story:bool)
         let original = db_of(shared).message_by_id(id).map_err(|_| "Store")?
             .filter(|m| group::can_quote_voice(m, to, author, crate::pipeline::now_millis()))
             .ok_or("Original message unavailable")?;
-        Some((id, author, original.body))
+        Some((id, author, if original.view_once {"View once".to_string()} else {original.body}))
     } else { None };
     let ack=send_upload(shared,to,source,kind,mime.into(),params["seconds"].as_u64().unwrap_or(0).min(86400) as u32,
         text.into(),val("name").chars().take(128).collect(),once,audience,params["expiration"].as_u64().unwrap_or(0) as u32,val("stagedHash").to_string(),VideoInfo::parse(params,once),quote).await?;
@@ -2306,6 +2309,15 @@ pub async fn send_reply(shared: &Arc<Shared>, to: &str, text: &str, qid: &str, q
     group::deliver_pending(shared,to,text,Some((qid,qauthor,qbody)),async { Ok(None) },None,None,expiry,mentions).await
 }
 
+pub async fn delete_status(shared:&Arc<Shared>,id:&str)->Result<serde_json::Value,String>{
+    let creds=load_creds(shared);
+    let owner=crate::pipeline::strip_device(&creds.me.as_ref().ok_or("Not linked")?.id);
+    let targets=db_of(shared).status_targets(id,&owner,crate::pipeline::now_millis())
+        .ok_or("Status audience unavailable")?;
+    if !group::valid_audience(&targets) {return Err("Status audience unavailable".into())}
+    group::deliver(shared,"status@broadcast","",None,None,Some((id,action::Action::Revoke)),Some(targets),0).await
+}
+
 pub async fn send_revoke(shared: &Arc<Shared>, chat:&str,id:&str) -> Result<serde_json::Value,String> {
     group::send(shared,chat,"",None,None,Some((id,action::Action::Revoke))).await
 }
@@ -2314,7 +2326,23 @@ pub async fn send_edit(shared: &Arc<Shared>, chat:&str,id:&str,text:&str) -> Res
     group::send(shared,chat,"",None,None,Some((id,action::Action::Edit(text)))).await
 }
 
-pub async fn send_reaction(shared: &Arc<Shared>, chat:&str,id:&str,emoji:&str) -> Result<serde_json::Value,String> {
+#[cfg(test)]
+mod reaction_tests;
+
+fn toggled_reaction<'a>(reactions:&str, own:&[String], emoji:&'a str)->&'a str {
+    if reactions.lines().filter_map(|line|line.split_once(':'))
+        .any(|(who,existing)|existing==emoji && own.iter().any(|id|id==who && !id.is_empty())) {
+        ""
+    } else {emoji}
+}
+
+pub async fn send_reaction(shared: &Arc<Shared>, chat:&str,id:&str,emoji:&str,toggle:bool) -> Result<serde_json::Value,String> {
+    let emoji=if toggle {
+        let creds=load_creds(shared);
+        let me=creds.me.as_ref().ok_or("Not linked")?;
+        let row=db_of(shared).message_by_id(id).ok().flatten().filter(|r|r.chat_id==chat).ok_or("Unknown target")?;
+        toggled_reaction(&row.reactions,&[crate::pipeline::strip_device(&me.id),crate::pipeline::strip_device(&me.lid)],emoji)
+    }else{emoji};
     group::send(shared,chat,"",None,None,Some((id,action::Action::React(emoji)))).await
 }
 
@@ -2618,7 +2646,7 @@ fn store_outgoing(shared: &Arc<Shared>, id: &str, chat: &str, body: &str, kind: 
     upsert_chat_preserving(&db, &chat_row);
     shared.emit("message.new", json!({
         "id": id, "chatId": chat, "fromMe": true, "ts": ts,
-        "body": body, "kind": kind, "status": row.status, "meta": row.meta,
+        "body": body, "kind": kind, "status": row.status, "meta": row.meta, "viewOnce": row.view_once,
     }));
 }
 
@@ -3305,7 +3333,10 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                         kind: kind.clone(),
                         deleted: false,
                         view_once: ext.view_once,
-                        status: "delivered".into(),
+                        status: if fm && ext.view_once && (w.status==Some(5) ||
+                            w.user_receipt.iter().any(|r|r.played_ts.unwrap_or(0)>0)){
+                            "played".into()
+                        }else{"delivered".into()},
                         meta: ext.meta.to_string(),
                         sender,
                         edited: false,
