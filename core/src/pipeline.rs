@@ -71,13 +71,15 @@ pub fn decode_message_node(node: &Node, me_jid: &str) -> Option<MsgRef> {
         let author = if direct_status {from} else {participant}.to_string();
         if !crate::session::valid_status_sender(&author) {return None;}
         let from_me = !me_jid.is_empty() && !author.is_empty() && same_user(&author, me_jid);
-        if author.is_empty() || from_me {
-            return None; // own status echo — nothing to show
+        // Own status posts are echoes. A linked device's status reaction
+        // instead updates the heart on an existing received post.
+        if author.is_empty() || (from_me && node.attr("type") != Some("reaction")) {
+            return None;
         }
         return Some(MsgRef {
             chat_id: "status@broadcast".to_string(),
             author,
-            from_me: false,
+            from_me,
             is_group: false,
             is_status: true,
         });
@@ -169,12 +171,25 @@ fn unwrap_message(m: &proto::Message, depth: usize, once: &mut bool) -> proto::M
     m.clone()
 }
 
+// Some photo envelopes carry the signed CDN URL without a separate directPath.
+// Preserve the signature verbatim, and never let the sender choose a fetch host.
+fn image_path(photo: &proto::ImageMessage) -> Option<&str> {
+    [photo.direct_path.as_deref(), photo.url.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(|value| value.strip_prefix(MEDIA_HOST).unwrap_or(value))
+        .find(|path| {
+            path.starts_with('/') && !path.starts_with("//") && (2..=4096).contains(&path.len())
+                && !path.contains(['\\', '#']) && !path.bytes().any(|b| b <= 32 || b == 127)
+        })
+}
+
 pub(crate) fn protected_attachment(m:&proto::Message)->Option<(String,Vec<u8>,Vec<u8>,i64)>{
     let mut once=false;
     let inner=unwrap_message(m,0,&mut once);
     let (path,key,hash,context)=match (inner.image_message,inner.video_message,inner.audio_message) {
         (Some(p),None,None) if once || p.view_once.unwrap_or(false)=>
-            (p.direct_path?,p.media_key?,p.file_sha256?,p.context_info),
+            (image_path(&p)?.to_owned(),p.media_key?,p.file_sha256?,p.context_info),
         (None,Some(v),None) if once || v.view_once.unwrap_or(false)=>
             (v.direct_path?,v.media_key?,v.file_sha256?,v.context_info),
         (None,None,Some(a)) if a.ptt == Some(true) && (once || a.view_once.unwrap_or(false)) =>
@@ -183,6 +198,39 @@ pub(crate) fn protected_attachment(m:&proto::Message)->Option<(String,Vec<u8>,Ve
     };
     let timer=context.and_then(|v|v.expiration).filter(|v|*v>0).unwrap_or(1209600);
     Some((path,key,hash,i64::from(timer.min(1209600))*1000))
+}
+
+#[test]
+fn photo_url_fallback_preserves_signature_and_single_use() {
+    use prost::Message;
+    let mut photo = proto::ImageMessage {
+        url: Some("https://mmg.whatsapp.net/v/photo.enc?one=a%2Fb&two=2".into()),
+        direct_path: Some(String::new()), caption: Some("private".into()),
+        media_key: Some(vec![7; 32]), file_sha256: Some(vec![9; 32]),
+        context_info: Some(Box::new(proto::ContextInfo { expiration: Some(60), ..Default::default() })),
+        ..Default::default()
+    };
+    let inner = proto::Message { image_message: Some(photo.clone()), ..Default::default() };
+    assert!(protected_attachment(&inner).is_none());
+    assert_eq!(extract_message(&inner).meta["directPath"], "/v/photo.enc?one=a%2Fb&two=2");
+    let wrapped = proto::Message {
+        view_once_message_v2: Some(proto::FutureProofMessage { message: Some(Box::new(inner)) }),
+        ..Default::default()
+    };
+    let decoded = proto::Message::decode(wrapped.encode_to_vec().as_slice()).unwrap();
+    let row = extract_message(&decoded);
+    assert!(row.view_once && row.body.is_empty());
+    assert_eq!(row.meta, serde_json::json!({"protectedKind":"image"}));
+    assert_eq!(protected_attachment(&decoded).unwrap(),
+        ("/v/photo.enc?one=a%2Fb&two=2".into(), vec![7;32], vec![9;32], 60_000));
+    photo.direct_path = Some("/original".into());
+    assert_eq!(image_path(&photo), Some("/original"));
+    photo.direct_path = None;
+    for url in ["https://mmg.whatsapp.net@other.example/p", "https://mmg.whatsapp.net.evil/p",
+        "https://mmg.whatsapp.net//other/p", "http://mmg.whatsapp.net/p", "/bad path", "/bad\\path"] {
+        photo.url = Some(url.into());
+        assert!(image_path(&photo).is_none());
+    }
 }
 
 #[test]
@@ -404,7 +452,7 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
         e.meta["mimetype"] = json!(im.mimetype.clone().unwrap_or_default());
         e.meta["fileLength"]=json!(im.file_length.unwrap_or_default());
         e.meta["mediaKey"] = json!(b64(&im.media_key.clone().unwrap_or_default()));
-        e.meta["directPath"] = json!(im.direct_path.clone().unwrap_or_default());
+        e.meta["directPath"] = json!(image_path(im).unwrap_or_default());
         preview_meta(&mut e,im.jpeg_thumbnail.as_ref(),im.width,im.height);
         return e;
     }
@@ -464,6 +512,9 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
         if let Some(k) = &r.key {
             e.meta["targetId"] = json!(k.id.clone().unwrap_or_default());
             e.meta["targetChat"] = json!(k.remote_jid.clone().unwrap_or_default());
+            if let Some(target) = k.participant.as_deref() {
+                e.meta["targetParticipant"] = json!(strip_device(target));
+            }
         }
         return e;
     }

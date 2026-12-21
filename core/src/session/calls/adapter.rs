@@ -126,7 +126,7 @@ impl Host {
     }
 }
 
-fn cache_token(db: &Store, peer: &str, time: i64, token: &[u8]) {
+pub(crate) fn cache_token(db: &Store, peer: &str, time: i64, token: &[u8]) {
     if !group::valid_member(peer)
         || token.is_empty()
         || token.len() > 4096

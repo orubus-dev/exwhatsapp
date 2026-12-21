@@ -19,7 +19,7 @@ use whatsapp_rust::{CallError, TokioRuntime};
 
 mod adapter;
 mod media;
-pub(crate) use adapter::learn_token;
+pub(crate) use adapter::{cache_token, learn_token};
 type Waiters = HashMap<String, oneshot::Sender<Node>>;
 
 pub(crate) struct Host {
@@ -221,14 +221,15 @@ impl Host {
         };
         let db = db_of(&shared);
         let key = format!("native-call-{peer}-{id}");
+        let thread = db.existing_thread(peer);
         if let Ok(Some(old)) = db.message_by_id(&key) {
-            if old.kind != "call" || old.chat_id != peer || old.deleted {
+            if old.kind != "call" || old.chat_id != thread || old.deleted {
                 return;
             }
         }
         let row = crate::store::MessageRow {
             id: key,
-            chat_id: peer.into(),
+            chat_id: thread,
             from_me: mine,
             ts: crate::pipeline::now_millis(),
             body: if video { "Video call" } else { "Voice call" }.into(),
@@ -244,7 +245,7 @@ impl Host {
         if db.insert_message(&row).is_ok() {
             shared.emit(
                 "message.update",
-                json!({"kind":"call","chatId":peer,"id":row.id}),
+                json!({"kind":"call","chatId":row.chat_id,"id":row.id}),
             )
         }
     }
@@ -287,7 +288,23 @@ impl Host {
                     );
                 }
                 CallNotice::EndedElsewhere(m) => {
-                    self.take(&m.call_id);
+                    // Only a matched pending offer tells us which peer and
+                    // media type this outcome belongs to. Never infer a duration.
+                    if let Some(offer) = self.take(&m.call_id) {
+                        use wacore::types::call::ElsewhereOutcome;
+                        let status = match m.outcome {
+                            ElsewhereOutcome::Accepted => "answered_elsewhere",
+                            ElsewhereOutcome::Rejected => "declined_elsewhere",
+                            _ => continue,
+                        };
+                        self.log(
+                            &m.call_id,
+                            &offer.from.to_non_ad_string(),
+                            false,
+                            matches!(offer.action, CallAction::Offer { is_video: true, .. }),
+                            status,
+                        );
+                    }
                 }
                 _ => {}
             }

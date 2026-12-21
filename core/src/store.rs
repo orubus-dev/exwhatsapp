@@ -175,20 +175,23 @@ impl Store {
     pub(crate) fn pending_photo(&self,id:&str,path:&str,key:&[u8],hash:&[u8],expires:i64)->rusqlite::Result<()>{
         if key.len()==32 && hash.len()==32 && path.starts_with('/') && path.len()<=4096{
             self.conn.execute("INSERT OR IGNORE INTO pending_photos SELECT id,?2,?3,?4,?5 FROM messages
-                WHERE id=?1 AND from_me=0 AND view_once=1 AND deleted=0 AND chat_id<>'status@broadcast'",
+                WHERE id=?1 AND from_me=0 AND view_once=1 AND deleted=0 AND chat_id<>'status@broadcast'
+                  AND kind='view_once' AND status<>'played' AND json_extract(meta,'$.opened') IS NOT 1",
                 params![id,path,key,hash,expires])?;
         }
         Ok(())
     }
     pub(crate) fn photo_ticket(&self,chat:&str,id:&str,now:i64)->rusqlite::Result<(String,Vec<u8>,Vec<u8>)>{
         self.conn.query_row("SELECT p.path,p.media_key,p.digest FROM pending_photos p JOIN messages m ON p.id=m.id
-            WHERE p.id=?1 AND m.chat_id=?2 AND p.expires>?3 AND m.view_once=1 AND m.deleted=0 AND m.from_me=0",
+            WHERE p.id=?1 AND m.chat_id=?2 AND p.expires>?3 AND m.view_once=1 AND m.deleted=0 AND m.from_me=0
+              AND m.kind='view_once' AND m.status<>'played' AND json_extract(m.meta,'$.opened') IS NOT 1",
             params![id,chat,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
     }
     pub(crate) fn consume_photo(&self,chat:&str,id:&str,now:i64)->rusqlite::Result<bool>{
         let tx=self.conn.unchecked_transaction()?;
         if tx.execute("DELETE FROM pending_photos WHERE id=?1 AND expires>?2",params![id,now])?!=1{return Ok(false)}
-        if tx.execute("UPDATE messages SET meta='{\"opened\":true}' WHERE id=?1 AND chat_id=?2 AND view_once=1 AND deleted=0 AND from_me=0",params![id,chat])?!=1{return Ok(false)}
+        if tx.execute("UPDATE messages SET meta='{\"opened\":true}' WHERE id=?1 AND chat_id=?2 AND view_once=1 AND deleted=0 AND from_me=0
+            AND kind='view_once' AND status<>'played' AND json_extract(meta,'$.opened') IS NOT 1",params![id,chat])?!=1{return Ok(false)}
         tx.commit()?;
         Ok(true)
     }
@@ -457,12 +460,12 @@ impl Store {
 
     /// Append a reaction (author:emoji), deduped per author.
     pub fn add_reaction(&self, id: &str, author: &str, emoji: &str) -> Result<(), rusqlite::Error> {
-        let current: String = self
-            .conn
-            .query_row("SELECT reactions FROM messages WHERE id = ?1", params![id], |r| {
-                r.get::<_, String>(0)
-            })
-            .unwrap_or_default();
+        // Only our own heart is visible on someone else's status. Replacing
+        // that single slot also handles linked devices using PN vs LID.
+        let current: String = self.conn.query_row(
+            "SELECT CASE WHEN chat_id='status@broadcast' AND from_me=0 THEN '' ELSE reactions END
+             FROM messages WHERE id=?1", params![id], |r| r.get(0)
+        )?;
         let mut list: Vec<(String, String)> = current
             .split('\n')
             .filter(|s| !s.is_empty())
@@ -1087,6 +1090,7 @@ fn photo_ticket_is_scoped_single_use_and_expires(){
     assert!(db.consume_photo("42@lid","p",100).unwrap());
     assert!(!db.consume_photo("42@lid","p",100).unwrap());
     db.insert_message(&row).unwrap();
+    db.pending_photo("p","/photo",&[1;32],&[2;32],400).unwrap();
     assert!(db.photo_ticket("42@lid","p",100).is_err());
     assert!(db.message_by_id("p").unwrap().unwrap().meta.contains("opened"));
 }

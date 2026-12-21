@@ -171,7 +171,8 @@ mod tests {
             let target=payload.reaction_message.unwrap().key.unwrap();
             assert_eq!(target.remote_jid.as_deref(),Some("status@broadcast"));
             assert_eq!(target.participant.as_deref(),Some("101@lid"));
-            like.apply(&db,"status@broadcast",&story.id,"100@lid").unwrap();
+            let actor=if emoji.is_empty() { "123@s.whatsapp.net" } else { "100@lid" };
+            like.apply(&db,"status@broadcast",&story.id,actor).unwrap();
             assert_eq!(db.message_by_id(&story.id).unwrap().unwrap().reactions.is_empty(),emoji.is_empty());
         }
     }

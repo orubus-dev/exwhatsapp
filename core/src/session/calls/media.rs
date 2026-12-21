@@ -35,6 +35,30 @@ impl VideoSink for Screen {
     }
 }
 
+// Keep capture cadence across irregular RPC delivery. Re-anchor on camera
+// switches, large pauses or invalid device clocks, never moving RTP backwards
+// except for its natural 32-bit wrap.
+#[derive(Default)]
+struct CaptureClock {
+    last_us: Option<u64>,
+    capture_us: Option<u64>,
+}
+impl CaptureClock {
+    fn timestamp(&mut self, arrival_us: u64, capture_us: Option<u64>) -> u32 {
+        let predicted = capture_us
+            .zip(self.capture_us)
+            .and_then(|(now, prev)| now.checked_sub(prev))
+            .filter(|delta| (1_000..=500_000).contains(delta))
+            .and_then(|delta| self.last_us?.checked_add(delta))
+            .filter(|value| value.abs_diff(arrival_us) <= 150_000);
+        let floor = self.last_us.map_or(0, |last| last.saturating_add(12));
+        let us = predicted.unwrap_or(arrival_us).max(floor);
+        self.last_us = Some(us);
+        self.capture_us = capture_us;
+        (u128::from(us) * 9 / 100) as u32
+    }
+}
+
 pub(super) struct Ports {
     mic: Sender<Vec<i16>>,
     speaker: Receiver<Vec<i16>>,
@@ -45,6 +69,7 @@ pub(super) struct Ports {
     pub connected: AtomicBool,
     pub heartbeat: Mutex<Instant>,
     started: Instant,
+    clock: Mutex<CaptureClock>,
     video: bool,
 }
 
@@ -89,6 +114,7 @@ impl Ports {
                 connected: AtomicBool::new(false),
                 heartbeat: Mutex::new(Instant::now()),
                 started: Instant::now(),
+                clock: Mutex::new(CaptureClock::default()),
             },
             media,
             visual,
@@ -122,12 +148,16 @@ impl Ports {
                 }
             }
             if let Some(data) = video {
-                let timestamp = (self.started.elapsed().as_micros() * 9 / 100) as u32;
+                let timestamp = self.clock.lock().unwrap().timestamp(
+                    self.started.elapsed().as_micros() as u64,
+                    p["captureUs"].as_u64(),
+                );
                 let f = TimedVideoFrame::builder()
                     .timestamp(timestamp)
                     .data(data)
                     .build();
                 if self.camera.try_send(f).is_err() {
+                    result["videoQueueFull"] = json!(true);
                     self.need_key.store(true, Ordering::Release);
                 }
             }
@@ -164,6 +194,19 @@ impl Ports {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_clock_tolerates_jitter_and_camera_resets() {
+        let mut clock = CaptureClock::default();
+        assert_eq!(clock.timestamp(100_000, Some(800_000)), 9_000);
+        assert_eq!(clock.timestamp(155_000, Some(833_334)), 12_000);
+        assert_eq!(clock.timestamp(170_000, Some(866_667)), 15_000);
+        assert_eq!(clock.timestamp(197_000, Some(0)), 17_730);
+        assert_eq!(clock.timestamp(200_000, Some(u64::MAX)), 18_000);
+        assert_eq!(clock.timestamp(300_000, None), 27_000);
+        assert!(clock.timestamp(300_000, None) > 27_000);
+        assert_eq!(clock.timestamp(2_000_000, Some(10)), 180_000);
+    }
+
     #[test]
     fn frame_shape_mute_and_capture_gate() {
         let (ports, DirectAudio::Pcm { source, sink }, _) = Ports::new(false) else {

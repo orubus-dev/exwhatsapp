@@ -137,6 +137,8 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
 
         // the linked account's own profile — real name + real avatar
         "profile.get" => crate::session::get_own_profile(shared).await,
+        "profile.about.get" => crate::session::about::get(shared, params).await,
+        "profile.about.set" => crate::session::about::set(shared, params).await,
         "profile.preview" | "profile.image" => {
             let jid = params.get("jid").and_then(|x| x.as_str()).unwrap_or("");
             if !["g.us", "s.whatsapp.net", "lid"].contains(&jid.split('@').nth(1).unwrap_or(""))
@@ -286,10 +288,17 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
                 shared.db.lock().unwrap().list_chat_row(chat).is_none() {
                 return Err("Unknown chat".into());
             }
-            let id=crate::pipeline::generate_message_id();
-            let node=crate::proto::Node::new("presence",vec![("to",chat),("type","subscribe"),("id",&id)]);
+            let (node, has_alias) = {
+                let db = shared.db.lock().unwrap();
+                let alias = crate::session::presence_alias(&db, chat);
+                // The caller cannot supply an arbitrary secondary recipient.
+                let target = if params["alternate"].as_bool()==Some(true) {
+                    alias.as_deref().ok_or("No linked address")?
+                } else { chat };
+                (crate::session::presence_subscription(&db, target), alias.is_some())
+            };
             crate::session::queue_signal(shared,node)?;
-            Ok(json!({"subscribed":true}))
+            Ok(json!({"subscribed":true, "hasAlias":has_alias}))
         }
         "chat.activity" => {
             let chat = params["chatId"].as_str().unwrap_or("");

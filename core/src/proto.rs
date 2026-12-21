@@ -735,6 +735,10 @@ pub struct HistorySyncConversation {
     pub name: Option<String>,
     #[prost(bool, optional, tag = "16")]
     pub archived: Option<bool>,
+    #[prost(bytes = "vec", optional, tag = "21")]
+    pub tc_token: Option<Vec<u8>>,
+    #[prost(uint64, optional, tag = "22")]
+    pub tc_token_timestamp: Option<u64>,
     #[prost(uint32, optional, tag = "24")]
     pub pinned: Option<u32>,
     #[prost(string, optional, tag = "38")]

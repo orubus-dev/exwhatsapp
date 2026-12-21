@@ -40,6 +40,39 @@ fn fixture(phone: &str, lid: &str) -> (Arc<Shared>, Creds, mpsc::UnboundedReceiv
 }
 
 #[tokio::test]
+async fn call_cards_use_the_existing_thread_and_record_only_known_duration() {
+    let (s, _, mut wire) = fixture("12025550121:7@s.whatsapp.net", "101:7@lid");
+    let h = host(&s).unwrap();
+    let number = "12025550122@s.whatsapp.net";
+    {
+        let db = db_of(&s);
+        assert!(db.remember_number("102@lid", number));
+        db.upsert_chat(&crate::store::ChatRow {
+            jid: "102@lid".into(), name: String::new(), last_message: String::new(),
+            ts: 1, unread: 0, muted: false, pinned: false, archived: false, favorite: false,
+        }).unwrap();
+    }
+    h.log("first", number, false, false, "answered_elsewhere");
+    h.log_duration("video", number, true, true, "answered", Some(2820));
+    h.log_duration("video", number, true, true, "answered", Some(2820));
+    let cards = db_of(&s).messages_of_kind("call", 10).unwrap();
+    assert_eq!(cards.len(), 2);
+    for card in cards {
+        assert_eq!(card.chat_id, "102@lid");
+        let meta: Value = serde_json::from_str(&card.meta).unwrap();
+        if card.from_me {
+            assert_eq!(meta["durationSeconds"], 2820);
+            assert_eq!(meta["video"], true);
+        } else {
+            assert_eq!(meta["callResult"], "answered_elsewhere");
+            assert!(meta["durationSeconds"].is_null());
+        }
+    }
+    assert!(wire.try_recv().is_err());
+    stop(&s);
+}
+
+#[tokio::test]
 async fn ack_ownership_and_account_lifetime() {
     let (s, _, _rx) = fixture("12025550121:7@s.whatsapp.net", "101@lid");
     let h = host(&s).unwrap();

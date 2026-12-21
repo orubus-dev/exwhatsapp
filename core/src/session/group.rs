@@ -629,6 +629,34 @@ pub(super) async fn deliver_pending(
 }
 
 impl Plan {
+    // Match whatsapp-rust's status addon path. Resolve and encrypt as a direct
+    // send to the author. Only the outer reaction stanza uses the status JID.
+    fn stanza_destination(&self, creds: &Creds) -> Result<&str, String> {
+        let Some(reaction) = self.message.reaction_message.as_ref() else {
+            return Ok(&self.group);
+        };
+        let key = reaction.key.as_ref().ok_or("Missing reaction target")?;
+        if key.remote_jid.as_deref() != Some("status@broadcast") {
+            return Ok(&self.group);
+        }
+        let me = creds.me.as_ref().ok_or("Not linked")?;
+        let pn = strip_device(&me.id);
+        let lid = strip_device(&me.lid);
+        if !valid_member(&self.group) || self.group == pn || self.group == lid
+            || key.participant.as_ref() != Some(&self.group) || key.from_me != Some(false)
+            || key.id.as_deref().unwrap_or("").is_empty()
+            || !matches!(reaction.text.as_deref(), Some("❤️" | ""))
+            || !self.identities.is_empty() || !self.peers.contains(&self.group)
+            || self.peers.iter().any(|device| {
+                let peer = strip_device(device);
+                !valid_member(&peer) || (peer != self.group && peer != pn && peer != lid)
+            })
+        {
+            return Err("Invalid status reaction recipients".into());
+        }
+        Ok("status@broadcast")
+    }
+
     // Run in the transport loop alongside incoming ratchet updates. A fresh
     // sender key per message prevents access by former members and avoids
     // relying on a stale list of devices that received earlier keys.
@@ -647,6 +675,7 @@ impl Plan {
     }
 
     fn seal_payload(mut self,db:&crate::store::Store,creds:&Creds,payload:Option<Vec<u8>>) -> Result<Node,String>{
+        let destination = self.stanza_destination(creds)?.to_owned();
         let grouped = self.group.ends_with("@g.us") || self.group == "status@broadcast";
         let media = media_type(&self.message);
         let mut key = signal::new_sender_key_state();
@@ -765,7 +794,7 @@ impl Plan {
         })?;
         let mut attrs = vec![
             ("id", self.id.as_str()),
-            ("to", self.group.as_str()),
+            ("to", destination.as_str()),
             (
                 "type",
                 if media.is_some() {
@@ -950,6 +979,16 @@ mod tests {
 
     #[test]
     fn direct_send_includes_primary_dsm_and_separate_recipient_packet() {
+        check_direct_packets(None);
+    }
+
+    #[test]
+    fn private_status_like_and_removal_have_no_status_post_or_dm_body() {
+        check_direct_packets(Some("❤️"));
+        check_direct_packets(Some(""));
+    }
+
+    fn check_direct_packets(like: Option<&str>) {
         let c = owner();
         let db = Store::open(":memory:").unwrap();
         let mut plan = Plan {
@@ -992,7 +1031,34 @@ mod tests {
                 },
             );
         }
+        if let Some(text) = like {
+            plan.message = proto::Message {
+                reaction_message: Some(proto::ReactionMessage {
+                    key: Some(proto::MessageKey {
+                        remote_jid: Some("status@broadcast".into()),
+                        id: Some("post".into()),
+                        participant: Some("101@lid".into()),
+                        from_me: Some(false),
+                    }),
+                    text: Some(text.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            plan.peers.insert("333:2@lid".into());
+            assert!(plan.stanza_destination(&c).is_err());
+            plan.peers.remove("333:2@lid");
+            plan.group = "status@broadcast".into();
+            assert!(plan.stanza_destination(&c).is_err());
+            plan.group = "101@lid".into();
+        }
         let node = plan.seal(&db, &c).unwrap();
+        assert_eq!(node.attr("to"), Some(if like.is_some() { "status@broadcast" } else { "101@lid" }));
+        if let Some(text) = like {
+            assert_eq!(node.attr("type"), Some("reaction"));
+            assert_eq!(node.attr("edit"), text.is_empty().then_some("7"));
+            assert!(node.child("meta").is_none());
+        }
         assert_eq!(node.child("device-identity").unwrap().bytes().unwrap(), hex::decode(&c.device_identity).unwrap().as_slice());
         assert!(node.child("enc").is_none());
         let peers = node.child("participants").unwrap().children();
@@ -1015,7 +1081,14 @@ mod tests {
                 assert_eq!(copy.destination_jid.as_deref(), Some("101@lid"));
                 msg = *copy.message.unwrap();
             }
-            assert_eq!(msg.conversation.as_deref(), Some("test"));
+            if let Some(text) = like {
+                assert!(msg.conversation.is_none() && msg.extended_text_message.is_none());
+                let reaction = msg.reaction_message.unwrap();
+                assert_eq!(reaction.text.as_deref(), Some(text));
+                assert_eq!(reaction.key.unwrap().id.as_deref(), Some("post"));
+            } else {
+                assert_eq!(msg.conversation.as_deref(), Some("test"));
+            }
         }
     }
 

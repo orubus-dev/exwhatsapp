@@ -32,6 +32,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod group;
+pub(crate) mod about;
 #[cfg(feature="native-calls")]
 pub(crate) mod calls;
 pub(crate) mod create;
@@ -743,15 +744,18 @@ async fn handle_node(
         }
         "chatstate" => {
             if let Some((address,state))=activity_event(node){
-                let chat=db_of(shared).existing_thread(&address);
-                shared.emit("presence.activity",json!({"chatId":chat,"state":state}));
+                let mut event = presence_target(&db_of(shared), &address);
+                event["state"] = json!(state);
+                shared.emit("presence.activity", event);
             }
             Ok(())
         }
         "presence" => {
             if let Some((address,online,last))=contact_presence(node,crate::pipeline::now_millis()/1000) {
-                let chat=db_of(shared).existing_thread(&address);
-                shared.emit("presence.contact",json!({"chatId":chat,"online":online,"last":last}));
+                let mut event = presence_target(&db_of(shared), &address);
+                event["online"] = json!(online);
+                event["last"] = json!(last);
+                shared.emit("presence.contact", event);
             }
             Ok(())
         }
@@ -763,7 +767,13 @@ async fn handle_node(
         "ib" => Ok(()),
         "notification" => {
             #[cfg(feature="native-calls")]
-            if node.attr("type")==Some("privacy_token"){ calls::learn_token(shared,node); }
+            if node.attr("type")==Some("privacy_token"){
+                calls::learn_token(shared,node);
+                if let Some(address)=node.attr("from").map(crate::pipeline::strip_device).filter(|s|presence_address(s)){
+                    let target=presence_target(&db_of(shared), &address);
+                    shared.emit("presence.refresh",target);
+                }
+            }
             if node.child("link_code_companion_reg").is_some() {
                 companion_finish(shared, creds, io, transport, pending, pair_finish_tag, node, tag_epoch, tag_prefix).await
             } else {
@@ -2346,6 +2356,125 @@ pub async fn send_reaction(shared: &Arc<Shared>, chat:&str,id:&str,emoji:&str,to
     group::send(shared,chat,"",None,None,Some((id,action::Action::React(emoji)))).await
 }
 
+// Only associate two addresses when the account's mapping is unambiguous
+// in both directions. A phone number may have more than one historic LID.
+pub(crate) fn presence_alias(db: &crate::store::Store, jid: &str) -> Option<String> {
+    let (lid, phone) = db.peer_links(jid);
+    if jid.ends_with("@lid") {
+        (phone.ends_with("@s.whatsapp.net") && presence_address(&phone)
+            && db.peer_links(&phone).0 == jid).then_some(phone)
+    } else {
+        presence_address(&lid).then_some(lid)
+    }
+}
+
+fn presence_target(db: &crate::store::Store, jid: &str) -> serde_json::Value {
+    let mut data = json!({"chatId":jid});
+    #[cfg(feature="native-calls")]
+    if let Some(alias) = presence_alias(db, jid).filter(|a|db.list_chat_row(a).is_some()) {
+        data["alias"] = json!(alias);
+    }
+    #[cfg(not(feature="native-calls"))]
+    { data["chatId"] = json!(db.existing_thread(jid)); }
+    data
+}
+
+// History and live notifications share the account-local token cache.
+// Only import a server-supplied token for the exact direct chat. Never use
+// the sender timestamp (which tracks our own issuance) as a received token.
+#[cfg(feature="native-calls")]
+fn import_presence_token(db: &crate::store::Store, conv: &proto::HistorySyncConversation) {
+    let (Some(jid), Some(token), Some(ts)) = (
+        conv.id.as_deref(), conv.tc_token.as_deref(), conv.tc_token_timestamp,
+    ) else { return };
+    if presence_address(jid) {
+        if let Ok(seconds) = i64::try_from(ts) {
+            calls::cache_token(db, jid, seconds, token);
+        }
+    }
+}
+
+#[cfg(feature="native-calls")]
+fn contact_token(db: &crate::store::Store, chat: &str) -> Option<proto::Node> {
+    let lookup = |id: &str| {
+        let value = db.load_pref(&format!("tc-call:{id}")).ok()?;
+        let (ts, raw) = value.split_once(':')?;
+        let seconds = ts.parse::<i64>().ok()?;
+        if seconds < wacore::iq::tctoken::tc_token_expiration_cutoff()
+            || seconds > crate::pipeline::now_millis()/1000+60 || raw.is_empty() || raw.len()>8192 {
+            return None;
+        }
+        Some((seconds, hex::decode(raw).ok()?))
+    };
+    // A newer notification can arrive on the alternate address of the same
+    // contact. Do not shadow it with an older but still unexpired history token.
+    let other = presence_alias(db, chat).and_then(|alias| lookup(&alias));
+    let (_, token) = match (lookup(chat), other) {
+        (Some(a), Some(b)) if b.0 > a.0 => b,
+        (Some(a), _) => a,
+        (None, b) => b?,
+    };
+    Some(child_bytes("tctoken", &token))
+}
+
+pub(crate) fn presence_subscription(db: &crate::store::Store, chat: &str) -> proto::Node {
+    let mut node=proto::Node::new("presence",vec![("to",chat),("type","subscribe")]);
+    #[cfg(feature="native-calls")]
+    if let Some(token) = contact_token(db, chat) {
+        node.content=proto::NodeContent::Children(vec![token]);
+    }
+    node
+}
+
+#[test]
+#[cfg(feature="native-calls")]
+fn presence_subscribes_with_current_contact_token_only() {
+    let db=crate::store::Store::open(":memory:").unwrap();
+    let number="12025550123@s.whatsapp.net";
+    assert!(db.remember_number("13@lid",number));
+    assert_eq!(presence_alias(&db,number).as_deref(),Some("13@lid"));
+    let key="tc-call:13@lid";
+    db.save_pref(key,"1:aabb").unwrap();
+    assert!(presence_subscription(&db,number).child("tctoken").is_none());
+    db.save_pref(key,&format!("{}:aabb",crate::pipeline::now_millis()/1000)).unwrap();
+    let watch=presence_subscription(&db,number);
+    assert_eq!(watch.attr("to"),Some(number));
+    assert_eq!(watch.child("tctoken").unwrap().bytes().unwrap(),&[0xaa,0xbb]);
+    assert!(db.remember_number("14@lid",number));
+    assert!(presence_alias(&db,"13@lid").is_none());
+    assert!(presence_subscription(&db,number).child("tctoken").is_none());
+}
+
+#[test]
+#[cfg(feature="native-calls")]
+fn synced_presence_token_has_peer_scope_and_prefers_recent_updates() {
+    use prost::Message;
+    let db = crate::store::Store::open(":memory:").unwrap();
+    let number = "12025550123@s.whatsapp.net";
+    assert!(db.remember_number("13@lid", number));
+    let mut row = proto::HistorySyncConversation {
+        id: Some(number.into()),
+        tc_token: Some(vec![0x11]),
+        tc_token_timestamp: Some((crate::pipeline::now_millis()/1000) as u64),
+        ..Default::default()
+    };
+    let encoded = row.encode_to_vec();
+    let synced = proto::HistorySyncConversation::decode(encoded.as_slice()).unwrap();
+    import_presence_token(&db, &synced);
+    assert_eq!(contact_token(&db, "13@lid").unwrap().bytes().unwrap(), &[0x11]);
+    row.id = Some("13@lid".into());
+    row.tc_token = Some(vec![0x22]);
+    row.tc_token_timestamp = row.tc_token_timestamp.map(|s| s + 1);
+    import_presence_token(&db, &row);
+    assert_eq!(contact_token(&db, number).unwrap().bytes().unwrap(), &[0x22]);
+    for bad in ["14@g.us", "status@broadcast", "13:1@lid"] {
+        row.id = Some(bad.into());
+        import_presence_token(&db, &row);
+        assert!(db.load_pref(&format!("tc-call:{bad}")).is_err());
+    }
+    assert!(contact_token(&db, "14@lid").is_none());
+}
+
 pub fn presence_address(jid:&str)->bool {
     jid.split_once('@').is_some_and(|(user,host)|matches!(host,"lid"|"s.whatsapp.net")
         && (1..=20).contains(&user.len()) && user.bytes().all(|c|c.is_ascii_digit()))
@@ -2379,7 +2508,8 @@ fn contact_presence(node:&proto::Node,now:i64)->Option<(String,bool,Option<i64>)
     if !presence_address(&from) || node.attr("participant").is_some(){return None;}
     let last=node.attr("last");
     let online=match node.attr("type") {
-        Some("available")|None=>last.is_none(),
+        Some("available")=>true,
+        None=>last.is_none(),
         Some("unavailable")=>false,
         _=>return None,
     };
@@ -2427,6 +2557,10 @@ pub async fn send_read_receipts(shared: &Arc<Shared>, chat: &str, author: &str, 
 /// Send a raw node through the session (used by API methods).
 pub async fn send_iq(shared: &Arc<Shared>, node: proto::Node) -> Result<proto::Node, String> {
     let tx = wait_session(shared, 8).await.ok_or("Offline")?;
+    send_iq_on(tx, node).await
+}
+
+async fn send_iq_on(tx: mpsc::UnboundedSender<Cmd>, node: proto::Node) -> Result<proto::Node, String> {
     let (reply_tx, reply_rx) = oneshot::channel();
     tx.send(Cmd::SendNode {
         node,
@@ -2964,7 +3098,7 @@ async fn process_decrypted(
     let mut inner = wmi.message.clone().unwrap_or_default();
 
     if let Some(dsm) = inner.device_sent_message.take() {
-        if !mref.from_me || mref.is_group || mref.is_status {
+        if !mref.from_me || mref.is_group {
             warn!("sync: invalid device copy");
             return Ok(());
         }
@@ -2994,6 +3128,9 @@ async fn process_decrypted(
     }
 
     let ext = if mref.is_status { crate::pipeline::extract_status(&inner) } else { crate::pipeline::extract_message(&inner) };
+    if mref.is_status && from_me && (ext.kind != "reaction" || ext.meta["targetChat"] != "status@broadcast") {
+        return Ok(());
+    }
 
     // sender key distribution rides pairwise inside a group chat message
     if let Some(skd) = &ext.skd {
@@ -3093,18 +3230,32 @@ async fn process_decrypted(
         if !target.is_empty() {
             let db = db_of(shared);
             let Some(row)=db.message_by_id(target).ok().flatten() else{return Ok(())};
-            let story_like=ext.meta["targetChat"]=="status@broadcast" && row.chat_id=="status@broadcast"
-                && row.from_me && !from_me && group::valid_member(&crate::pipeline::strip_device(&author))
-                && (0..86400000).contains(&crate::pipeline::now_millis().saturating_sub(row.ts));
-            if row.deleted || row.view_once || (row.chat_id!=chat_id && !story_like){return Ok(())}
+            if row.deleted || row.view_once { return Ok(()); }
+            let reactor = crate::pipeline::strip_device(&author);
+            if row.chat_id == "status@broadcast" {
+                if ext.meta["targetChat"] != "status@broadcast" || row.kind != "status"
+                    || row.from_me == from_me || !group::valid_member(&reactor) || mref.is_group
+                    || !(0..86400000).contains(&crate::pipeline::now_millis().saturating_sub(row.ts))
+                { return Ok(()); }
+                if from_me {
+                    let poster = crate::pipeline::strip_device(&row.sender);
+                    let participant = ext.meta["targetParticipant"].as_str().unwrap_or("");
+                    if !group::valid_member(&poster) ||
+                        (participant != poster && presence_alias(&db, &poster).as_deref() != Some(participant))
+                    { return Ok(()); }
+                }
+            } else if row.chat_id != chat_id || ext.meta["targetChat"] == "status@broadcast" || mref.is_status {
+                return Ok(());
+            }
             let chat_id=&row.chat_id;
-            db.add_reaction(target, &crate::pipeline::strip_device(&author), &ext.body).ok();
+            db.add_reaction(target, &reactor, &ext.body).map_err(|_| "Could not save reaction".to_string())?;
             let reactions = db.message_by_id(&target).ok().flatten().map(|m| m.reactions).unwrap_or_default();
             shared.emit("message.update", json!({
                 "id": target, "chatId": chat_id, "reactions": reactions,
             }));
             return Ok(());
         }
+        return Ok(()); // Never show a malformed reaction as a standalone message.
     }
 
     let kind: String = if mref.is_status { "status".to_string() } else { ext.kind.clone() };
@@ -3298,6 +3449,8 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                     let db = db_of(&shared);
                     if let Some(pn) = &conv.pn_jid { db.remember_number(&cid, pn); }
                     if let Some(lid) = &conv.lid_jid { db.remember_number(&cid, lid); }
+                    #[cfg(feature="native-calls")]
+                    import_presence_token(&db, conv);
                     // A history replay is not an unarchive or unmute action.
                     if let Some(previous)=db.list_chat_row(&cid) {
                         chat_row.archived=previous.archived || conv.archived==Some(true);
