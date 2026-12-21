@@ -74,12 +74,38 @@ fn separate_status_envelopes_are_routed_without_creating_chat_rows(){
     }
 }
 
+// A linked client may get only a notice. Never treat that notice as a
+// downloaded attachment or ask for a second copy of protected media.
+pub(super) fn once_notice(n: &Node, m: &MsgRef) -> bool {
+    if m.is_status || m.from_me || n.tag != "message" || n.attr("category") == Some("peer")
+        || n.child("enc").is_some() || n.attr("id").is_none_or(|id| id.is_empty() || id.len()>256)
+        || !super::valid_status_sender(&m.author) { return false; }
+    n.child("unavailable").and_then(|c| c.attr("type")) == Some("view_once")
+        || n.child("meta").and_then(|c| c.attr("view_once")) == Some("true")
+}
+
+#[test]
+fn once_notice_requires_explicit_marker_and_no_payload() {
+    let mut n=Node::new("message",vec![("id","n"),("from","42@lid")]);
+    let mut m=crate::pipeline::decode_message_node(&n,"9@lid").unwrap();
+    n.content=proto::NodeContent::Children(vec![Node::new("unavailable",vec![])]);
+    assert!(!once_notice(&n,&m));
+    let notice=Node::new("unavailable",vec![("type","view_once")]);
+    n.content=proto::NodeContent::Children(vec![notice.clone()]);
+    assert!(once_notice(&n,&m));
+    m.from_me=true;
+    assert!(!once_notice(&n,&m));
+    m.from_me=false;
+    n.content=proto::NodeContent::Children(vec![notice,Node::new("enc",vec![])]);
+    assert!(!once_notice(&n,&m));
+}
+
 pub(super) fn stored(db: &Store, n: &Node, m: &MsgRef) -> bool {
     let Some(id) = n.attr("id") else { return false };
     let Ok(Some(row)) = db.message_by_id(id) else {
         return false;
     };
-    row.chat_id == db.existing_thread(&m.chat_id)
+    row.kind != "view_once_notice" && row.chat_id == db.existing_thread(&m.chat_id)
         && row.from_me == m.from_me
         && (!(m.is_group || m.is_status) || strip_device(&row.sender) == strip_device(&m.author))
 }

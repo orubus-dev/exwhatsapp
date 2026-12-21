@@ -2863,6 +2863,33 @@ async fn handle_message_stanza(
     };
     if mref.is_status { info!("sync: status incoming"); }
     mref.chat_id = crate::pipeline::strip_device(&mref.chat_id);
+    if delivery::once_notice(node,&mref) {
+        let ts=node.attr("t").and_then(|v|v.parse::<i64>().ok()).and_then(|v|v.checked_mul(1000))
+            .filter(|t|*t>0).unwrap_or_else(crate::pipeline::now_millis);
+        let id=node.attr("id").unwrap_or_default();
+        {
+            let db=db_of(shared);
+            if db.message_by_id(id).ok().flatten().is_some(){return Ok(());}
+            let chat=db.existing_thread(&mref.chat_id);
+            let row=crate::store::MessageRow {
+                id:id.into(),chat_id:chat.clone(),from_me:false,ts,body:String::new(),
+                kind:"view_once_notice".into(),deleted:false,view_once:true,status:"sent".into(),
+                meta:"{}".into(),sender:if mref.is_group {crate::pipeline::strip_device(&mref.author)} else {String::new()},
+                edited:false,reactions:String::new(),
+            };
+            db.insert_message(&row).map_err(|_|"Cannot save attachment notice".to_string())?;
+            let name=db.load_pref(&format!("contact:{chat}")).unwrap_or_default();
+            db.bump_unread(&chat).ok();
+            upsert_chat_preserving(&db,&crate::store::ChatRow{jid:chat,name,last_message:"View once".into(),
+                ts,unread:1,muted:false,pinned:false,archived:false,favorite:false});
+        }
+        info!("sync: protected notice only");
+        shared.emit("chats.updated",json!({"source":"attachment-notice"}));
+        return Ok(());
+    }
+    if node.child("enc").is_none() && !mref.is_status {
+        info!("sync: no encrypted body, unavailable={}",node.child("unavailable").is_some());
+    }
     let mut handled = false;
     // Retried ciphertext can be undecryptable after the original message
     // advanced the ratchet. Keep authentication checks, but classify a replay
@@ -3294,14 +3321,22 @@ async fn process_decrypted(
     let (muted, archived, duplicate) = {
         let db = db_of(shared);
         let current = db.list_chat_row(&chat_id);
-        let duplicate = db.message_by_id(&msg_id).ok().flatten().is_some();
+        let previous = db.message_by_id(&msg_id).ok().flatten();
+        let duplicate = previous.is_some();
+        let resolved = previous.as_ref().is_some_and(|v|v.kind=="view_once_notice")
+            && db.resolve_once_notice(&row).unwrap_or(false);
         if !duplicate {
             db.insert_message(&row).map_err(|_| "Failed to save message".to_string())?;
-            if row.view_once && !from_me && !mref.is_status{
-                if let Some((path,key,digest,lifetime))=crate::pipeline::protected_attachment(&inner){
-                    db.pending_photo(&row.id,&path,&key,&digest,row.ts.saturating_add(lifetime)).ok();
-                }
-            }
+        }
+        if (!duplicate || resolved) && row.view_once && !from_me && !mref.is_status {
+            if let Some((path,key,digest,lifetime))=crate::pipeline::protected_attachment(&inner){
+                db.pending_photo(&row.id,&path,&key,&digest,row.ts.saturating_add(lifetime))
+                    .map_err(|_|"Cannot register protected attachment".to_string())?;
+                info!("sync: protected attachment received");
+            }else{info!("sync: protected attachment without media");}
+            if resolved { shared.emit("chats.updated",json!({"source":"attachment-ready"})); }
+        }
+        if !duplicate {
             if !from_me && !mref.is_status {
                 db.bump_unread(&chat_id).ok();
             }

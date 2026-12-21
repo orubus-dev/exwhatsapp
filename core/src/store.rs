@@ -170,6 +170,16 @@ impl Store {
             params![id,viewer,seen,now])?!=0)
     }
 
+    // A real authenticated delivery can supersede an empty, unplayed notice
+    // exactly once, without replacing a tombstone or reviving consumed media.
+    pub(crate) fn resolve_once_notice(&self, row: &MessageRow) -> rusqlite::Result<bool> {
+        if row.kind!="view_once" || !row.view_once || row.deleted || row.from_me { return Ok(false); }
+        Ok(self.conn.execute("UPDATE messages SET kind='view_once',meta=?4
+            WHERE id=?1 AND chat_id=?2 AND sender=?3 AND kind='view_once_notice' AND from_me=0
+            AND view_once=1 AND deleted=0 AND status<>'played' AND json_extract(meta,'$.opened') IS NOT 1",
+            params![row.id,row.chat_id,row.sender,row.meta])?==1)
+    }
+
     // Kept separate from chat history, search, quotes, previews, backups and exports.
     // Only live inbound photos can create a ticket. Never recreate it on history replay.
     pub(crate) fn pending_photo(&self,id:&str,path:&str,key:&[u8],hash:&[u8],expires:i64)->rusqlite::Result<()>{
@@ -1074,6 +1084,23 @@ fn edit_history_deduplicates_and_follows_the_message(){
     db.set_message_body("i","last",true).unwrap();
     db.clear_chat("1@lid").unwrap();
     assert_eq!(texts(),"");
+}
+
+#[test]
+fn only_matching_live_attachment_can_replace_once_notice(){
+    let db=Store::open(":memory:").unwrap();
+    let mut row=MessageRow{id:"stub".into(),chat_id:"42@lid".into(),from_me:false,ts:1,body:"".into(),
+        kind:"view_once_notice".into(),deleted:false,view_once:true,status:"sent".into(),meta:"{}".into(),sender:"".into(),edited:false,reactions:"".into()};
+    db.insert_message(&row).unwrap();
+    row.kind="view_once".into();
+    row.chat_id="99@lid".into();
+    assert!(!db.resolve_once_notice(&row).unwrap());
+    row.chat_id="42@lid".into();
+    assert!(db.resolve_once_notice(&row).unwrap());
+    assert!(!db.resolve_once_notice(&row).unwrap());
+    db.pending_photo("stub","/media",&[1;32],&[2;32],500).unwrap();
+    assert!(db.consume_photo("42@lid","stub",300).unwrap());
+    assert!(!db.resolve_once_notice(&row).unwrap());
 }
 
 #[test]

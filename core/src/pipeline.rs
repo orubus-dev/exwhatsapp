@@ -284,6 +284,20 @@ fn preview_meta(e:&mut Extracted, preview:Option<&Vec<u8>>, width:Option<u32>, h
 }
 
 #[test]
+fn streaming_tags_only_survive_on_regular_media() {
+    let mut message=proto::Message{video_message:Some(proto::VideoMessage{
+        file_length:Some(135000),streaming_sidecar:Some(vec![5;30]),..Default::default()
+    }),..Default::default()};
+    assert!(extract_message(&message).meta["streamingSidecar"].is_string());
+    assert!(extract_status(&message).meta["streamingSidecar"].is_string());
+    message.video_message.as_mut().unwrap().view_once=Some(true);
+    assert!(extract_message(&message).meta.get("streamingSidecar").is_none());
+    message.video_message.as_mut().unwrap().view_once=None;
+    message.video_message.as_mut().unwrap().streaming_sidecar=Some(vec![3;22]);
+    assert!(extract_message(&message).meta.get("streamingSidecar").is_none());
+}
+
+#[test]
 fn inline_video_has_preview_without_exposing_view_once() {
     let mut msg=proto::Message::default();
     msg.video_message=Some(proto::VideoMessage{
@@ -465,6 +479,15 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
         e.meta["directPath"] = json!(v.direct_path.clone().unwrap_or_default());
         preview_meta(&mut e,v.jpeg_thumbnail.as_ref(),v.width,v.height);
         e.meta["seconds"]=json!(v.seconds.unwrap_or_default());
+        // Retain the sender's per-chunk verification data for ordinary video only.
+        // Full downloads still verify the entire envelope before cache promotion.
+        if let (Some(size), Some(tags)) = (v.file_length, v.streaming_sidecar.as_deref()) {
+            if (65537..=2_147_483_648).contains(&size) &&
+                tags.len() as u64 >= (size/65536)*10 && tags.len() as u64 <= (size/65536+1)*10 &&
+                tags.len()%10==0 {
+                e.meta["streamingSidecar"]=json!(b64(tags));
+            }
+        }
         return e;
     }
     if let Some(a) = &m.audio_message {

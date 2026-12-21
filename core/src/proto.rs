@@ -506,6 +506,8 @@ pub struct VideoMessage {
     pub jpeg_thumbnail: Option<Vec<u8>>,
     #[prost(message, optional, tag = "17")]
     pub context_info: Option<Box<ContextInfo>>,
+    #[prost(bytes = "vec", optional, tag = "18")]
+    pub streaming_sidecar: Option<Vec<u8>>,
     #[prost(bool, optional, tag = "20")]
     pub view_once: Option<bool>,
 }
