@@ -138,6 +138,35 @@ fn offer_info(call: &IncomingCall, ringing: bool) -> Value {
         "video":matches!(call.action,CallAction::Offer{is_video:true,..})})
 }
 
+// Keep wire identifiers, contact data and arbitrary peer-provided reasons out of logs.
+fn control_label(action: &CallAction) -> Option<&'static str> {
+    Some(match action {
+        CallAction::Offer { .. } => "offer",
+        CallAction::PreAccept { .. } => "preaccept",
+        CallAction::Accept { .. } => "accept",
+        CallAction::Reject { reason, .. } => match reason.as_deref() {
+            Some("busy") => "device-busy",
+            Some("enc") => "device-unavailable",
+            None => "decline",
+            _ => "other-rejection",
+        },
+        CallAction::Terminate { reason, .. } => match reason.as_deref() {
+            Some("rejected_elsewhere") => "declined-elsewhere",
+            Some("accepted_elsewhere") => "answered-elsewhere",
+            Some("timeout") => "timeout",
+            None => "terminate",
+            _ => "other-termination",
+        },
+        _ => return None,
+    })
+}
+
+fn clears_incoming(action: &CallAction) -> bool {
+    // A sibling's reject is local to that device. The caller sends a
+    // terminate when the call has actually been resolved elsewhere.
+    matches!(action, CallAction::Terminate { .. } | CallAction::Accept { .. })
+}
+
 impl Host {
     fn emit(&self, c: &Live, state: &str, reason: Option<&str>) {
         if let Some(shared) = self.shared.upgrade() {
@@ -153,6 +182,12 @@ impl Host {
             shared.emit("call.alert", offer_info(call, ringing))
         }
     }
+    // Local inability to take an offer is not a user decline. Sending a
+    // global reject here cancels ringing on the account's other phones.
+    fn dismiss_local_offer(&self, id: &str, generation: u64) -> bool {
+        self.state.registry().take_current_ringing_offer(id, generation)
+    }
+
     fn take(&self, id: &str) -> Option<IncomingCall> {
         let mut p = self.ringing.lock().unwrap();
         if p.as_ref()?.action.call_id() != id {
@@ -262,6 +297,9 @@ impl Host {
         if id.is_empty() || id.len() > 160 {
             return;
         }
+        if let Some(label) = control_label(&call.action) {
+            log::info!("direct call control: {label}");
+        }
         match &call.action {
             CallAction::Offer { .. }
                 if !call.is_stale_offer() && call.ringing_generation().is_some() =>
@@ -272,7 +310,12 @@ impl Host {
                 let busy = {
                     let active = self.active.lock().unwrap();
                     let mut p = self.ringing.lock().unwrap();
-                    if p.as_ref().is_some_and(|old| old.action.call_id() == id) {
+                    if let Some(old) = p.as_mut().filter(|old| old.action.call_id() == id) {
+                        // Redelivery replaces the registry generation. Keep the original
+                        // deadline and notification, but answer the current offer.
+                        if old.from == call.from && old.action.call_creator() == call.action.call_creator() {
+                            *old = call.clone();
+                        }
                         return;
                     }
                     if active.is_some() || p.is_some() {
@@ -284,7 +327,9 @@ impl Host {
                     }
                 };
                 if busy {
-                    let _ = direct::reject(&*self, &call).await;
+                    if let Some(generation) = call.ringing_generation() {
+                        self.dismiss_local_offer(&id, generation);
+                    }
                     return;
                 }
                 let h = Arc::downgrade(&self);
@@ -299,13 +344,13 @@ impl Host {
                             matches!(p.action, CallAction::Offer { is_video: true, .. }),
                             "missed",
                         );
-                        let _ = direct::reject(&*host, &p).await;
+                        if let Some(generation) = p.ringing_generation() {
+                            host.dismiss_local_offer(&id, generation);
+                        }
                     }
                 });
             }
-            CallAction::Terminate { .. }
-            | CallAction::Reject { .. }
-            | CallAction::Accept { .. } => {
+            action if clears_incoming(action) => {
                 self.take(&id);
             }
             _ => {}
@@ -363,7 +408,14 @@ impl Host {
                     Ok(CallEvent::RelayReconnectTimedOut)=>return Err("Call connection lost"),
                     // A muted peer can continue to send authenticated RTCP.
                     Ok(CallEvent::RtcpReceived{..})=>last_media=Instant::now(),
-                    Ok(CallEvent::Closed(wacore::voip_control::MediaCloseReason::Local))|Err(_)=>return Ok(()),
+                    Ok(CallEvent::Closed(wacore::voip_control::MediaCloseReason::Local))=>{
+                        log::info!("direct call: signaling closed");
+                        return Ok(())
+                    }
+                    Err(_)=>{
+                        log::info!("direct call: media event stream closed");
+                        return Ok(())
+                    }
                     Ok(CallEvent::Closed(_))=>return Err("Call connection lost"),
                     _=>{}
                 }
@@ -425,6 +477,7 @@ impl Host {
         let mut active = self.active.lock().unwrap();
         if active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &c)) {
             active.take();
+            log::info!("direct call: finished, connected={}, result={}", duration.is_some(), result.err().unwrap_or("ended"));
             self.log_duration(
                 &log_id,
                 &c.to,
@@ -466,6 +519,7 @@ pub(crate) async fn request(shared: &Arc<Shared>, name: &str, p: &Value) -> Resu
                 matches!(call.action, CallAction::Offer { is_video: true, .. }),
                 "declined",
             );
+            log::info!("direct call: decline requested by local UI");
             direct::reject(&*h, &call)
                 .await
                 .map_err(|_| "Couldn’t confirm decline")?;
@@ -531,6 +585,7 @@ pub(crate) async fn request(shared: &Arc<Shared>, name: &str, p: &Value) -> Resu
         .ok_or("Call ended")?;
     match name {
         "calls.end" => {
+            log::info!("direct call: end requested by local UI");
             c.stop.notify_one();
             Ok(json!({}))
         }

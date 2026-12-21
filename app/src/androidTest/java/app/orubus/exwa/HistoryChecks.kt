@@ -66,12 +66,14 @@ class HistoryChecks : Instrumentation() {
     private var counts = false
     private var opticsOnly=false
     private var surfaceChecks=false
+    private var notePlaybackOnly=false
     private var silentPeers=false
     private var studioChecks=false
     private var readOnly=false
     private var voiceOnly=false
     private var aiChecks=false
     override fun onCreate(arguments: Bundle?) {
+        notePlaybackOnly=arguments?.getString("voiceNotes")=="background"
         silentPeers=arguments?.getString("loopback")=="silent"
         opticsOnly=arguments?.getString("surfaces")=="optics"
         surfaceChecks=opticsOnly || arguments?.getString("surfaces")=="yes"
@@ -100,6 +102,41 @@ class HistoryChecks : Instrumentation() {
         val latest=first.copy(id="three",ts=now,sender="101@s.whatsapp.net",body="A2")
         val byPerson=storyGroups(listOf(latest,first,middle,latest))
         checkStoryOrder(first,latest,middle)
+        for(enabled in listOf(true,false)){
+            val scrub=StoryGestures()
+            scrub.down(lower=true,enabled=enabled)
+            check(scrub.paused==!enabled)
+            scrub.scrub(.5f,.25f)
+            check(scrub.position==.75f && scrub.forward)
+            scrub.scrub(.5f,-.5f)
+            check(scrub.position==.25f && !scrub.forward)
+            scrub.scrub(.5f,-1f)
+            check(scrub.position==0f)
+            scrub.scrub(.5f,.125f)
+            check(scrub.position==.125f)
+            scrub.scrub(.5f,1f)
+            scrub.tick(6500)
+            check(scrub.position==1f && scrub.rate==1f)
+            scrub.release()
+            check(scrub.paused && scrub.seeking)
+            scrub.settle()
+            check(!scrub.paused)
+        }
+        check(storyDrag(false,-80f,0f,10f,true)==StoryDrag.Navigate)
+        check(storyDrag(true,-80f,0f,10f,true)==StoryDrag.Seek)
+        check(storyDrag(true,80f,0f,10f,true)==StoryDrag.Seek)
+        check(storyDrag(true,8f,80f,10f,true)==StoryDrag.Vertical)
+        out.putString("statusSeekDirection","passed")
+        val archivePolicy=app.orubus.exwa.notify.NotificationEngine
+        val archivedEvent=org.json.JSONObject().put("archived",true).put("muted",false)
+            .put("mentioned",true).put("quoted","reply")
+        check(archivePolicy.archiveHolds(archivedEvent,false,false,false))
+        check(!archivePolicy.archiveHolds(archivedEvent,false,true,false))
+        check(!archivePolicy.archiveHolds(archivedEvent,false,false,true))
+        archivedEvent.put("archived",false)
+        check(archivePolicy.archiveHolds(archivedEvent,true,false,false))
+        check(!archivePolicy.archiveHolds(archivedEvent,false,false,false))
+        out.putString("archiveSilence","passed")
         out.putString("statusPlaybackOrder","passed")
         check(byPerson.size==2 && byPerson[0]==listOf(first,latest) && byPerson[1]==listOf(middle))
         check(storyGroups(listOf(latest.copy(fromMe=true),middle.copy(fromMe=true))).size==1)
@@ -201,6 +238,14 @@ class HistoryChecks : Instrumentation() {
         check(voicePayload("123@lid",2,story66,"").getString("quoteId")==story66.id)
         check(runCatching{voicePayload("123@lid",2,story66.copy(ts=1L),"")}.isFailure)
         out.putString("voiceReplies","passed")
+        check(voiceRelease(false,true,false,false,1500)==VoiceRelease.SEND)
+        check(voiceRelease(false,true,false,false,120)==VoiceRelease.LOCK)
+        check(voiceRelease(false,true,false,true,1500)==VoiceRelease.KEEP)
+        check(voiceRelease(false,true,true,false,1500)==VoiceRelease.DISCARD)
+        check(voiceRelease(false,false,false,false,1500)==VoiceRelease.DISCARD)
+        check(voiceRelease(true,false,false,true,80)==VoiceRelease.KEEP)
+        check(voiceRelease(true,true,false,true,80)==VoiceRelease.SEND)
+        out.putString("voiceRelease","passed")
         val sample66=android.graphics.Bitmap.createBitmap(4096,128,android.graphics.Bitmap.Config.ARGB_8888)
         val png66=java.io.ByteArrayOutputStream()
         check(sample66.compress(android.graphics.Bitmap.CompressFormat.PNG,100,png66))
@@ -228,24 +273,25 @@ class HistoryChecks : Instrumentation() {
         check(!app.orubus.exwa.ui.screens.remoteSpeech(speechSdp.substringAfter("sendrecv")))
         out.putString("directSpeech","passed")
         out.putString("voiceRelay","passed")
-        for(x in listOf(.40f,.46f,.50f,.54f,.60f)){
-            val middleHold=StoryGestures()
-            middleHold.down(x,true);middleHold.tick(6000)
-            check(middleHold.held && !middleHold.edge && middleHold.rate==1f)
-            middleHold.release()
+        for(enabled in listOf(false,true)){
+            val upper=StoryGestures()
+            upper.down(lower=false,enabled=enabled);upper.tick(6000)
+            check(upper.paused && !upper.speedZone && upper.rate==1f)
+            upper.release()
+            check(!upper.paused)
         }
-        for(x in listOf(.1f,.33f,.39f,.61f,.67f,.9f)){
+        run{
             val gesture=StoryGestures()
-            gesture.down(x,true)
-            check(gesture.edge)
+            gesture.down(lower=true,enabled=true)
+            check(gesture.speedZone && !gesture.paused)
             for((ms,rate) in listOf(1999L to 1f,2000L to 2f,3250L to 2.5f,4500L to 3f,8000L to 3f)){
                 gesture.tick(ms);check(gesture.rate==rate)
             }
             gesture.release();check(gesture.rate==1f)
-            gesture.down(x,true);gesture.tick(2010);gesture.lock();gesture.tick(5000);gesture.release()
+            gesture.down(true,true);gesture.tick(2010);gesture.lock();gesture.tick(5000);gesture.release()
             check(gesture.rate==2f)
-            gesture.down(.5f,true);gesture.tick(6000)
-            check(!gesture.edge && gesture.held && gesture.rate==2f)
+            gesture.down(false,true);gesture.tick(6000)
+            check(!gesture.speedZone && gesture.paused && gesture.rate==2f)
             gesture.release()
             check(gesture.rate==2f && StoryGestures().rate==1f)
         }
@@ -560,6 +606,32 @@ class HistoryChecks : Instrumentation() {
             check(app.orubus.exwa.call.CallInbox.load(targetContext)==null)
         }finally{app.orubus.exwa.call.CallInbox.dismiss(targetContext,token69)}
         out.putString("nativeOfferIdentity","passed")
+        kotlinx.coroutines.runBlocking {
+            val methods=mutableListOf<String>()
+            val request=JSONObject().put("token","fixture")
+            val result=startWhatsAppCall(request,{method,params->
+                methods.add(method)
+                if(method=="calls.start")check(params===request)
+                if(methods.size==1) JSONObject().put("ok",false).put("error","Calling unavailable while disconnected")
+                else JSONObject().put("ok",true)
+            },{})
+            check(result.optBoolean("ok") && methods==listOf("calls.start","session.reconnect","calls.start"))
+            for(error in listOf("Another call is ringing","Another call is active","Unknown")){
+                methods.clear()
+                startWhatsAppCall(request,{method,_->
+                    methods.add(method)
+                    JSONObject().put("ok",false).put("error",error)
+                },{error("unexpected retry")})
+                check(methods==listOf("calls.start"))
+            }
+            methods.clear()
+            check(runCatching{startWhatsAppCall(request,{method,_->
+                methods.add(method)
+                throw java.io.IOException()
+            },{})}.isFailure)
+            check(methods==listOf("calls.start"))
+        }
+        out.putString("directCallReconnect","passed")
         val name="test-outbox-"+java.util.UUID.randomUUID()+".db"
         val number="12025550123"
         val room="12025550124@s.whatsapp.net"
@@ -842,6 +914,8 @@ class HistoryChecks : Instrumentation() {
             callLife.cleanup={releasedCount++;Unit}
             check(callLife.release() && !callLife.release() && releasedCount==1 && callLife.cleanup==null)
             out.putString("callLifetime","passed")
+            checkNoteQueue(targetContext)
+            out.putString("consecutiveVoiceNotes","passed")
             val fixtures=HistoryReader(targetContext,file)
             check(fixtures.cachedCalls().isEmpty())
             check(fixtures.chats(firstScreen=true).size<=10)
@@ -1697,6 +1771,12 @@ class HistoryChecks : Instrumentation() {
     override fun onStart() {
         val out = Bundle()
         try {
+            if(notePlaybackOnly){
+                check(targetContext.packageName.endsWith(".checks64"))
+                checkBackgroundNotePlayback(out)
+                finish(Activity.RESULT_OK,out)
+                return
+            }
             if(silentPeers){
                 check(targetContext.packageName.endsWith(".checks64"))
                 check(targetContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -1939,7 +2019,11 @@ class HistoryChecks : Instrumentation() {
             }
             val intent = android.content.Intent(targetContext, MainActivity::class.java)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivitySync(intent)
+            val checkHost=startActivitySync(intent)
+            if(targetContext.packageName.endsWith(".checks64")){
+                checkStatusTouches(checkHost)
+                out.putString("statusTouchDispatch","passed")
+            }
             val ping = runBlocking { app.orubus.exwa.data.CoreBus.request("ping") }
             check(ping.optBoolean("ok"))
             out.putString("ipc","passed")

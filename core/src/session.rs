@@ -3140,7 +3140,7 @@ async fn process_decrypted(
         archived: false,
         favorite: false,
     };
-    let (muted, duplicate) = {
+    let (muted, archived, duplicate) = {
         let db = db_of(shared);
         let current = db.list_chat_row(&chat_id);
         let duplicate = db.message_by_id(&msg_id).ok().flatten().is_some();
@@ -3159,11 +3159,11 @@ async fn process_decrypted(
                 db.set_chat_flags(&chat_id, Some(true), None, None, None).ok();
             }
         }
-        (current.is_some_and(|c| c.muted),duplicate)
+        (current.as_ref().is_some_and(|c| c.muted),current.is_some_and(|c| c.archived),duplicate)
     };
 
     if !duplicate { info!("sync: stored"); shared.emit("message.new", json!({
-        "muted": muted, "pushName": wmi.push_name.as_deref().unwrap_or(""), "meta": row.meta,
+        "muted": muted, "archived": archived, "pushName": wmi.push_name.as_deref().unwrap_or(""), "meta": row.meta,
         "id": msg_id, "chatId": chat_id, "fromMe": from_me, "ts": ts,
         "body": ext.body, "kind": kind, "sender": row.sender, "viewOnce": row.view_once,
         "isGroup": mref.is_group, "isStatus": mref.is_status,
@@ -3283,7 +3283,7 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                     .and_then(|m| m.message_timestamp)
                     .unwrap_or(0) as i64
                     * 1000;
-                let chat_row = crate::store::ChatRow {
+                let mut chat_row = crate::store::ChatRow {
                     jid: cid.clone(),
                     name: name.clone(),
                     last_message: last,
@@ -3298,7 +3298,11 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                     let db = db_of(&shared);
                     if let Some(pn) = &conv.pn_jid { db.remember_number(&cid, pn); }
                     if let Some(lid) = &conv.lid_jid { db.remember_number(&cid, lid); }
-                    // history rows keep the server-provided flags wholesale
+                    // A history replay is not an unarchive or unmute action.
+                    if let Some(previous)=db.list_chat_row(&cid) {
+                        chat_row.archived=previous.archived || conv.archived==Some(true);
+                        chat_row.muted=previous.muted;
+                    }
                     db.upsert_chat(&chat_row).ok();
                 }
                 chat_count += 1;

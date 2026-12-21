@@ -262,9 +262,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
             done()
         }
         FullPage(done,true){
-            StoryViewport(o.on("statusHoldSpeed",default=true),{done()}){gestures->
-                StoryPage(gestures,post,0,1,o,if(post.fromMe)null else chat,{done()},{done()},prefs,{},{done()},done,done,allowShare=false)
-            }
+            val gestures=remember{StoryGestures()}
+            StoryPage(gestures,post,0,1,o,if(post.fromMe)null else chat,{done()},{done()},prefs,{},{done()},done,done,allowShare=false)
         }
     }
     val rowKeys=remember(chatId){linkedMapOf<String,String>()}
@@ -1771,11 +1770,8 @@ private fun MessageBubble(participants:Map<String,String>,openMember:(String)->U
                     }else if (!msg.viewOnce && !display.deleted && msg.kind in setOf("audio","ptt")) {
                         val ctx = LocalContext.current
                         val seconds = remember(msg.meta) { runCatching { JSONObject(msg.meta).optInt("seconds") }.getOrDefault(0) }
-                        val scope=rememberCoroutineScope()
-                        VoicePlayer(if (mine) onOut else cp.text, seconds, key=msg.chatId+"/"+msg.id, onPlay={
-                            if(!retained && !mine && !options.quiet(msg.chatId) && !options.on("played",default=true))
-                                scope.launch {runCatching {CoreBus.request("messages.played",JSONObject().put("id",msg.id).put("chatId",msg.chatId))}}
-                        },fileSource={StickerMedia.mediaFile(ctx,display)},stamp={Stamp(msg,onOut,cp)},portrait={
+                        VoicePlayer(if (mine) onOut else cp.text, seconds, key=msg.chatId+"/"+msg.id,
+                            message=msg.takeUnless{retained},fileSource={StickerMedia.mediaFile(ctx,display)},stamp={Stamp(msg,onOut,cp)},portrait={
                             if(!mine && !msg.chatId.endsWith("@g.us") && peer!=null)app.orubus.exwa.ui.components.ChatAvatar(peer,43.dp)
                             else Avatar(if(mine)"+" else author?:msg.senderName.ifBlank{"+"},43.dp,imageUrl=if(mine)ownPhoto else null)
                         })

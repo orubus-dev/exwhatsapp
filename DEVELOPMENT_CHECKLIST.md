@@ -1,3 +1,23 @@
+# EXWA Lab 0.3.33 · Build 73
+
+This combined build keeps version code 73 at the user's request. Identify the combined Lab APK by SHA-256 `3b0b34b4e08e8430dd771b2cb3f061bec7c9ea80451582aa99ba95b80c281dc7`.
+
+- [x] Start a horizontal drag in the lower half of a status to seek immediately. Right moves forward and left moves back. The gesture keeps its original role across the centre line. Release resumes on the next frame.
+- [x] Swipe left in the upper half for the next status, right for the previous one. Tapping Previous starts playback from zero. Resume after an app interruption still uses the saved position.
+- [x] Hold the upper half to pause and clear the controls. Hold the lower half for speed and drag down to lock it. Swipe up for reply or your own activity. Swipe down to exit.
+- [x] Release the mic to send. Slide left to discard or up to lock. The send icon ends a locked recording and sends it. Headphones open the preview with listen-once options. App interruptions never send a draft.
+- [x] Remember voice-note playback speed per account across new notes and playback service restarts, including speed changes while paused.
+- [x] Play consecutive voice notes from the same chat through a foreground service. Stop at other message types, protected or removed items, private chats and account boundaries. Audio focus loss and unplugging headphones pause playback.
+- [x] Silence archived message alerts including mentions and replies. Dismiss existing alerts on archive. Keep independent mute settings, call alerts and status alerts.
+- [x] Default to direct WhatsApp calling. Recover from a disconnected call session before an offer is created. Never automatically send an EXWA invitation or replay an uncertain offer.
+- [x] Limit local busy and timeout handling to the current ringing attempt. Keep fresh redeliveries answerable. Only explicit declines should end ringing across devices.
+- [x] Keep pending calls through sibling-only rejects. Wait for the caller’s termination or acceptance. Log call control categories without copying participant identifiers, arbitrary peer reasons or audio into these diagnostics.
+- [ ] Keep a live call ringing until the recipient answers. Two live voice attempts rang briefly and ended in about five seconds without audio. Android’s disconnect classification alone does not establish who ended the call.
+
+### Verification
+
+The offline core suite passed 103 tests with the live pairing test ignored. The separate Samsung test application passed 168 Android checks and verified background playback and 2.5× speed restoration on service restart. The final native call handling changes were tested in the core suite. Android code and resources matched the tested APK across that last native update.
+
 # EXWA 0.3.32 · Drift
 
 ## Implemented

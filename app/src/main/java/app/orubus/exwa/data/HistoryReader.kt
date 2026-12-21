@@ -530,6 +530,22 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         }
     }
 
+    // Select the immediate neighbour before checking its type. Filtering to
+    // voice notes in SQL would silently jump past intervening conversations.
+    internal suspend fun nextVoiceNote(chat:String,id:String):Message?=read{db->
+        if(chat=="status@broadcast")return@read null
+        db.rawQuery("""SELECT n.id,n.chat_id,n.from_me,n.ts,n.body,n.kind,n.deleted,n.view_once,
+                   n.status,n.meta,n.sender,n.edited,n.reactions,n.rowid,NULL
+            FROM messages a JOIN messages n ON n.chat_id=a.chat_id
+            WHERE a.chat_id=? AND a.id=? AND a.kind='ptt' AND a.view_once=0 AND a.deleted=0
+              AND n.ts>=a.ts AND (n.ts>a.ts OR n.rowid>a.rowid)
+              AND (n.kind<>'text' OR trim(n.body,char(9,10,13,32,160))<>'' OR n.deleted<>0 OR n.view_once<>0)
+            ORDER BY n.ts,n.rowid LIMIT 1""",arrayOf(chat,id)).use { c->
+            if(c.moveToFirst() && c.getString(5)=="ptt" && c.getInt(6)==0 && c.getInt(7)==0)
+                c.historyMessage() else null
+        }
+    }
+
     internal suspend fun quoted(chat:String,id:String):Message?=read{db->
         db.rawQuery("""SELECT id,chat_id,from_me,ts,body,kind,deleted,view_once,status,meta,sender,edited,reactions,
             (SELECT v FROM prefs WHERE k='contact:'||sender) FROM messages

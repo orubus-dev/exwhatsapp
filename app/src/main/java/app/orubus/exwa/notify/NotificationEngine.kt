@@ -38,6 +38,11 @@ object NotificationEngine {
 
     const val CH_SYSTEM = "system"
 
+    // Archive is an independent policy. A timed mute expiring, explicit
+    // unmute, mention or quoted reply cannot override it.
+    internal fun archiveHolds(data:JSONObject,local:Boolean,call:Boolean,status:Boolean)=
+        !call && !status && (local || data.optBoolean("archived"))
+
     private const val LEDGER_KEY = "notified_ids"
     private const val LEDGER_MAX = 250
 
@@ -97,6 +102,11 @@ object NotificationEngine {
                     channel = CH_SYSTEM
                 )
             }
+            "chats.updated" -> {
+                // Serialized behind any already in-flight notification.
+                val chat=data.optString("chatId")
+                if(chat.isNotBlank() && data.optBoolean("archived"))MessageAlerts.cancel(ctx,chat)
+            }
             "message.update" -> {
                 if (data.optBoolean("deleted") && !data.optBoolean("kept"))
                     MessageAlerts.revoke(ctx,data.optString("id"))
@@ -149,7 +159,12 @@ object NotificationEngine {
                     } ?: return
                     val vaultChat=HistoryReader.base(chatId) in hiddenChats
                     val author=HistoryReader.base(sender.ifBlank{chatId})
-                    val legacy=data.optBoolean("muted") || app.orubus.exwa.data.ChatLocal(prefs).flags(if(status)author else chatId).muted
+                    val local=app.orubus.exwa.data.ChatLocal(prefs).flags(if(status)author else chatId)
+                    if(archiveHolds(data,local.archived,call,status)){
+                        remember(id)
+                        return
+                    }
+                    val legacy=data.optBoolean("muted") || local.muted
                     if (holdAll || vaultChat || author in hiddenChats || (!status && !call && options.silenced(chatId,legacy))) {
                         // held: no system notification at all
                         return

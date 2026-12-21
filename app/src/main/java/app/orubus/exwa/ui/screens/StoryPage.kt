@@ -22,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -54,7 +55,7 @@ internal fun playStory(ready:Boolean,foreground:Boolean,holding:Boolean,paused:B
 
 @Composable
 internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,options:ExwaPrefs.Options,contact:app.orubus.exwa.data.Chat?,
-                       reshare:(StatusSeed)->Unit,mute:()->Unit,prefs:ExwaPrefs,viewed:()->Unit, step:(Int)->Unit,close:()->Unit,chat:()->Unit,activity:(()->Unit)?=null,allowShare:Boolean=true,nextPost:Message?=null) {
+                       reshare:(StatusSeed)->Unit,mute:()->Unit,prefs:ExwaPrefs,viewed:()->Unit, step:(Int)->Unit,close:()->Unit,chat:()->Unit,activity:(()->Unit)?=null,allowShare:Boolean=true,nextPost:Message?=null,fromStart:Boolean=false) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val meta=remember(m.meta){runCatching{JSONObject(m.meta)}.getOrNull()}
@@ -70,9 +71,11 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     var attempt by remember {mutableIntStateOf(0)}
     var progress by remember {mutableFloatStateOf(0f)}
     val seeking=gestures.seeking && ready && !error
-    val holding=seeking || (gestures.held && !gestures.edge)
-    val origin=remember(seeking){if(seeking)progress else 0f}
-    val target=if(seeking)(origin-gestures.rewind).coerceIn(0f,1f) else null
+    val holding=gestures.paused
+    val target=if(seeking)gestures.position else null
+    val clean=gestures.hint && gestures.boost==0f && !gestures.latched
+    val controls by androidx.compose.animation.core.animateFloatAsState(
+        if(clean || seeking)0f else 1f,androidx.compose.animation.core.tween(120),label="Status controls")
     var paused by remember {mutableStateOf(m.body.length>350 || m.deleted)}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var foreground by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
@@ -240,11 +243,6 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
     val ime=inboxKeyboardOpen()
     val screen=androidx.compose.ui.platform.LocalConfiguration.current
     val compactReply=replying && ime && screen.screenHeightDp<480
-    val quickCount=when{
-        screen.screenWidthDp<350 && screen.fontScale>=1.8f -> 1
-        screen.screenWidthDp<375 && screen.fontScale>=1.5f -> 2
-        else -> 3
-    }
     var hadKeyboard by remember{mutableStateOf(false)}
     LaunchedEffect(ime,replying,sticker,attach,recording){
         if(!replying || sticker || attach!=0 || recording)hadKeyboard=false
@@ -263,7 +261,16 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             if(bottom!=null)bars.isAppearanceLightNavigationBars=bottom
         }
     }
-    Box(Modifier.fillMaxSize().zIndex(5f)){
+    StoryViewport(gestures,options.on("statusHoldSpeed",default=true),ready && !error,
+        {progress},step,{up->
+            if(!replying && !menu && !recording && !saving && !exporting && !portraitOpen){
+                when {
+                    !up -> close()
+                    m.fromMe -> activity?.invoke()
+                    canReply -> replying=true
+                }
+            }
+        }){
         Box(Modifier.fillMaxSize().background(if(media) Color.Black else storyColor(m))) {
             val data=bytes
             val eligible=allowShare && m.canReshare(options,System.currentTimeMillis()) && (!media || ready && data!=null) && !exporting
@@ -286,13 +293,13 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
             }
             if(media && data!=null && !error){
                 if(clip){
-                    key(data){StoryPlayer(m,data,kind=="audio",playing,speed,target,
+                    key(data){StoryPlayer(m,data,kind=="audio",playing,speed,target,fromStart,
                         {ready=true},{progress=it},{error=true},{finished=true})}
                 }else coil.compose.AsyncImage(data,"Image status",Modifier.fillMaxSize(),
                     onSuccess={ready=true},onError={error=true})
             }
             if(waiting && !ready && !error) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(.78f),
+            Box(Modifier.fillMaxSize().graphicsLayer{alpha=controls}.background(Brush.verticalGradient(0f to Color.Black.copy(.78f),
                 .2f to Color.Transparent,.73f to Color.Transparent,1f to Color.Black.copy(.85f)))
                 .pointerInput(Unit){awaitPointerEventScope{while(true)awaitPointerEvent()}})
             if(!media && !replying) {
@@ -323,7 +330,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                 if(target!=null) {
                     LinearProgressIndicator(progress={target},modifier=Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                         color=Color.White,trackColor=Color.White.copy(.32f))
-                }else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(if(count>35)1.dp else 3.dp)) {
+                }else Row(Modifier.fillMaxWidth().graphicsLayer{alpha=controls},horizontalArrangement=Arrangement.spacedBy(if(count>35)1.dp else 3.dp)) {
                     repeat(count){n->
                         // Progress changes invalidate only this strip, never the media layout.
                         Box(Modifier.weight(1f).height(3.dp).clip(CircleShape)
@@ -336,7 +343,7 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                             })
                     }
                 }
-                Row(Modifier.storyShade(media,true).padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
+                Row(Modifier.graphicsLayer{alpha=controls}.storyShade(media,true).padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
                     IconButton(onClick=close,modifier=Modifier.width(34.dp)){Icon(Icons.Filled.ArrowBackIosNew,"Back",Modifier.size(21.dp),tint=Color.White)}
                     if(!compactReply){
                         if(contact==null)Avatar(m.displayName(),36.dp,m.ownerKey().hashCode())
@@ -378,29 +385,23 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                 }
                 // Reserve the action row first. Captions can scroll in the space left
                 // between the author and the reply controls, even in landscape.
-                Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.BottomCenter){
+                Box(Modifier.weight(1f).fillMaxWidth().graphicsLayer{alpha=controls},contentAlignment=Alignment.BottomCenter){
                     if(!replying && media && m.body.isNotBlank())StoryCaption(m.body,captionScroll){paused=true}
                 }
-                if(!replying){
+                if(!replying && !clean && !seeking){
                     if(m.fromMe && activity!=null){
                         IconButton(onClick=activity,modifier=Modifier.align(Alignment.CenterHorizontally)
                             .background(Color.Black.copy(.32f),CircleShape)){
                             Icon(Icons.Filled.Visibility,"Views and replies",tint=Color.White,modifier=Modifier.size(24.dp))
                         }
                     }else if(canReply || eligible){
-                        HorizontalDivider(color=Color.White.copy(.38f),thickness=.6.dp)
                         Row(Modifier.fillMaxWidth().storyShade(media,false).padding(start=7.dp,end=4.dp,top=9.dp,bottom=6.dp),
                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             if(canReply){
-                                Row(Modifier.weight(1f).clip(CircleShape).background(Color.White.copy(.20f))
+                                Row(Modifier.weight(1f).clip(CircleShape).background(Color(0xff20282c))
                                     .clickable{replying=true}.heightIn(min=42.dp).padding(start=12.dp,end=4.dp),
                                     verticalAlignment=Alignment.CenterVertically){
                                     Text(draft.ifBlank{"Reply"},Modifier.weight(1f),fontSize=15.sp,color=Color.White,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                    if(draft.isBlank())for(icon in reactions.take(quickCount)){
-                                        Box(Modifier.size(35.dp,42.dp).clickable(enabled=!saving){send(icon)},contentAlignment=Alignment.Center){
-                                            Text(icon,fontSize=with(androidx.compose.ui.platform.LocalDensity.current){20.dp.toSp()})
-                                        }
-                                    }
                                 }
                             }else Spacer(Modifier.weight(1f))
                             if(eligible)RoundAction("Reshare",Icons.Filled.Repeat){repost()}
@@ -413,18 +414,11 @@ internal fun StoryPage(gestures:StoryGestures,m:Message,index:Int,count:Int,opti
                 Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=72.dp)
                     .background(Color.Black.copy(.72f),CircleShape).padding(horizontal=14.dp,vertical=8.dp),
                     verticalAlignment=Alignment.CenterVertically){
-                    Icon(Icons.Filled.FastRewind,"Rewind",Modifier.size(18.dp),tint=Color.White)
+                    Icon(if(gestures.forward)Icons.Filled.FastForward else Icons.Filled.FastRewind,
+                        if(gestures.forward)"Seek forward" else "Rewind",Modifier.size(18.dp),tint=Color.White)
                     Text("  "+(target*100).toInt()+"%",color=Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
                 }
-            }else if(gestures.hint && gestures.boost==0f && !replying && !menu){
-                Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=72.dp)
-                    .background(Color.Black.copy(.72f),CircleShape).padding(horizontal=14.dp,vertical=8.dp),
-                    verticalAlignment=Alignment.CenterVertically){
-                    Icon(if(gestures.edge)Icons.Filled.FastForward else Icons.Filled.Pause,null,Modifier.size(17.dp),tint=Color.White)
-                    Text(if(gestures.edge)"  Hold for "+speedLabel(boostRate(2000,gestures.locked))+" · Drag to rewind" else "  Paused",
-                        color=Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
-                }
-            }else if(speed!=1f && !replying){
+            }else if(speed!=1f && !replying && !clean){
                 Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=72.dp)
                     .clip(CircleShape).background(Color.Black.copy(.72f)).clickable{gestures.locked=1f;gestures.release()}
                     .padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -587,7 +581,7 @@ private fun RoundAction(label:String,icon:androidx.compose.ui.graphics.vector.Im
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun StoryPlayer(post:Message,data:java.io.File,audio:Boolean,playing:Boolean,speed:Float,target:Float?,
+private fun StoryPlayer(post:Message,data:java.io.File,audio:Boolean,playing:Boolean,speed:Float,target:Float?,fromStart:Boolean,
                         ready:()->Unit,progress:(Float)->Unit,failed:()->Unit,ended:()->Unit){
     val ctx=LocalContext.current
     val bookmarks=remember(ctx){StoryProgress(ctx)}
@@ -617,7 +611,7 @@ private fun StoryPlayer(post:Message,data:java.io.File,audio:Boolean,playing:Boo
         }
         player.addListener(listener)
         player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true)
-        val start=bookmarks.position(post)
+        val start=if(fromStart)0L else bookmarks.position(post)
         player.setMediaItem(androidx.media3.common.MediaItem.fromUri(android.net.Uri.fromFile(data)),start)
         player.prepare()
         onDispose {keepPosition();player.removeListener(listener);player.release()}

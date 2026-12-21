@@ -183,3 +183,33 @@ async fn native_voice_and_video_offer_use_the_account_transport() {
     offer(false).await;
     offer(true).await;
 }
+
+#[tokio::test]
+async fn local_busy_or_expiry_never_declines_on_other_devices() {
+    let (s, _, mut wire) = fixture("12025550121:7@s.whatsapp.net", "101:7@lid");
+    let h = host(&s).unwrap();
+    let registry = h.state.registry();
+    let earlier = registry.admit_incoming_offer("incoming").unwrap();
+    let current = registry.admit_incoming_offer("incoming").unwrap();
+    let another = registry.admit_incoming_offer("second").unwrap();
+    assert!(!h.dismiss_local_offer("incoming", earlier));
+    assert!(registry.is_current_ringing_offer("incoming", current));
+    assert!(h.dismiss_local_offer("incoming", current));
+    assert!(registry.is_current_ringing_offer("second", another));
+    assert!(!registry.is_ringing("incoming"));
+    assert!(wire.try_recv().is_err());
+    stop(&s);
+}
+
+#[test]
+fn sibling_rejections_do_not_clear_an_incoming_offer_or_log_raw_reasons() {
+    for reason in [None, Some("busy"), Some("enc"), Some("private-value")] {
+        let action = CallAction::Reject {
+            call_id: "test".into(),
+            call_creator: "101@lid".parse().unwrap(),
+            reason: reason.map(str::to_owned),
+        };
+        assert!(!clears_incoming(&action));
+        assert!(!control_label(&action).unwrap().contains("private-value"));
+    }
+}

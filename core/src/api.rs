@@ -402,7 +402,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             let db = shared.db.lock().unwrap();
             db.set_chat_flags(jid, muted, pinned, archived, favorite)
                 .map_err(|_| "Store".to_string())?;
-            shared.emit("chats.updated", json!({ "source": "flags", "chatId": jid }));
+            shared.emit("chats.updated", json!({ "source": "flags", "chatId": jid, "archived": archived }));
             Ok(json!({ "ok": true }))
         }
 

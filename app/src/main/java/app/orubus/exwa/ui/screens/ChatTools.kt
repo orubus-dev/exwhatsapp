@@ -371,7 +371,7 @@ internal fun Library(chat:String,mode:String,history:HistoryReader,o:ExwaPrefs.O
                 when(m.kind){
                     "sticker" -> StickerView(m)
                     "ptt","audio" -> {
-                        VoicePlayer(MaterialTheme.colorScheme.primary,0,key=m.chatId+"/"+m.id,fileSource={StickerMedia.mediaFile(ctx,m)})
+                        VoicePlayer(MaterialTheme.colorScheme.primary,0,key=m.chatId+"/"+m.id,message=m.takeUnless{it.deleted},fileSource={StickerMedia.mediaFile(ctx,m)})
                         if(o.on("export",default=true)) AudioExport(m)
                         if(o.on("transcribe",default=true)) TranscriptButton(m)
                     }

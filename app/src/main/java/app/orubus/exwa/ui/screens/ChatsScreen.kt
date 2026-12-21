@@ -227,6 +227,14 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
             val ok=runCatching {
                 CoreBus.request("chats.flags",JSONObject().put("chatId",target.id).put(field,value)).optBoolean("ok")
             }.getOrDefault(false)
+            if(ok && field=="archived"){
+                if(value)app.orubus.exwa.notify.MessageAlerts.cancel(ctx,target.id)
+                // Retire stale legacy flags once SQL has the authoritative state.
+                if(locals[target.id]?.archived==true){
+                    app.orubus.exwa.data.ChatLocal(prefs).update(target.id){it.copy(archived=false)}
+                    reloadLocal()
+                }
+            }
             if(!ok) ctx.notice("Couldn’t change this chat. Try again.")
             reload()
         }
@@ -450,7 +458,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                     flatBackground=if(collection==null || !compactHeight)p.bg else null),state=listState,contentPadding=PaddingValues(bottom=if(keyboardOpen)8.dp else 96.dp)) {
                     items(shown, key = { it.id }) { chat ->
                         val fl = (locals[chat.id] ?: ChatLocal.Flags()).copy(
-                            pinned = chat.pinned, muted = options.muteUntil(chat.id,chat.muted || locals[chat.id]?.muted==true)>muteNow, archived = chat.archived, favorite = chat.favorite)
+                            pinned = chat.pinned, muted = chat.archived || options.muteUntil(chat.id,chat.muted || locals[chat.id]?.muted==true)>muteNow, archived = chat.archived, favorite = chat.favorite)
                         val concealed = options.concealed(chat.id)
                         DisposableEffect(drag,chat.id,concealed){onDispose{drag.rows.remove(chat.id)}}
                         val target = if (concealed) Modifier else Modifier.onPlaced { drag.rows[chat.id] = it }
@@ -503,7 +511,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
             val fl = locals[target.id] ?: ChatLocal.Flags()
             GlassActions({menuFor=null}){ChatActionMenu(
                 chatName = target.name, preview=target,protected=options.concealed(target.id) || options.on("previews",target.id) || options.on("private",target.id),locked=options.on("locked",target.id),
-                flags = fl.copy(muted = options.muteUntil(target.id,target.muted || fl.muted)>muteNow, pinned = target.pinned || fl.pinned,
+                flags = fl.copy(muted = target.archived || options.muteUntil(target.id,target.muted || fl.muted)>muteNow, pinned = target.pinned || fl.pinned,
                     archived = target.archived || fl.archived, favorite = target.favorite || fl.favorite),
                 accent = accent,
                 onDismiss = { menuFor = null },
@@ -512,7 +520,7 @@ internal fun ChatsScreen(options:ExwaPrefs.Options,chats: List<Chat>, loading: B
                     when(action){
                         "unread" -> scope.launch{ChatLocal(prefs).toggle(target.id,"unreadMark");reloadLocal()}
                         "archive" -> change(target,"archived",!target.archived)
-                        "mute" -> muteTarget=target
+                        "mute" -> if(target.archived)ctx.notice("Unarchive to restore this chat’s notification settings.") else muteTarget=target
                         "lock" -> ctx.exwaActivity()?.let{host->host.authenticate{
                             host.lifecycleScope.launch{
                                 runCatching{prefs.saveOption("locked",(!options.on("locked",target.id)).toString(),target.id)}
@@ -721,7 +729,7 @@ private fun ChatActionMenu(
             MenuRow(Icons.Outlined.Archive, if (flags.archived) "Unarchive" else "Archive") {
                 onAction("archive")
             }
-            MenuRow(Icons.Filled.NotificationsOff, if (flags.muted) "Mute settings" else "Mute") {
+            MenuRow(Icons.Filled.NotificationsOff, if(flags.archived) "Muted while archived" else if (flags.muted) "Mute settings" else "Mute") {
                 onAction("mute")
             }
             MenuRow(Icons.Filled.Lock,if(locked)"Unlock chat" else "Lock chat"){onAction("lock")}

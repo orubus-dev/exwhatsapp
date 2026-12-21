@@ -248,11 +248,18 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
         }
         val stories=remember(queue,current.ownerKey()){queue.filter{it.ownerKey()==current.ownerKey()}}
         val index=queue.indexOf(current)
-        val move:(Int)->Unit={delta->
-            if(viewing==current.storyKey())viewing=queue.getOrNull(index+delta)?.storyKey()
+        val gestures=remember{StoryGestures()}
+        var replay by remember{mutableIntStateOf(0)}
+        var fresh by remember{mutableStateOf<String?>(null)}
+        fun navigate(target:Int){
+            if(viewing!=current.storyKey())return
+            val key=queue.getOrNull(target.coerceAtLeast(0))?.storyKey()
+            if(key==viewing)replay++
+            fresh=key
+            viewing=key
         }
-        StoryViewport(options.on("statusHoldSpeed",default=true),move){gestures->
-        key(current.storyKey()){
+        val move:(Int)->Unit={delta->navigate(index+delta)}
+        key(current.storyKey(),replay){
             StoryPage(gestures,current,stories.indexOf(current),stories.size,options,addressBook[current.ownerKey()],
                 reshare={seed->activityPost=null;viewing=null;launchComposer(seed)},
                 mute={
@@ -275,8 +282,8 @@ internal fun UpdatesScreen(prefs: app.orubus.exwa.data.ExwaPrefs?, onSettings: (
                 },
                 step=move,
                 close={viewing=null},chat={openChat(current.ownerKey())},
-                activity={viewing=null;activityPost=current.id},nextPost=queue.getOrNull(index+1))
-        }
+                activity={viewing=null;activityPost=current.id},nextPost=queue.getOrNull(index+1),
+                fromStart=fresh==current.storyKey())
         }
     }else if(viewing!=null && !loading && !failed && excluded!=null && statuses.isNotEmpty()){
         LaunchedEffect(viewing){viewing=null}

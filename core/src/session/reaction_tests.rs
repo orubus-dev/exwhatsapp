@@ -82,3 +82,23 @@ fn history_replay_does_not_drop_reactions_or_restore_a_removed_reaction() {
         });
     }
 }
+
+#[test]
+fn archiving_is_independent_of_explicit_mute_on_delivery() {
+    let db=crate::store::Store::open(":memory:").unwrap();
+    for (id,muted) in [("123@s.whatsapp.net",false),("12@g.us",true)]{
+        db.set_chat_flags(id,Some(muted),None,Some(true),None).unwrap();
+        let mut incoming=db.list_chat_row(id).unwrap();
+        incoming.archived=false;
+        incoming.muted=false;
+        incoming.last_message="message".into();
+        super::upsert_chat_preserving(&db,&incoming);
+        let active=db.list_chat_row(id).unwrap();
+        assert!(active.archived);
+        assert_eq!(active.muted,muted);
+        db.set_chat_flags(id,None,None,Some(false),None).unwrap();
+        let restored=db.list_chat_row(id).unwrap();
+        assert!(!restored.archived);
+        assert_eq!(restored.muted,muted);
+    }
+}

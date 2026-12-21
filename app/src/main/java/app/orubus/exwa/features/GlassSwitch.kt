@@ -126,7 +126,7 @@ fun ToolSettings(prefs:ExwaPrefs,back:()->Unit) {
         OptionRow(prefs,"categorize","Automatic categories","Filter by conversations containing a recent question.",true)
         OptionRow(prefs,"pip","Picture in picture","Continue a video outside exwa where supported.",true)
         OptionRow(prefs,"speed","Video speed controls",default=true)
-        OptionRow(prefs,"statusHoldSpeed","Hold to speed up Status","Hold either side for 2×, 2.5× or 3×. Slide down to lock. Hold the center to pause.",true)
+        OptionRow(prefs,"statusHoldSpeed","Hold to speed up Status","Hold the lower half for 2×, 2.5× or 3×. Drag down to lock speed. Hold the upper half to pause. Drag sideways below to seek or above to change status.",true)
         OptionRow(prefs,"soundClip","Photo with sound","Make an eight-second square MP4 in Media studio.",true)
         OptionRow(prefs,"statusMedia","Photo and video status","Choose a file and review the audience before posting.",true)
         OptionRow(prefs,"polls","Group reply polls","Use visible numbered replies to vote. Count the latest matching reply from each participant.",true)

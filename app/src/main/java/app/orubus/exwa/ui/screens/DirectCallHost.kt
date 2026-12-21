@@ -74,6 +74,38 @@ internal fun matchesNativeOffer(pointer:JSONObject,offer:JSONObject):Boolean =
     CallWire.direct(pointer.optString("chat")) && offer.optString("chatId")==pointer.optString("chat") &&
     offer.optBoolean("video")==pointer.optBoolean("video")
 
+// Retry only explicit pre-allocation failures from session/calls.rs. An unknown
+// result can mean the first offer was already sent, so never replay it.
+internal suspend fun startWhatsAppCall(
+    request:JSONObject,
+    invoke:suspend(String,JSONObject)->JSONObject,
+    reconnecting:()->Unit
+):JSONObject {
+    var nudged=false
+    for(attempt in 0..16) {
+        currentCoroutineContext().ensureActive()
+        val response=invoke("calls.start",request)
+        if(response.optBoolean("ok") || attempt==16 ||
+            response.optString("error") !in setOf("Calling unavailable while disconnected","Call connection lost"))
+            return response
+        if(!nudged){
+            nudged=true
+            reconnecting()
+            invoke("session.reconnect",JSONObject())
+        }
+        delay(500)
+    }
+    error("Call retries exhausted")
+}
+
+internal fun callSetupFailure(result:JSONObject):String = when(result.optString("error")){
+    "Another call is active" -> "End the current call before starting another."
+    "Another call is ringing" -> "Answer or decline the incoming call first."
+    "Invalid WhatsApp number" -> "This contact can’t receive a WhatsApp call."
+    "Calling unavailable while disconnected","Call connection lost" -> "WhatsApp is disconnected. Check the linked account and network, then try again."
+    else -> "Couldn’t start this WhatsApp call. Check your connection and try again."
+}
+
 internal object CallLaunch {
     var minimizedId by mutableStateOf<String?>(null)
     var next by mutableStateOf<Invitation?>(null)
@@ -130,14 +162,8 @@ internal fun DirectCallHost(options:ExwaPrefs.Options,rows:List<Chat>,history:Hi
         val next=CallLaunch.next ?: return@LaunchedEffect
         if(current!=null && CallLaunch.minimizedId==current?.id)CallLaunch.minimizedId=null
         if(current==null && next.expires>System.currentTimeMillis()){
-            val support=withTimeoutOrNull(4000) {
-                try { CoreBus.request("calls.capabilities").optJSONObject("result") }
-                catch(e:CancellationException){throw e}
-                catch(_:Exception){null}
-            }
-            if(current==null && next.expires>System.currentTimeMillis())
-                current=next.copy(native=support?.optBoolean("native")==true &&
-                    (!next.video || support.optBoolean("video")))
+            // Never interpret a slow engine startup as consent to send a chat invitation.
+            current=next.copy(native=true)
         }
         if(CallLaunch.next===next)CallLaunch.next=null
     }
@@ -321,7 +347,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
     }
     fun nativeState(state:String,reason:String?=null){
         if(lifetime.released)return
-        if(app.orubus.exwa.BuildConfig.DEBUG && state in setOf("connecting","connected","ended","failed"))
+        if(app.orubus.exwa.BuildConfig.DEBUG && state in setOf("calling","ringing","connecting","connected","ended","failed"))
             android.util.Log.i("ExwaMedia","Call state $state")
         when(state){
             "connected"->{
@@ -549,7 +575,7 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
             text={Column{
                 if(item.native){
                     Text(if(item.video)"WhatsApp video call" else "WhatsApp voice call")
-                    Text("Experimental · Connection and audio depend on the other device. No chat invitation is sent.",
+                    Text("Calls this contact directly on WhatsApp.",
                         style=MaterialTheme.typography.bodyMedium)
                 }else Text((if(item.video)"Video" else "Voice")+" · Both people need updated EXWA. "+
                 (if(item.incoming==null)"This sends a chat invitation. Media setup begins when they answer. " else "")+
@@ -593,11 +619,19 @@ private fun CallPanel(item:Invitation,contact:Chat?,profile:CameraQuality,showDe
                 phase=if(incomingCall)"Answering…" else "Calling…"
                 startedNative=true
                 sent=true
-                val result=CoreBus.request(if(incomingCall)"calls.accept" else "calls.start",request)
+                val result=if(incomingCall)CoreBus.request("calls.accept",request) else {
+                    if(!CoreBus.connected)app.orubus.exwa.engine.ExEngineService.start(ctx)
+                    withTimeoutOrNull(15000){
+                        startWhatsAppCall(request,CoreBus::request){phase="Reconnecting to WhatsApp…"}
+                    } ?: run {
+                        close(null,"WhatsApp didn’t confirm call setup. Check your connection before retrying.")
+                        return@LaunchedEffect
+                    }
+                }
                 ensureActive()
                 if(lifetime.released)return@LaunchedEffect
                 if(result.optJSONObject("result")?.optString("token")!=item.id){
-                    close(null,if(incomingCall)"This call is no longer available." else "Couldn’t start this WhatsApp call. Check the linked account connection.")
+                    close(null,if(incomingCall)"This call is no longer available." else callSetupFailure(result))
                     return@LaunchedEffect
                 }
                 if(item.video){

@@ -63,7 +63,7 @@ internal class VoiceSource(private val bytes: ByteArray) : MediaDataSource() {
 private fun elapsed(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
 @Composable
-internal fun VoicePlayer(color:Color,seconds:Int,key:String="",onPlay:()->Unit={},fileSource:(suspend()->File)?=null,stamp:(@Composable ()->Unit)?=null,portrait:(@Composable ()->Unit)?=null,source:suspend()->ByteArray={error("No audio")}){
+internal fun VoicePlayer(color:Color,seconds:Int,key:String="",message:app.orubus.exwa.data.Message?=null,fileSource:(suspend()->File)?=null,stamp:(@Composable ()->Unit)?=null,portrait:(@Composable ()->Unit)?=null,source:suspend()->ByteArray={error("No audio")}){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val id=remember(key){key.ifBlank{java.util.UUID.randomUUID().toString()}}
@@ -78,12 +78,20 @@ internal fun VoicePlayer(color:Color,seconds:Int,key:String="",onPlay:()->Unit={
         IconButton(enabled=!loading,onClick={
             if(active!=null)active.toggle() else scope.launch{
                 loading=true;failed=false
-                try{val data=if(fileSource!=null)NoteInput(file=fileSource()) else NoteInput(bytes=source());ensureActive();NotePlayback.start(ctx,id,data,onPlay)}
+                try{
+                    val data=when {
+                        message!=null -> NoteInput(message=message)
+                        fileSource!=null -> NoteInput(file=fileSource())
+                        else -> NoteInput(bytes=source())
+                    }
+                    ensureActive()
+                    NotePlayback.start(ctx,id,data)
+                }
                 catch(e:CancellationException){throw e}
                 catch(_:Exception){failed=true}finally{loading=false}
             }
         }){
-            if(loading)CircularProgressIndicator(Modifier.size(18.dp),color=color,strokeWidth=2.dp)
+            if(loading || active?.ready==false)CircularProgressIndicator(Modifier.size(18.dp),color=color,strokeWidth=2.dp)
             else Icon(if(active?.playing==true)Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 if(active?.playing==true)"Pause voice note" else "Play voice note",tint=color,modifier=Modifier.size(32.dp))
         }
@@ -136,6 +144,17 @@ internal fun voicePayload(chat:String, seconds:Int, quote:app.orubus.exwa.data.M
     return payload.put("quoteId",quote.id).put("quoteAuthor",author)
 }
 
+internal enum class VoiceRelease { SEND, LOCK, DISCARD, KEEP }
+
+internal fun voiceRelease(stopping:Boolean,released:Boolean,cancel:Boolean,locked:Boolean,held:Long):VoiceRelease = when {
+    stopping && !released -> VoiceRelease.KEEP
+    cancel || !released -> VoiceRelease.DISCARD
+    stopping -> VoiceRelease.SEND
+    locked -> VoiceRelease.KEEP
+    held < 350L -> VoiceRelease.LOCK
+    else -> VoiceRelease.SEND
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Suppress("DEPRECATION")
 @Composable
@@ -178,6 +197,44 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
             if (duration < 500 || (file?.length() ?: 0) < 64) throw IllegalStateException()
         } catch (_: Exception) { discard(); onError("Voice note too short or recording interrupted.") }
     }
+    fun submit(once:Boolean) {
+        val note=file ?: return
+        if(sending || recorder!=null || (once && onClip!=null))return
+        sending = true
+        error = ""
+        scope.launch {
+            try {
+                if(onClip!=null){
+                    val voice=withContext(Dispatchers.IO){OpusNote.normalize(note.readBytes())}
+                    if(voice.seconds>60){error="Keep voice status under one minute.";return@launch}
+                    onClip(voice);discard();return@launch
+                }
+                val response = withContext(Dispatchers.IO) {
+                    val clip=try { OpusNote.normalize(note.readBytes()) } catch (_:Exception) {
+                        return@withContext JSONObject().put("error","Invalid recording")
+                    }
+                    val p=voicePayload(chat,clip.seconds,target,ownNumber).put("once",once)
+                    val staged=Uploads.fresh(ctx,p)
+                    try {staged.writeBytes(clip.data);Uploads.queue(ctx,chat,p)}
+                    catch(e:Exception){staged.delete();throw e}
+                    JSONObject().put("queued",true)
+                }
+                if(response.optBoolean("queued")){discard();onSent()}
+                else error="Couldn’t save recording. Record again."
+            } catch (e:kotlinx.coroutines.TimeoutCancellationException) { error="Timed out. Check before retrying." }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = "Send unconfirmed. Check the chat before retrying." }
+            finally { sending = false }
+        }
+    }
+
+    // Only explicit user gestures may send. Back, lifecycle stops and time limits leave a draft.
+    val stopByUser by rememberUpdatedState(newValue = {
+        if(recorder!=null){
+            finish()
+            if(onClip==null && file!=null)submit(false)
+        }
+    })
     fun start() {
         NotePlayback.current?.stopSelf()
         if(file!=null)return
@@ -258,11 +315,11 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
         // Keep the pointer receiver mounted when the composer changes size.
         if(note==null || recorder!=null) Box(
             Modifier.align(Alignment.CenterEnd).size(if(iosMic)42.dp else 46.dp).clip(CircleShape)
-                .background(if(note==null)Color.Transparent else MaterialTheme.colorScheme.error)
+                .background(if(note==null)Color.Transparent else if(onClip!=null)MaterialTheme.colorScheme.error else color)
                 .semantics {
                     role=Role.Button
-                    contentDescription=if(note==null)"Record voice note" else "Stop and review"
-                    onClick { if(recorder==null){locked=true;begin()} else finish();true }
+                    contentDescription=if(note==null)"Record voice note" else if(onClip!=null)"Stop and review" else "Stop and send voice note"
+                    onClick { if(recorder==null){locked=true;begin()} else stopByUser();true }
                 }.pointerInput(chat){
                     awaitEachGesture {
                         val down=awaitFirstDown()
@@ -272,26 +329,31 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
                         var cancel=false
                         var held=0L
                         var released=false
+                        var d=Offset.Zero
                         while(true){
                             val change=awaitPointerEvent().changes.firstOrNull{it.id==down.id}?:break
-                            val d=change.position-down.position
+                            if(change.isConsumed)break
+                            // The mic moves as the composer expands. Track finger motion only.
+                            d+=change.position-change.previousPosition
                             held=change.uptimeMillis-down.uptimeMillis
                             if(!stopping && !locked){
                                 if(d.x< -76.dp.toPx()) cancel=true
                                 if(d.y< -62.dp.toPx()) locked=true
                             }
-                            if(!change.pressed){released=true;break}
+                            if(!change.pressed){change.consume();released=true;break}
                             change.consume()
                         }
-                        if(stopping)finish()
-                        else if(cancel || !released)discard()
-                        else if(held<350L)locked=true
-                        else if(!locked)finish()
+                        when(voiceRelease(stopping, released, cancel, locked, held)) {
+                            VoiceRelease.SEND -> stopByUser()
+                            VoiceRelease.DISCARD -> discard()
+                            VoiceRelease.LOCK -> locked=true
+                            VoiceRelease.KEEP -> Unit
+                        }
                     }
                 },contentAlignment=Alignment.Center) {
             if(iosMic)LineSymbol("mic",MaterialTheme.colorScheme.onPrimary,modifier=Modifier.size(36.dp).background(color,CircleShape).padding(9.dp))
-            else if(note==null)LineSymbol("mic",MaterialTheme.colorScheme.onSurface,modifier=Modifier.size(26.dp)) else Icon(Icons.Filled.Stop,null,
-                tint=MaterialTheme.colorScheme.onError)
+            else if(note==null)LineSymbol("mic",MaterialTheme.colorScheme.onSurface,modifier=Modifier.size(26.dp)) else Icon(if(onClip!=null)Icons.Filled.Stop else Icons.Filled.Send,null,
+                tint=if(onClip!=null)MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary)
         }
         if(note!=null) Column(Modifier.fillMaxWidth().padding(end=if(recorder!=null)50.dp else 0.dp)) {
             if(recorder!=null) {
@@ -304,6 +366,9 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
                             val h=(v.coerceIn(.05f,1f)*size.height/2)
                             drawLine(color,Offset(step*i,center.y-h),Offset(step*i,center.y+h),step*.58f)
                         }
+                    }
+                    if(locked && onClip==null)IconButton(onClick={finish()}){
+                        Icon(Icons.Filled.Headphones,"Stop and preview without sending")
                     }
                     IconButton(onClick={
                         runCatching {
@@ -326,38 +391,6 @@ internal fun VoiceRecorder(chat: String, color: Color, onRecording:(Boolean)->Un
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                     TextButton(onClick={discard()},enabled=!sending){Text("Discard")}
                     var confirmOnce by remember(note) { mutableStateOf(false) }
-                    fun submit(once:Boolean) {
-                if (sending || once && onClip!=null) return
-                if (recorder != null) finish()
-                else {
-                    sending = true
-                    error = ""
-                    scope.launch {
-                        try {
-                            if(onClip!=null){
-                                val voice=withContext(Dispatchers.IO){OpusNote.normalize(note.readBytes())}
-                                if(voice.seconds>60){error="Keep voice status under one minute.";return@launch}
-                                onClip(voice);discard();return@launch
-                            }
-                            val response = withContext(Dispatchers.IO) {
-                                val clip=try { OpusNote.normalize(note.readBytes()) } catch (_:Exception) {
-                                    return@withContext JSONObject().put("error","Invalid recording")
-                                }
-                                val p=voicePayload(chat,clip.seconds,target,ownNumber).put("once",once)
-                                val staged=Uploads.fresh(ctx,p)
-                                try {staged.writeBytes(clip.data);Uploads.queue(ctx,chat,p)}
-                                catch(e:Exception){staged.delete();throw e}
-                                JSONObject().put("queued",true)
-                            }
-                            if(response.optBoolean("queued")){discard();onSent()}
-                            else error="Couldn’t save recording. Record again."
-                        } catch (e:kotlinx.coroutines.TimeoutCancellationException) { error="Timed out. Check before retrying." }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { error = "Send unconfirmed. Check the chat before retrying." }
-                        finally { sending = false }
-                    }
-                }
-                    }
                     if(confirmOnce)AlertDialog(
                         onDismissRequest={confirmOnce=false},
                         title={Text("Send a listen-once voice note?")},
