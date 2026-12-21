@@ -279,6 +279,24 @@ class ExwaPrefs(private val context: Context) {
         }
     }
 
+    // Return the actual replaced wallpaper so the caller only removes a superseded copy.
+    internal suspend fun changeWallpaper(slot:Int,collection:String?,name:String):String {
+        require(slot==Accounts.slot)
+        var previous=""
+        context.storeFor(slot).edit { values->
+            if(collection==null){
+                previous=values[K.wallpaper].orEmpty()
+                values[K.wallpaper]=name
+            }else{
+                val obj=org.json.JSONObject(values[K.options] ?: "{}")
+                val key="|wall-$collection"
+                previous=obj.optString(key)
+                values[K.options]=obj.put(key,name).toString()
+            }
+        }
+        return previous
+    }
+
     suspend fun saveChatBackdrop(chat:String,name:String){
         require(chat.isNotBlank())
         context.dataStore.edit { values->

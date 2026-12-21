@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
@@ -17,7 +19,7 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 @Composable
-internal fun DocumentLibrary(chat:String,history:HistoryReader,options:ExwaPrefs.Options,close:()->Unit){
+internal fun DocumentLibrary(chat:String?,history:HistoryReader,options:ExwaPrefs.Options,close:()->Unit,access:HistoryReader.DocumentAccess?=null){
     var query by remember(chat){mutableStateOf("")}
     SettingsWindow(close){
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=16.dp)){
@@ -26,7 +28,7 @@ internal fun DocumentLibrary(chat:String,history:HistoryReader,options:ExwaPrefs
                 placeholder={Text("Search filenames and captions")},leadingIcon={Icon(Icons.Default.Search,null)},
                 trailingIcon={if(query.isNotEmpty())IconButton({query=""}){Icon(Icons.Default.Close,"Clear search")}},
                 shape=MaterialTheme.shapes.extraLarge)
-            key(chat,query){
+            key(chat,query,access){
                 val rows=remember{mutableStateListOf<HistoryReader.DocumentRow>()}
                 var next by remember{mutableStateOf<HistoryReader.DocumentRow?>(null)}
                 var retry by remember{mutableIntStateOf(0)}
@@ -37,7 +39,7 @@ internal fun DocumentLibrary(chat:String,history:HistoryReader,options:ExwaPrefs
                     busy=true;error=false
                     try{
                         if(next==null && query.isNotEmpty())delay(220)
-                        val page=history.documents(chat,query,next)
+                        val page=history.documents(chat,query,next,access)
                         rows.addAll(page)
                         more=page.size==40
                     }catch(e:CancellationException){throw e}
@@ -61,7 +63,7 @@ internal fun DocumentLibrary(chat:String,history:HistoryReader,options:ExwaPrefs
                             when{
                                 error->TextButton({retry++}){Text("Couldn’t read documents · Retry")}
                                 busy->CircularProgressIndicator()
-                                rows.isEmpty()->Text(if(query.isBlank())"No documents in this chat" else "No matching documents")
+                                rows.isEmpty()->Text(when { query.isNotBlank()->"No matching documents";chat==null->"No documents yet";else->"No documents in this chat" })
                                 more->LaunchedEffect(rows.size){next=rows.lastOrNull()}
                             }
                         }

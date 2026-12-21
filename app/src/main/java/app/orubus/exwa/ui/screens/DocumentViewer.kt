@@ -18,6 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,8 +35,13 @@ internal fun DocumentTile(title:String,details:String,file:File?,type:String,thu
                           busy:Boolean,failed:Boolean,action:String,tap:Modifier,ink:Color){
     val preview by produceState<Any?>(thumbnail,file,thumbnail,type){
         value=thumbnail
-        if(thumbnail==null && file!=null && type=="pdf")
-            value=withContext(Dispatchers.IO){runCatching{pdfPage(file,0,420)}.getOrNull()}
+        if(thumbnail==null && file!=null){
+            value=when{
+                type=="pdf"->withContext(Dispatchers.IO){runCatching{pdfPage(file,0,420)}.getOrNull()}
+                type in setOf("jpg","jpeg","png","gif","webp","avif","heif","heic","bmp")->file
+                else->null
+            }
+        }
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ink.copy(.08f)).then(tap)){
         preview?.let{coil.compose.AsyncImage(it,null,Modifier.fillMaxWidth().height(90.dp),
@@ -56,27 +62,22 @@ internal fun DocumentTile(title:String,details:String,file:File?,type:String,thu
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SheetImage(image:Any,ratio:Float?,label:String){
-    var scale by remember(image){mutableFloatStateOf(1f)}
-    var shift by remember(image){mutableStateOf(Offset.Zero)}
+private fun SheetImage(image:Any,ratio:Float?,label:String,zoom:DocumentZoom){
     BoxWithConstraints(Modifier.fillMaxWidth().then(if(ratio==null)Modifier.fillMaxHeight() else Modifier.aspectRatio(ratio))
         .clipToBounds().pointerInput(image){
             detectTapGestures(onDoubleTap={point->
-                scale=if(scale>1f)1f else 2f
-                shift=if(scale==1f)Offset.Zero else Offset(size.width*.5f,size.height*.5f)-point
+                if(zoom.scale>1f)zoom.update(1f)
+                else zoom.update(2f,Offset(.5f-point.x/size.width,.5f-point.y/size.height))
             })
         }){
-        val width=constraints.maxWidth.toFloat()
-        val height=constraints.maxHeight.toFloat()
-        val transform=rememberTransformableState{zoom,pan,_->
-            val next=(scale*zoom).coerceIn(1f,5f)
-            val limitX=width*(next-1)/2
-            val limitY=height*(next-1)/2
-            shift=Offset((shift.x+pan.x).coerceIn(-limitX,limitX),(shift.y+pan.y).coerceIn(-limitY,limitY))
-            scale=next
+        val width=constraints.maxWidth.coerceAtLeast(1).toFloat()
+        val height=constraints.maxHeight.coerceAtLeast(1).toFloat()
+        val transform=rememberTransformableState{factor,pan,_->
+            zoom.update(zoom.scale*factor,Offset(pan.x/width,pan.y/height))
         }
-        val modifier=Modifier.fillMaxSize().transformable(state=transform,canPan={scale>1f}).graphicsLayer{
-            scaleX=scale;scaleY=scale;translationX=shift.x;translationY=shift.y
+        val modifier=Modifier.fillMaxSize().transformable(state=transform,canPan={zoom.scale>1f}).graphicsLayer{
+            scaleX=zoom.scale;scaleY=zoom.scale
+            translationX=zoom.offset.x*size.width;translationY=zoom.offset.y*size.height
         }
         if(image is android.graphics.Bitmap)Image(image.asImageBitmap(),label,modifier)
         else coil.compose.SubcomposeAsyncImage(image,label,modifier,error={Text("Image preview unavailable")})
@@ -84,18 +85,18 @@ private fun SheetImage(image:Any,ratio:Float?,label:String){
 }
 
 @Composable
-private fun DocumentBody(content:DocumentPreview?,file:File,state:LazyListState,modifier:Modifier){
+private fun DocumentBody(content:DocumentPreview?,file:File,state:LazyListState,modifier:Modifier,zoom:DocumentZoom){
     Box(modifier,contentAlignment=Alignment.Center){
         when{
             content==null->CircularProgressIndicator()
-            content.picture->SheetImage(file,null,"Image attachment")
+            content.picture->SheetImage(file,null,"Image attachment",zoom)
             content.pages>0->LazyColumn(Modifier.fillMaxSize(),state,verticalArrangement=Arrangement.spacedBy(8.dp)){
                 items(content.pages){n->
                     val bitmap by produceState<android.graphics.Bitmap?>(null,file,n){
                         value=withContext(Dispatchers.IO){runCatching{pdfPage(file,n,2048)}.getOrNull()}
                     }
                     val page=bitmap
-                    if(page!=null) SheetImage(page,page.width.toFloat()/page.height,"Page "+(n+1))
+                    if(page!=null) SheetImage(page,page.width.toFloat()/page.height,"Page "+(n+1),zoom)
                     else Box(Modifier.fillMaxWidth().aspectRatio(.76f),contentAlignment=Alignment.Center){
                         var error by remember(file,n){mutableStateOf(false)}
                         LaunchedEffect(file,n){kotlinx.coroutines.delay(8000);error=true}
@@ -104,9 +105,12 @@ private fun DocumentBody(content:DocumentPreview?,file:File,state:LazyListState,
                 }
             }
             content.rows.isNotEmpty()->SelectionContainer {
-                LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),state){
+                LazyColumn(Modifier.fillMaxSize().documentPinch(zoom).padding(horizontal=20.dp),state){
                     if(content.note.isNotBlank())item{Text(content.note,Modifier.padding(vertical=10.dp),fontSize=13.sp)}
-                    items(content.rows){Text(it,style=MaterialTheme.typography.bodyLarge)}
+                    items(content.rows){
+                        Text(it,style=MaterialTheme.typography.bodyLarge,fontSize=(16f*zoom.scale).sp,
+                            lineHeight=(23f*zoom.scale).sp)
+                    }
                 }
             }
             else->Column(Modifier.padding(30.dp),horizontalAlignment=Alignment.CenterHorizontally){
@@ -130,21 +134,28 @@ internal fun DocumentContent(m:Message,file:File,options:ExwaPrefs.Options,title
                              save:()->Unit,close:()->Unit){
     if(!eligibleMedia(m))return
     val type=mediaSuffix(m)
+    val context=LocalContext.current
+    val canExport=options.on("export",default=true)
     val content by produceState<DocumentPreview?>(null,file,type){
+        value=null
         value=withContext(Dispatchers.IO){runCatching{documentPreview(file,type)}
             .getOrElse{DocumentPreview(note="This document is damaged, protected or unsupported.")}}
     }
     val state=rememberLazyListState()
-    var forward by remember{mutableStateOf(false)}
+    val reflow=content?.rows?.isNotEmpty()==true
+    val zoom=remember(file,reflow){DocumentZoom(reflow)}
+    var video by remember(file){mutableStateOf(false)}
+    var forward by remember(file){mutableStateOf(false)}
     val dark=MaterialTheme.colorScheme.surface.luminance()<.5f
     val liquid=LocalLiquidMode.current
     val ink=MaterialTheme.colorScheme.onSurface
     val surface=MaterialTheme.colorScheme.surfaceContainer
     var problem by remember(file){mutableStateOf<ClipProblem?>(null)}
+    val currentPage by remember(state){derivedStateOf{state.firstVisibleItemIndex+1}}
     val body:@Composable BoxScope.()->Unit={
         CompositionLocalProvider(LocalContentColor provides ink){
-            val base=if(dark)Color(0xff101924) else Color(0xffeff3f8)
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(surface,base,MaterialTheme.colorScheme.primary.copy(.13f).compositeOver(base)))))
+            val base=if(dark)Color(0xff19191b) else Color(0xfff6f6f6)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(base,if(liquid)lerp(base,ink,.045f) else surface,base))))
             Column(Modifier.fillMaxSize().safeDrawingPadding()){
                 val shape=RoundedCornerShape(26.dp)
                 Row(Modifier.padding(horizontal=10.dp,vertical=8.dp).fillMaxWidth()
@@ -154,17 +165,29 @@ internal fun DocumentContent(m:Message,file:File,options:ExwaPrefs.Options,title
                     Column(Modifier.weight(1f)){
                         Text(title,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                         val count=content?.pages?:0
-                        Text(if(count>0)"Page "+(state.firstVisibleItemIndex+1)+" of "+count else details,
+                        Text(if(count>0)"Page "+currentPage+" of "+count else details,
                             fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=ink.copy(.75f))
                     }
                     if(options.on("forward",default=true))IconButton({forward=true}){Icon(Icons.Default.Forward,"Forward")}
-                    if(options.on("export",default=true))IconButton(save){Icon(Icons.Default.Download,"Save to device")}
-                }
-                if(type in setOf("mp4","mp3","m4a","ogg","wav") && problem==null){
-                    Box(Modifier.weight(1f).fillMaxWidth()){
-                        InlineClip(file,false,{},{problem=it})
+                    if(canExport){
+                        IconButton(onClick={
+                            runCatching{
+                                val intent=documentIntent(context,m,file)
+                                context.startActivity(android.content.Intent.createChooser(intent,"Open with"))
+                            }.onFailure{context.notice("Couldn’t open this attachment. Try saving it first.")}
+                        }){ Icon(Icons.Default.OpenInNew,"Open with another app") }
+                        IconButton(save){Icon(Icons.Default.Download,"Save to device")}
                     }
-                }else DocumentBody(problem?.let{DocumentPreview(note=it.description)}?:content,file,state,Modifier.weight(1f).fillMaxWidth())
+                }
+                if(content?.playable==true && problem==null){
+                    Box(Modifier.weight(1f).fillMaxWidth().documentPinch(zoom)){
+                        InlineClip(file,false,{video=it>0f},{problem=it},zoom)
+                    }
+                }else DocumentBody(problem?.let{DocumentPreview(note=it.description)}?:content,file,state,
+                    Modifier.weight(1f).fillMaxWidth(),zoom)
+                if(problem==null && (reflow || content?.picture==true || (content?.pages?:0)>0 || video)){
+                    DocumentZoomBar(zoom,dark,Modifier.align(Alignment.CenterHorizontally))
+                }
             }
         }
     }

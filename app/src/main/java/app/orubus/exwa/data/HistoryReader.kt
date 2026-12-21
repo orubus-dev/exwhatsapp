@@ -606,10 +606,10 @@ class HistoryReader(private val context: Context, private val file: File = Accou
     suspend fun visibleFiles(o:ExwaPrefs.Options,hidden:Set<String>):Set<File> = read { db ->
         val files=mutableSetOf<File>()
         db.rawQuery("""SELECT chat_id,meta FROM messages WHERE view_once=0 AND deleted=0
-            AND kind IN ('image','video','audio','ptt','sticker','document') AND meta LIKE '%localPath%'""",null).use {c->
+            AND kind IN ('image','video','audio','ptt','sticker') AND meta LIKE '%localPath%'""",null).use {c->
             while(c.moveToNext()){
                 val chat=c.getString(0)
-                if(o.concealed(chat) || chat in hidden) continue
+                if(o.concealed(chat) || o.on("private",chat) || base(chat) in hidden || chat=="status@broadcast")continue
                 val path=runCatching {org.json.JSONObject(c.getString(1)).optString("localPath")}.getOrNull() ?: continue
                 app.orubus.exwa.ui.screens.localMedia(context,path)?.let {files.add(it)}
             }
@@ -649,10 +649,12 @@ class HistoryReader(private val context: Context, private val file: File = Accou
     }
 
     internal data class DocumentRow(val message:Message,val row:Long)
-    internal suspend fun documents(chat:String,term:String,older:DocumentRow?=null):List<DocumentRow> = read{db->
-        require(chat.isNotBlank() && chat!="status@broadcast")
+    internal data class DocumentAccess(val options:ExwaPrefs.Options,val hidden:Set<String>)
+    internal suspend fun documents(chat:String?,term:String,older:DocumentRow?=null,access:DocumentAccess?=null):List<DocumentRow> = read{db->
+        require(if(chat==null)access!=null else chat.isNotBlank() && chat!="status@broadcast")
         val needle=term.take(90).trim()
-        val args=mutableListOf(chat)
+        val args=mutableListOf<String>()
+        val where=if(chat==null)"chat_id<>'status@broadcast'" else {args+=chat;"chat_id=?"}
         val seek=if(older!=null){
             args+=older.message.ts.toString()
             args+=older.message.ts.toString()
@@ -660,15 +662,18 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             " AND (ts<? OR (ts=? AND rowid<?))"
         }else ""
         val result=ArrayList<DocumentRow>(40)
-        db.rawQuery("""SELECT rowid,id,from_me,ts,body,meta FROM messages
-            WHERE chat_id=? AND kind='document' AND deleted=0 AND view_once=0 $seek
+        db.rawQuery("""SELECT rowid,id,from_me,ts,body,meta,chat_id FROM messages
+            WHERE $where AND kind='document' AND deleted=0 AND view_once=0 $seek
             ORDER BY ts DESC,rowid DESC""",args.toTypedArray()).use{cursor->
             while(result.size<40 && cursor.moveToNext()){
+                val room=cursor.getString(6).orEmpty()
+                if(room.isBlank() || access!=null && (base(room) in access.hidden ||
+                    access.options.concealed(room) || access.options.on("private",room)))continue
                 val meta=cursor.getString(5).orEmpty()
                 val body=cursor.getString(4).orEmpty()
                 if(needle.isNotEmpty() && !body.contains(needle,true) &&
                     runCatching{org.json.JSONObject(meta).optString("fileName").contains(needle,true)}.getOrDefault(false)==false)continue
-                result.add(DocumentRow(Message(cursor.getString(1),chat,cursor.getInt(2)!=0,cursor.getLong(3),body,"document",meta=meta),cursor.getLong(0)))
+                result.add(DocumentRow(Message(cursor.getString(1),room,cursor.getInt(2)!=0,cursor.getLong(3),body,"document",meta=meta),cursor.getLong(0)))
             }
         }
         result

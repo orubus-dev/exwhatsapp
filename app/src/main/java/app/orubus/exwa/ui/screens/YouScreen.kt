@@ -1,5 +1,7 @@
 package app.orubus.exwa.ui.screens
 
+import app.orubus.exwa.glass.ExwaField as OutlinedTextField
+
 import app.orubus.exwa.glass.LiquidAlertDialog as AlertDialog
 
 import app.orubus.exwa.ui.theme.CollectionStyle
@@ -155,9 +157,29 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     val collection=LocalCollection.current
     val accentId=collection?.let {options?.get("accent-"+it.key).orEmpty().ifBlank{it.accent.id}} ?: originalAccent
     val wallpaper=collection?.let {options?.get("wall-"+it.key).orEmpty().ifBlank{"Default"}} ?: originalWall
-    fun changeWall(name:String){scope.launch{
-        if(collection==null)prefs.setWallpaper(name) else prefs.saveOption("wall-"+collection.key,name)
-    }}
+    val gallerySelected=GalleryWallpaper.isPhoto(wallpaper)
+    val wallpaperLabel=if(gallerySelected)"Gallery photo" else wallpaper
+    var importing by remember{mutableStateOf(false)}
+    fun setWall(name:String?,uri:android.net.Uri?){
+        if(importing)return
+        val slot=app.orubus.exwa.Accounts.slot
+        importing=true
+        scope.launch{
+            try{
+                val next=name ?: GalleryWallpaper.importPhoto(ctx,requireNotNull(uri),slot)
+                val old=prefs.changeWallpaper(slot,collection?.key,next)
+                if(old!=next)withContext(kotlinx.coroutines.Dispatchers.IO){
+                    GalleryWallpaper.file(ctx,old,slot)?.delete()
+                }
+            }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+            catch(_:Exception){ctx.notice("Couldn’t apply this wallpaper. Try another image.")}
+            finally{importing=false}
+        }
+    }
+    fun changeWall(name:String)=setWall(name,null)
+    val wallpaperPicker=androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ){uri-> if(uri!=null)setWall(null,uri) }
     val statusAlerts by prefs.statusAlerts.collectAsStateWithLifecycle(initialValue = false)
     val summary by prefs.syncSummary.collectAsStateWithLifecycle(initialValue = "")
     var totals by remember { mutableStateOf<app.orubus.exwa.data.HistoryReader.Totals?>(null) }
@@ -340,7 +362,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
             "Notes" to "notes","Reminders" to "reminders")
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal=16.dp)) {
             ExwaTopBar("Settings",onBack={searchSettings=false})
-            androidx.compose.material3.OutlinedTextField(term,{term=it.take(80)},singleLine=true,
+            OutlinedTextField(term,{term=it.take(80)},singleLine=true,
                 placeholder={Text("Search settings")},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp))
             val found=links.filter{it.first.contains(term.trim(),true)}
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -503,10 +525,17 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                                 scope.launch{prefs.option(composerKey,!right)}
                             }
                             app.orubus.exwa.features.OptionRow(prefs,"hideStatusBar","Immersive view","Swipe from an edge to reveal system controls.",true)
-                            CardRow(Icons.Filled.Wallpaper,"Chat wallpaper",wallpaper){expanded="wallpaper"}
+                            CardRow(Icons.Filled.Wallpaper,"Chat wallpaper",wallpaperLabel){expanded="wallpaper"}
                         }
                     }else InfoCard{
                 if (expanded == "wallpaper") {
+                    CardRow(Icons.Filled.PhotoLibrary,"Select from gallery",
+                        when{importing->"Applying…";gallerySelected->"Selected";else->"Choose a photo"}) {
+                        if(!importing)runCatching {
+                            wallpaperPicker.launch(androidx.activity.result.PickVisualMediaRequest(
+                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }.onFailure{ctx.notice("No photo picker available.")}
+                    }
                     CollectionGallery(wallpaper,true,::changeWall)
                     val savedTone=options?.get("wallTone")?.toIntOrNull()?.coerceIn(0,85) ?: 0
                     var tone by remember(savedTone){mutableStateOf(savedTone.toFloat())}
@@ -634,7 +663,7 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                 }
                 CardRow(Icons.Filled.AutoAwesome, "Orubus AI", "Voice, images and conversations") { featureOpen = "ai" }
                 Divider()
-                CardRow(Icons.Filled.Wallpaper, "Chat wallpaper", wallpaper, expanded == "wallpaper") {
+                CardRow(Icons.Filled.Wallpaper, "Chat wallpaper", wallpaperLabel, expanded == "wallpaper") {
                     expanded = if (expanded == "wallpaper") null else "wallpaper"
                 }
 

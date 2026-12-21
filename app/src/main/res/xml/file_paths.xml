@@ -8,4 +8,7 @@
     <files-path name="a2_exports" path="account2/exports/"/>
     <files-path name="a3_media" path="account3/media/"/>
     <files-path name="a3_exports" path="account3/exports/"/>
+    <cache-path name="preview" path="playback/" />
+    <cache-path name="a2_preview" path="a2_playback/" />
+    <cache-path name="a3_preview" path="a3_playback/" />
 </paths>
