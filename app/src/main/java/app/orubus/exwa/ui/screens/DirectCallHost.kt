@@ -669,7 +669,10 @@ internal fun CallPictures(showRemote:Boolean,showLocal:Boolean,content:@Composab
                     tween(if(motion)220 else 0),label="Swap call pictures")
                 val shape=RoundedCornerShape((24-6*fraction).dp)
                 val tile=Modifier.align(Alignment.BottomEnd).zIndex(if(small)1f else 0f)
-                    .offset(x=-inset*fraction,y=-inset*fraction)
+                    .offset {
+                        val delta=(-inset*fraction).roundToPx()
+                        androidx.compose.ui.unit.IntOffset(delta,delta)
+                    }
                     .size(width+(smallWidth-width)*fraction,height+(smallHeight-height)*fraction)
                     .clip(shape).background(Color(0xff12151a))
                     .then(if(small)Modifier.border(1.dp,Color.White.copy(alpha=.5f),shape) else Modifier)
