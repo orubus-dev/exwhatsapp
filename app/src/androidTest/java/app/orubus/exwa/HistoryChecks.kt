@@ -639,6 +639,24 @@ class HistoryChecks : Instrumentation() {
         val payload=JSONObject().put("to",room).put("text","Hello")
         try{
             Outbox(targetContext,name).use{queue->
+                val other="12025550126@s.whatsapp.net"
+                val second="12025550127@s.whatsapp.net"
+                queue.add(number,"messages.media",JSONObject().put("to",room))
+                queue.add(number,"messages.reply",payload)
+                queue.add(number,"messages.media",JSONObject().put("to",other))
+                queue.add(number,"messages.send",JSONObject().put("to",second).put("text","test"))
+                val upload=checkNotNull(queue.nextReady(number))
+                check(upload.method=="messages.media" && queue.change(upload,"sending"))
+                check(queue.nextReady("12025550125")==null)
+                val parallel=checkNotNull(queue.nextReady(number))
+                check(parallel.method=="messages.send" && queue.change(parallel,"sending"))
+                check(queue.nextReady(number)==null)
+                check(queue.remove(upload.copy(state="sending")))
+                check(queue.nextReady(number)?.method=="messages.reply")
+                check(queue.remove(parallel.copy(state="sending")))
+                check(queue.remove(queue.list(number,room).single()))
+                check(queue.remove(queue.list(number,other).single()))
+                out.putString("parallelChatOrder","passed")
                 queue.add(number,"messages.send",payload)
                 queue.add(number,"messages.reply",payload)
                 check(queue.next("12025550125")==null)
@@ -683,6 +701,19 @@ class HistoryChecks : Instrumentation() {
                 queue.recover()
                 check(queue.next(number)==null && queue.list(number,room).single().state=="unconfirmed")
                 check(queue.remove(next.copy(state="unconfirmed")))
+                for((reason,state) in listOf("Missing recipient key" to "devices",
+                    "Invalid group key" to "verify","Could not save sessions" to "write",
+                    "Account database damaged" to "damaged","Check storage space" to "storage",
+                    "Send unconfirmed" to "unconfirmed","Disconnected" to "unconfirmed")){
+                    queue.add(number,"messages.send",payload)
+                    val attempt=checkNotNull(queue.next(number))
+                    queue.dispatch(attempt){_,_->JSONObject().put("error",reason)}
+                    val retained=queue.list(number,room).single()
+                    check(retained.state==state && retained.payload==attempt.payload && queue.next(number)==null)
+                    check(queue.indicators(number)[room]==if(state=="unconfirmed")"Check send" else "Not sent")
+                    check(queue.remove(retained))
+                }
+                out.putString("sendFailureStages","passed")
                 queue.add(number,"messages.react",JSONObject().put("chatId",room).put("emoji","👍"))
                 check(queue.next(number)!!.preview().contains("👍"))
                 check(queue.remove(queue.next(number)!!))

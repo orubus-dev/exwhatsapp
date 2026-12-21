@@ -36,6 +36,8 @@ pub async fn run(shared: Arc<Shared>, listener: TcpListener) {
             .unwrap_or_default()
     );
     while let Ok((stream, _addr)) = listener.accept().await {
+        // Small IPC replies and message events must not wait for a pending TCP ACK.
+        let _ = stream.set_nodelay(true);
         let shared = Arc::clone(&shared);
         tokio::spawn(async move {
             let auth = |request: &Request, response| authorize(request, response, &shared.config.ipc_key);

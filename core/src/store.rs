@@ -52,7 +52,8 @@ impl Store {
     pub fn open(path: &str) -> Result<Self, rusqlite::Error> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // A successful commit must be durable before its associated network send.
+        conn.pragma_update(None, "synchronous", "FULL")?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS chats (
                 jid TEXT PRIMARY KEY,
@@ -774,6 +775,10 @@ impl Store {
     }
 
     pub(crate) fn save_sessions(&self, updates: &[(String,String)]) -> rusqlite::Result<()> {
+        self.save_pref_batch(updates)
+    }
+
+    pub(crate) fn save_pref_batch(&self, updates: &[(String,String)]) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for (key,value) in updates { self.save_pref(key,value)?; }
         tx.commit()
@@ -868,6 +873,25 @@ impl From<&MessageRow> for proto::WebMessageInfo {
 #[cfg(test)]
 mod history_regressions {
     use super::*;
+
+    #[test]
+    fn failed_batch_preserves_previous_sessions_and_cursor() {
+        let db = Store::open(":memory:").unwrap();
+        db.save_pref("session:existing", "old").unwrap();
+        db.save_pref("creds", "original").unwrap();
+        db.conn.execute_batch("CREATE TRIGGER fail_late BEFORE INSERT ON prefs
+            WHEN NEW.k='creds' BEGIN SELECT RAISE(ABORT,'test write failure'); END;").unwrap();
+        let updates = vec![("session:existing".into(), "new".into()),
+                           ("prekey:40".into(), "pending".into()),
+                           ("creds".into(), "changed".into())];
+        assert!(db.save_sessions(&updates).is_err());
+        assert_eq!(db.load_pref("session:existing").unwrap(), "old");
+        assert_eq!(db.load_pref("creds").unwrap(), "original");
+        assert!(db.load_pref("prekey:40").is_err());
+        db.conn.execute_batch("DROP TRIGGER fail_late").unwrap();
+        db.save_pref_batch(&updates).unwrap();
+        assert_eq!(db.load_pref("creds").unwrap(), "changed");
+    }
 
     #[test]
     fn replacement_is_atomic_and_retains_history_settings() {

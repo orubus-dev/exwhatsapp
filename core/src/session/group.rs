@@ -360,6 +360,7 @@ pub(super) async fn deliver_pending(
     change:Option<(&str,action::Action<'_>)>, audience:Option<Vec<String>>, expiration:u32, mentions:&[String]
 )->Result<serde_json::Value,String>{
     let task = async {
+        let prepare_start = std::time::Instant::now();
         let status = group == "status@broadcast";
         if status != audience.is_some() {return Err("Confirm audience".into());}
         if !status && !valid_member(group) && (!group.ends_with("@g.us") || db_of(shared).list_chat_row(group).is_none()) {
@@ -574,11 +575,12 @@ pub(super) async fn deliver_pending(
             reply,
         })
         .map_err(|_| "Disconnected")?;
+        let prepared = prepare_start.elapsed().as_millis();
         let ack = rx.await.map_err(|_| "Disconnected")??;
         if ack.attr("error").is_some() || ack.child("error").is_some() {
             return Err("Message rejected".into());
         }
-        info!("outgoing: acknowledged");
+        info!("outgoing: acknowledged prepare_ms={prepared} total_ms={}", prepare_start.elapsed().as_millis());
         if let Some((target_id, op)) = change {
             let channel=target.as_ref().map(|m|m.chat_id.as_str()).unwrap_or(group);
             let event = op.apply(&db_of(shared), channel, target_id, &author)?;
@@ -722,8 +724,16 @@ impl Plan {
             );
             payload.push(signed);
         }
-        db.save_sessions(&updates)
-            .map_err(|_| "Could not save group sessions")?;
+        db.save_sessions(&updates).map_err(|err| {
+            use rusqlite::ErrorCode;
+            let code = err.sqlite_error_code();
+            warn!("outgoing: local session commit failed before submission: {:?}", code);
+            match code {
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => "Account database damaged",
+                Some(ErrorCode::DiskFull) => "Check storage space",
+                _ => "Could not save sessions",
+            }
+        })?;
         let mut attrs = vec![
             ("id", self.id.as_str()),
             ("to", self.group.as_str()),

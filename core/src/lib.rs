@@ -210,7 +210,7 @@ pub fn start(cfg: EngineConfig) -> i32 {
     // open for a moment right after a process kill (WAL still held by the
     // dying instance) — that used to move the WHOLE session store aside,
     // erasing the credentials and auto-logging the user out on the next
-    // launch. Three spaced attempts now run before any recovery.
+    // launch. Retry briefly, then fail closed without touching the files.
     let db = {
         let mut opened = None;
         for attempt in 0..3 {
@@ -224,28 +224,14 @@ pub fn start(cfg: EngineConfig) -> i32 {
                     std::thread::sleep(std::time::Duration::from_millis(400 * (attempt as u64 + 1)));
                 }
                 Err(e) => {
-                    log::warn!("session store failed to open ({e}) — moving it aside");
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    let _ = std::fs::remove_file(format!("{}-wal", cfg.db_path));
-                    let _ = std::fs::remove_file(format!("{}-shm", cfg.db_path));
-                    let _ = std::fs::rename(&cfg.db_path, format!("{}.corrupt-{ts}", cfg.db_path));
-                    match store::Store::open(&cfg.db_path) {
-                        Ok(db) => {
-                            opened = Some(db);
-                            break;
-                        }
-                        Err(e2) => {
-                            log::error!("session store unrecoverable ({e2})");
-                            return -1;
-                        }
-                    }
+                    // Keep the database and its WAL together. Replacing a linked store
+                    // with a blank one loses recent messages and the account identity.
+                    log::error!("session store unavailable ({e}); left in place for recovery");
+                    return -1;
                 }
             }
         }
-        opened.expect("store opened or recovered")
+        opened.expect("store opened")
     };
     let privacy = db.load_privacy().ok().unwrap_or_default();
     let cfg_wa_version = cfg.wa_version;

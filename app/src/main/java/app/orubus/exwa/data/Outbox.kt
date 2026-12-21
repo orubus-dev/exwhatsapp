@@ -82,6 +82,18 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
         }finally{db.endTransaction()}
     }
     data class Job(val id:Long,val method:String,val payload:String,val state:String,val created:Long){
+        fun deliveryLabel():String=when(state){
+            "queued" -> "◷ Queued"
+            "sending" -> "Sending…"
+            "devices" -> "Not sent. Couldn’t reach the recipient’s devices."
+            "verify" -> "Not sent. Couldn’t verify a device."
+            "damaged" -> "Not sent. Account database damaged. Keep your app data and contact support."
+            "write" -> "Not sent. Couldn’t save sending state. Try again."
+            "storage" -> "Not sent. Check available storage."
+            "restricted" -> "Only group admins can send here."
+            "failed" -> "Not sent"
+            else -> "Check chat before retrying"
+        }
         fun preview():String {
             val p=JSONObject(payload)
             return when {
@@ -114,12 +126,23 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
                 // A short, normal handoff is already represented by the bubble clock.
                 if(age in 0L..999L && (state=="queued" || state=="sending"))continue
                 put(c.getString(0),when(state){
-                    "queued"->"Queued";"sending"->"Sending";"failed"->"Failed";else->"Check send"
+                    "queued"->"Queued";"sending"->"Sending";"failed","devices","verify","storage","damaged","write","restricted"->"Not sent";else->"Check send"
                 })
             }
         }
     }
     fun next(owner:String)=rows("state='queued' AND owner=?",arrayOf(owner),"ASC LIMIT 1").firstOrNull()
+    // Only the engine claims jobs. Preserve FIFO per conversation, reserve
+    // capacity for text, and allow at most one large upload at a time.
+    fun nextReady(owner:String)=rows("""
+        state='queued' AND owner=?
+        AND NOT EXISTS (SELECT 1 FROM jobs active
+            WHERE active.owner=jobs.owner AND active.chat=jobs.chat
+              AND (active.state='sending' OR (active.state='queued' AND active.id<jobs.id)))
+        AND (method!='messages.media' OR NOT EXISTS (SELECT 1 FROM jobs upload
+            WHERE upload.owner=jobs.owner AND upload.method='messages.media' AND upload.state='sending'))
+        """.trimIndent(),arrayOf(owner),"ASC LIMIT 1").firstOrNull()
+
     fun change(job:Job,to:String)=writableDatabase.update("jobs",ContentValues().apply{put("state",to)},
         "id=? AND state=?",arrayOf(job.id.toString(),job.state))==1
     fun remove(job:Job):Boolean {
@@ -135,6 +158,9 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
     fun recover(){writableDatabase.execSQL("UPDATE jobs SET state='unconfirmed' WHERE state='sending'")}
     suspend fun dispatch(job:Job,send:suspend(String,JSONObject)->JSONObject):Boolean{
         if(!change(job,"sending"))return true
+        return dispatchClaimed(job,send)
+    }
+    private suspend fun dispatchClaimed(job:Job,send:suspend(String,JSONObject)->JSONObject):Boolean{
         val claimed=job.copy(state="sending")
         val payload=runCatching{JSONObject(job.payload)}.getOrNull()
         if(payload==null){change(claimed,"failed");return true}
@@ -159,7 +185,16 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
             acknowledge(claimed,result.getJSONObject("result").getString("id"))
         }else change(claimed,when(result?.optString("error")){
             "Offline"->"queued"
-            "Schedule rejected","File changed","Check storage space","Message rejected","Invalid file","Missing file","Unsupported file","Unknown target","Media upload failed","Missing primary device","Not allowed to send to this group"->"failed"
+            // The core emits these before submission. A missing ACK, timeout
+            // or interrupted connection must stay unconfirmed and never replay.
+            "Missing recipient key","Incomplete device list","Missing primary device","Missing devices",
+            "Missing group keys","No recipients","Missing direct identity" -> "devices"
+            "Invalid group key","Group key verification failed","Invalid session","Invalid companion identity" -> "verify"
+            "Could not save group sessions","Could not save sessions" -> "write"
+            "Account database damaged" -> "damaged"
+            "Check storage space" -> "storage"
+            "Not allowed to send to this group" -> "restricted"
+            "Schedule rejected","File changed","Message rejected","Invalid file","Missing file","Unsupported file","Unknown target","Media upload failed"->"failed"
             else->"unconfirmed"
         })
         return result?.optString("error")!="Offline"
@@ -167,37 +202,52 @@ internal class Outbox(private val context:Context, dbName:String=Accounts.scoped
     suspend fun listenForSends(consume:suspend (Channel<Unit>)->Unit)=QueueSignal.CHAT.listen(context,consume)
     suspend fun runEngine()=withContext(Dispatchers.IO){
         recover()
-        listenForSends { wake->
+        listenForSends { wake-> coroutineScope {
+            val running=mutableListOf<kotlinx.coroutines.Job>()
+            val retryAfter=java.util.concurrent.atomic.AtomicLong()
             while(currentCoroutineContext().isActive){
-                var wait=1000L
+                running.removeAll { it.isCompleted }
+                val backoff=retryAfter.get()-android.os.SystemClock.elapsedRealtime()
+                var wait=if(backoff>0)backoff else 1000L
                 try {
-                    if(readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1",null).use{it.moveToFirst()}){
+                    if(backoff<=0 && running.size<3 &&
+                        readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1",null).use{it.moveToFirst()}){
                         val s=CoreBus.request("pair.status").getJSONObject("result")
                         if(s.optBoolean("registered") && s.optBoolean("connected") && !s.optBoolean("needsRepair")){
                             val number=s.optString("phone").substringBefore('@').substringBefore(':').substringBefore('.').filter{it.isDigit()}
-                            next(number)?.let{job->
-                                val advance=dispatch(job){method,payload->CoreBus.request(method,payload)}
-                                // Drain the next item immediately. Back off only for a real disconnect.
-                                wait=if(advance)0L else 3000L
+                            while(running.size<3 && retryAfter.get()<=android.os.SystemClock.elapsedRealtime()){
+                                val job=nextReady(number) ?: break
+                                // Claim before launching so a second lookup sees the active chat.
+                                if(!change(job,"sending"))break
+                                val worker=launch {
+                                    try {
+                                        if(!dispatchClaimed(job){method,payload->CoreBus.request(method,payload)}){
+                                            retryAfter.set(android.os.SystemClock.elapsedRealtime()+3000L)
+                                        }
+                                    } catch(e:Exception){
+                                        currentCoroutineContext().ensureActive()
+                                        // An exception after handoff is not proof of failure.
+                                        runCatching { change(job.copy(state="sending"),"unconfirmed") }
+                                    }
+                                }
+                                running.add(worker)
+                                worker.invokeOnCompletion { wake.trySend(Unit) }
                             }
                         }else wait=3000L
                     }
                 }catch(e:Exception){currentCoroutineContext().ensureActive();wait=3000L}
-                if(wait>0)withTimeoutOrNull(wait){wake.receive()}
+                withTimeoutOrNull(wait){wake.receive()}
             }
-        }
+        }}
     }
     companion object {
         fun notifyReady(ctx:Context)=QueueSignal.CHAT.notifyReady(ctx)
         fun file(ctx:Context,p:JSONObject):File?=p.optString("file").takeIf{it.matches(Regex("[a-f0-9]{32}"))}
             ?.let{Accounts.files(ctx).resolve("media/outbox/"+it)}
         suspend fun enqueue(ctx:Context,method:String,p:JSONObject,expectedOwner:String?=null)=withContext(Dispatchers.IO){
-            val prefs=ExwaPrefs(ctx)
-            check(prefs.linked.first())
-            val number=prefs.phone.first().substringBefore('@').substringBefore(':').filter{it.isDigit()}
+            val (number,ttl)=ExwaPrefs(ctx).sendSettings(p.optString("to"))
             if(expectedOwner!=null)check(Accounts.hash(number)==expectedOwner)
             if(method!="messages.react" && !p.optBoolean("once")){
-                val ttl=prefs.options.first().get("expiration",p.optString("to")).toIntOrNull()
                 if(ttl!=null)p.put("expiration",ttl)
             }
             Outbox(ctx).use{it.add(number,method,p)}.also{notifyReady(ctx)}

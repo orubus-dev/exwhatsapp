@@ -282,7 +282,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     // Wait only in the event reader, never in the send or render path.
                     if(event!=null && before.isNotEmpty() && event.kind=="text"){
                         for(ms in listOf(4L,8L,16L,32L,64L)){
-                            if(rows.none{it.state=="sending" && it.isPendingText()} ||
+                            if(saving!=null || rows.none{it.state=="sending" && it.isPendingText()} ||
                                 before.any{old->rows.none{it.id==old.id}})break
                             delay(ms)
                             rows=box.list(queueOwner,chatId)
@@ -905,9 +905,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             }else Column(Modifier.padding(top=4.dp).clip(RoundedCornerShape(16.dp))
                                 .background(accent.copy(alpha=.18f)).padding(horizontal=12.dp,vertical=5.dp)){
                                 key(job.id,job.payload){PendingContent(job,LocalPal.current.text)}
+                                Text(job.deliveryLabel(),modifier=Modifier.widthIn(max=260.dp),
+                                    fontSize=12.sp,lineHeight=16.sp,color=LocalPal.current.text)
                                 Row(verticalAlignment=Alignment.CenterVertically){
-                                    Text(when(job.state){"queued"->"◷ Queued";"sending"->"Sending…";"failed"->"Failed";else->"Check chat before retrying"},
-                                        fontSize=12.sp,color=LocalPal.current.text)
                                     if(job.state!="sending"){
                                         fun update(remove:Boolean){scope.launch{
                                             withContext(Dispatchers.IO){Outbox(ctx).use{if(remove)it.remove(job) else if(it.change(job,"queued"))Outbox.notifyReady(ctx)}}
@@ -1287,6 +1287,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                                 "Invalid group key", "Group key verification failed" ->
                                                     "Not sent. Couldn’t verify all devices. Your draft is saved."
                                                 "Not allowed to send to this group" -> "You can’t post in this group."
+                                                "Account database damaged" -> "Not sent. Account database damaged. Keep your app data and contact support."
+                                                "Could not save sessions" -> "Not sent. Couldn’t save sending state. Try again."
                                                 "Message rejected" -> "WhatsApp rejected the message."
                                                 else -> "Send unconfirmed. Check the chat before retrying."
                                             }

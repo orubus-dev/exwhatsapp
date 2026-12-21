@@ -1,4 +1,13 @@
-# EXWA 0.3.30 · Sonar development checklist
+# EXWA 0.3.31 · Delivery
+
+- [x] Preserve the database and write-ahead log on repeated startup errors.
+- [x] Commit the complete device registration batch and its cursor together. Test rollback on a failed write.
+- [x] Identify failures before submission separately from missing server acknowledgments. Keep uncertain messages for manual review.
+- [x] Allow up to three independent conversations to send concurrently with one media upload at a time. Preserve order within a chat.
+- [x] Check recovery on a separate copy before replacing a damaged store. Verify that the affected account receives server acknowledgments again.
+- [ ] Measure tap-to-acknowledgment latency across weak and strong connections with the same device and network conditions.
+
+## EXWA 0.3.30 · Sonar development checklist
 
 [Section 2–23 implementation and acceptance report](SONAR.md)
 

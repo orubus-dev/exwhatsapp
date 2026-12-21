@@ -135,7 +135,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
     headers.insert("User-Agent", HeaderValue::from_static(USER_AGENT));
     headers.insert("Cache-Control", HeaderValue::from_static("no-cache"));
     headers.insert("Pragma", HeaderValue::from_static("no-cache"));
-    let (ws, _resp) = tokio_tungstenite::connect_async(request)
+    let (ws, _resp) = tokio_tungstenite::connect_async_with_config(request, None, true)
         .await
         .map_err(|e| format!("connect: {e}"))?;
     info!("edge socket open");
@@ -1236,22 +1236,25 @@ async fn upload_prekeys(
     if start_id > 0x00ff_ffff - BATCH { return Err("Prekey ID limit".into()); }
     let identity_pub = creds.identity_public();
     let mut list = Vec::with_capacity(BATCH as usize);
-    {
-        // privates must survive — inbound pkmsgs decrypt against them
-        let db = shared.db.lock().unwrap();
-        for id in start_id..start_id + BATCH {
-            let pair = crypto::X25519Pair::generate();
-            let mut key = proto::Node::new("key", vec![]);
-            key.content = proto::NodeContent::Children(vec![
-                child_bytes("id", &be24(id)),
-                child_bytes("value", &pair.public),
-            ]);
-            list.push(key);
-            db.save_pref(&format!("prekey:{id}"), &hex::encode(pair.private)).map_err(|_| "Prekey storage")?;
-        }
+    // Commit the complete batch and cursor before advertising any of it.
+    // One transaction also avoids 100 separate syncs at every reconnect.
+    let mut updates = Vec::with_capacity(BATCH as usize + 2);
+    for id in start_id..start_id + BATCH {
+        let pair = crypto::X25519Pair::generate();
+        let mut key = proto::Node::new("key", vec![]);
+        key.content = proto::NodeContent::Children(vec![
+            child_bytes("id", &be24(id)),
+            child_bytes("value", &pair.public),
+        ]);
+        list.push(key);
+        updates.push((format!("prekey:{id}"), hex::encode(pair.private)));
     }
-    creds.next_prekey_id = start_id + BATCH;
-    save_creds(shared, creds);
+    let mut staged = creds.clone();
+    staged.next_prekey_id = start_id + BATCH;
+    updates.push(("prekey:signed".into(), staged.signed_prekey.private.clone()));
+    updates.push(("creds".into(), serde_json::to_string(&staged).map_err(|_| "Prekey storage")?));
+    db_of(shared).save_pref_batch(&updates).map_err(|_| "Prekey storage")?;
+    *creds = staged;
 
     let mut sk = proto::Node::new("skey", vec![]);
     sk.content = proto::NodeContent::Children(vec![
@@ -1259,10 +1262,6 @@ async fn upload_prekeys(
         child_bytes("value", &creds.signed_prekey_pair().public),
         child_bytes("signature", &hex::decode(&creds.signed_prekey.signature).unwrap_or_default()),
     ]);
-    {
-        let db = shared.db.lock().unwrap();
-        db.save_pref("prekey:signed", &creds.signed_prekey.private).ok();
-    }
 
     let mut reg_node = proto::Node::new("registration", vec![]);
     reg_node.content = proto::NodeContent::Bytes(be32(creds.registration_id));

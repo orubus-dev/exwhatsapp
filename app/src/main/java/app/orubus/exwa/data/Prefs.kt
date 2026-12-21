@@ -189,6 +189,14 @@ class ExwaPrefs(private val context: Context) {
         }
     }
 
+    // Read one consistent account + expiry snapshot for a send.
+    internal suspend fun sendSettings(chat:String):Pair<String,Int?> {
+        val data=safeData.first()
+        check(data[K.linked]==true)
+        val phone=data[K.phone].orEmpty().substringBefore('@').substringBefore(':').filter(Char::isDigit)
+        return phone to Options(data[K.options]?:"{}").get("expiration",chat).toIntOrNull()
+    }
+
     val linked: Flow<Boolean> = safeData.map { it[K.linked] ?: false }
     val phone: Flow<String> = safeData.map { it[K.phone] ?: "" }
     val accent: Flow<String> = safeData.map { it[K.accent] ?: "whatsapp" }
