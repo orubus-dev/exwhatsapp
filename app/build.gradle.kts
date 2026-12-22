@@ -13,8 +13,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "app.orubus.exwa.HistoryChecks"
         targetSdk = 35
-        versionCode = 73
-        versionName = "0.3.33"
+        versionCode = 74
+        versionName = "0.3.34"
         manifestPlaceholders["appLabel"] = "exwa"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -77,7 +77,7 @@ android {
 }
 
 dependencies {
-    implementation(files("libs/duckai-0.2.0-orubus.aar"))
+    implementation(files("libs/duckai-0.5.0-orubus.aar"))
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")

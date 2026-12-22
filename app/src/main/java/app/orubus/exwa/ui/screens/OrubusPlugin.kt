@@ -85,11 +85,15 @@ internal object OrubusPlugin {
     private var initialized=false
     private val scopeName get()="exwa"+Accounts.slot
 
+    private fun accountLane()=DuckAi.instance(scopeName) {
+        if (unlimited) unlimited=false
+    }
+
     suspend fun voice(activity:Activity):VoiceChat=withContext(Dispatchers.Main.immediate){
         check(!activity.isFinishing && !activity.isDestroyed && DuckProfile.ready)
-        if(!initialized){DuckAi.init(activity.applicationContext);initialized=true}
+        if(!initialized){DuckAi.init(activity.applicationContext) { unlimited=false };initialized=true}
         DuckAi.ensureSolver(activity)
-        DuckAi.voiceChat(DuckAi.instance(scopeName))
+        DuckAi.voiceChat(accountLane().session())
     }
 
     suspend fun ask(activity:Activity,task:AiTask,prompt:String,model:String,photo:ByteArray?,
@@ -98,11 +102,11 @@ internal object OrubusPlugin {
         require((task==AiTask.See)==(photo!=null))
         withContext(Dispatchers.Main.immediate){
             check(!activity.isFinishing && !activity.isDestroyed && DuckProfile.ready)
-            if(!initialized){DuckAi.init(activity.applicationContext);initialized=true}
+            if(!initialized){DuckAi.init(activity.applicationContext) { unlimited=false };initialized=true}
             DuckAi.ensureSolver(activity)
         }
         withContext(Dispatchers.IO){
-            val lane=DuckAi.instance(scopeName)
+            val lane=accountLane()
             // The chat picker also contains text-only models. Use the tested
             // delegation model for art independently of that preference.
             val selected=if(task==AiTask.Create)DuckModels.defaults.first()

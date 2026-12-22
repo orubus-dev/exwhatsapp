@@ -1792,8 +1792,8 @@ class HistoryChecks : Instrumentation() {
             check(!endedEarly)
             out.putString("voiceRoundTrip","passed")
             out.putString(if(readOnly)"voiceReadAloud" else "voiceWithContext","passed")
-        }catch(e:com.orubus.duckai.VoiceChat.Rejected){
-            out.putString("voiceHTTP",e.stage+" "+e.status+" "+e.category)
+        }catch(e:com.orubus.duckai.DuckEngine.DuckException){
+            out.putString("voiceHTTP",e.status.toString())
         }finally{stream.close()}
     }
 
@@ -1903,7 +1903,8 @@ class HistoryChecks : Instrumentation() {
                                 else->answer.image?.isNotEmpty()==true
                             }
                             out.putString(job.name,if(ok)"passed" else "unexpected response")
-                        }catch(e:Exception){out.putString(job.name,e.javaClass.simpleName+" at "+e.stackTrace.firstOrNull()?.let{it.fileName+"#"+it.lineNumber})}
+                        }catch(e:com.orubus.duckai.DuckEngine.DuckException){out.putString(job.name,"HTTP "+e.status)}
+                        catch(e:Exception){out.putString(job.name,e.javaClass.simpleName+" at "+e.stackTrace.firstOrNull()?.let{it.fileName+"#"+it.lineNumber})}
                     }
                 }
                 runOnMainSync{host.finish()}

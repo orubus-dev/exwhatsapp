@@ -1,0 +1,491 @@
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -1,4 +1,4 @@
+ plugins {
+-    id("com.android.library") version "8.5.2" apply false
+-    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
++    id("com.android.library") version "8.7.2" apply false
++    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+ }
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -1,7 +1,4 @@
+ pluginManagement {
+     repositories {
+-        maven("https://maven.aliyun.com/repository/gradle-plugin")
+-        maven("https://maven.aliyun.com/repository/google")
+-        maven("https://maven.aliyun.com/repository/public")
+         google()
+         mavenCentral()
+@@ -12,10 +9,9 @@
+     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+     repositories {
+-        maven("https://maven.aliyun.com/repository/google")
+-        maven("https://maven.aliyun.com/repository/public")
+         google()
+         mavenCentral()
++        maven(url = "https://jitpack.io")
+     }
+ }
+-rootProject.name = "duck-ai-plugin"
++rootProject.name = "orubus-sdk"
+ include(":duckai")
+--- a/duckai/build.gradle.kts
++++ b/duckai/build.gradle.kts
+@@ -7,5 +7,5 @@
+ android {
+     namespace = "com.orubus.duckai"
+-    compileSdk = 34
++    compileSdk = 35
+
+     defaultConfig {
+@@ -21,4 +21,5 @@
+         jvmTarget = "17"
+     }
++
+     testOptions {
+         unitTests.isReturnDefaultValues = true
+@@ -30,9 +31,10 @@
+     implementation("androidx.core:core-ktx:1.13.1")
+     // the REAL voice lane — duck.ai's own WebRTC voice endpoint
+-    implementation("io.getstream:stream-webrtc-android:1.3.10")
++    implementation("io.github.webrtc-sdk:android:150.7871.10")
+
+     testImplementation("junit:junit:4.13.2")
+     testImplementation("org.json:json:20240303")
+     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
++
+ }
+
+--- a/duckai/src/main/java/com/orubus/duckai/DuckEngine.kt
++++ b/duckai/src/main/java/com/orubus/duckai/DuckEngine.kt
+@@ -207,4 +207,5 @@
+      *  being flagged in sequence — 3 base tries plus two per door. */
+     private fun laneAttempts(): Int {
++        if (!unlimited) return 1
+         val p = pool
+         return if (unlimited && p != null && p.size > 0) 3 + p.size * 2 else 3
+@@ -307,5 +308,5 @@
+
+     private fun buildClient(url: String?): OkHttpClient {
+-        val b = OkHttpClient.Builder()
++        val b = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+             .connectTimeout(12, TimeUnit.SECONDS)
+             .readTimeout(75, TimeUnit.SECONDS)
+@@ -365,12 +366,6 @@
+     fun laneClient(): OkHttpClient = http
+
+-    /** The forged claimed-source this engine paints on every request — or
+-     *  null when the spoof layer is off. Swappable mid-flight. */
+-    @Volatile var spoof: DuckSpoofHeaders.Spoof? = spoofSeed?.let { DuckSpoofHeaders.forge(it) }
+-        private set
+-
+-    /** Roll a NEW claimed source mid-flight (fake IP rotation flavor) — the
+-     *  next turn paints the new address. */
+-    fun reSpoof() { if (spoofSeed != null) spoof = DuckSpoofHeaders.roll() }
++    // EXWA never changes the claimed source of requests.
++    fun reSpoof() = Unit
+
+     /** A pre-flavored request builder: UA/journey headers baked in. */
+@@ -386,5 +381,5 @@
+         header("sec-ch-ua-platform", secChUaPlatform)
+         header("accept-language", acceptLanguage)
+-        DuckSpoofHeaders.apply(this, spoof)
++
+         return this
+     }
+@@ -561,6 +556,6 @@
+                 val line = try { src.readUtf8Line() } catch (_: Exception) { null } ?: break
+                 val l = line.trim()
+-                if (!l.startsWith("data: ")) continue
+-                when (val ev = DuckSse.parse(l.substring(6))) {
++                if (!l.startsWith("data:")) continue
++                when (val ev = DuckSse.parse(l.substring(5).trimStart())) {
+                     is DuckSse.Event.Text -> {
+                         out.append(ev.text)
+@@ -653,5 +648,5 @@
+                 } catch (e: Exception) {
+                     last = e
+-                    if (e is DuckException && isFlag(e.status)) { // flagged AT THE MINT — rotate, come back as someone new
++                    if (unlimited && e is DuckException && isFlag(e.status)) { // flagged AT THE MINT — rotate, come back as someone new
+                         justRotated = true
+                         rotateEgress("mint ${e.status}")
+@@ -666,8 +661,9 @@
+                 return answer
+             } catch (e: DuckException) {
++                if (!unlimited) throw e
+                 last = e
+                 clearToken() // this token ran out — the next one gets minted
+                 if (e.status in 400..599) feAt = 0 // re-derive before the retry
+-                if (isFlag(e.status)) { // THE FLAG — hop doors, come back as someone new
++                if (unlimited && isFlag(e.status)) { // THE FLAG — hop doors, come back as someone new
+                     justRotated = true
+                     rotateEgress("lane ${e.status}")
+@@ -724,27 +720,11 @@
+                 http.newCall(req).execute().use { resp ->
+                     if (!resp.isSuccessful) throw DuckException(resp.code, "voice-ice-${resp.code}")
+-                    val j = JSONObject(resp.body?.string() ?: "{}")
+-                    val arr = j.optJSONArray("iceServers") ?: return emptyList()
+-                    val out = mutableListOf<VoiceIceServer>()
+-                    for (i in 0 until arr.length()) {
+-                        val e = arr.optJSONObject(i) ?: continue
+-                        val rawUrls = e.optJSONArray("urls")
+-                        val urls = mutableListOf<String>()
+-                        if (rawUrls != null) for (k in 0 until rawUrls.length()) {
+-                            val u = rawUrls.optString(k)
+-                            if (u.isNotBlank()) urls.add(u)
+-                        } else {
+-                            val u = e.optString("urls")
+-                            if (u.isNotBlank()) urls.add(u)
+-                        }
+-                        if (urls.isEmpty()) continue
+-                        out.add(VoiceIceServer(urls, e.optString("username").ifBlank { null }, e.optString("credential").ifBlank { null }))
+-                    }
+-                    return out
++                    return VoiceChat.parseRelays(resp.body?.string() ?: "{}")
+                 }
+             } catch (e: DuckException) {
++                if (!unlimited) throw e
+                 last = e
+                 clearToken()
+-                if (isFlag(e.status)) rotateEgress("voice-ice ${e.status}")
++                if (unlimited && isFlag(e.status)) rotateEgress("voice-ice ${e.status}")
+                 else if (e.status !in 400..499 && e.status != 0) throw e
+             } catch (e: IOException) {
+@@ -775,5 +755,5 @@
+             heldVoiceToken()
+         } catch (e: Exception) {
+-            if (e is DuckException && isFlag(e.status)) rotateEgress("voice ${e.status}")
++            if (unlimited && e is DuckException && isFlag(e.status)) rotateEgress("voice ${e.status}")
+             heldVoiceToken()
+         }
+@@ -816,7 +796,8 @@
+                         }
+                         resp.code == 403 || resp.code == 418 || resp.code == 429 || resp.code in 500..599 -> {
++                            if (!unlimited) throw DuckException(resp.code, "voice-session-${resp.code}")
+                             // sequence/challenge dice — hop the pool door when
+                             // flagged, roll the fingerprint, fresh token, again
+-                            if (isFlag(resp.code)) rotateEgress("voice ${resp.code}")
++                            if (unlimited && isFlag(resp.code)) rotateEgress("voice ${resp.code}")
+                             clearToken()
+                             t = mint()
+@@ -830,7 +811,8 @@
+                 throw e
+             } catch (e: DuckException) {
++                if (!unlimited) throw e
+                 if (e.status == 0 || e.status >= 500 || isFlag(e.status)) {
+                     last = e
+-                    if (isFlag(e.status)) rotateEgress("voice ${e.status}")
++                    if (unlimited && isFlag(e.status)) rotateEgress("voice ${e.status}")
+                     clearToken()
+                     t = mint()
+@@ -884,5 +866,5 @@
+                 } catch (e: Exception) {
+                     last = e
+-                    if (e is DuckException && isFlag(e.status)) rotateEgress("paint-mint ${e.status}")
++                    if (unlimited && e is DuckException && isFlag(e.status)) rotateEgress("paint-mint ${e.status}")
+                     null
+                 } ?: continue
+@@ -894,8 +876,9 @@
+                 return r
+             } catch (e: DuckException) {
++                if (!unlimited) throw e
+                 last = e
+                 clearToken()
+                 if (e.status in 400..599) feAt = 0
+-                if (isFlag(e.status)) rotateEgress("paint ${e.status}")
++                if (unlimited && isFlag(e.status)) rotateEgress("paint ${e.status}")
+                 val retryable = e.status == 418 || e.status in 400..499 || e.status == 0 ||
+                     e.message?.startsWith("no-challenge") == true || e.message == "duck-empty" ||
+@@ -965,6 +948,6 @@
+                 val line = try { src.readUtf8Line() } catch (_: Exception) { null } ?: break
+                 val l = line.trim()
+-                if (!l.startsWith("data: ")) continue
+-                when (val ev = DuckSse.parse(l.substring(6))) {
++                if (!l.startsWith("data:")) continue
++                when (val ev = DuckSse.parse(l.substring(5).trimStart())) {
+                     is DuckSse.Event.Text -> text += ev.text
+                     is DuckSse.Event.ImageDone -> {
+--- a/duckai/src/main/java/com/orubus/duckai/VoiceChat.kt
++++ b/duckai/src/main/java/com/orubus/duckai/VoiceChat.kt
+@@ -108,20 +108,67 @@
+     }
+
+-    private fun error(msg: String) {
+-        try { onError?.invoke(msg) } catch (_: Exception) {}
+-        main.post { setState(State.ENDED) }
+-        hangUp()
+-    }
+-
+-    // ---------- the call ----------
+-
+-    /** Open the voice lane: ice-servers → offer → session → connect. */
++    companion object {
++        const val CHANNEL = "duckai-voice-session"
++        fun parseRelays(body: String): List<DuckEngine.VoiceIceServer> {
++            val servers = JSONObject(body).getJSONArray("iceServers")
++            return (0 until minOf(servers.length(), 16)).mapNotNull { i ->
++                val item = servers.getJSONObject(i)
++                val raw = item.optJSONArray("urls") ?: JSONArray().put(item.optString("urls"))
++                val urls = (0 until minOf(raw.length(),16)).map { raw.optString(it) }
++                    .filter { it.startsWith("turn:") || it.startsWith("turns:") }
++                if (urls.isEmpty()) null else DuckEngine.VoiceIceServer(urls, item.optString("username"), item.optString("credential"))
++            }.also { require(it.isNotEmpty()) { "No voice relay available" } }
++        }
++    }
++
++    // Host controls audio routing and persistence. Use a fresh session per call
++    // and only send context explicitly selected in the current conversation.
++    var onEvent: ((String) -> Unit)? = null
++    var onNetwork: ((Boolean) -> Unit)? = null
++    var acceptAnswer: (String) -> Boolean = { true }
++    var contextOverride: JSONObject? = null
++    var hostManaged = false
++    var capture = true
++    var playout = true
++    var muted = false
++        set(value) {
++            field = value
++            mic?.setEnabled(capture && !value)
++        }
++    var failure: Exception? = null
++        private set
++    private var mic: AudioTrack? = null
++    private var audioSource: AudioSource? = null
++    private var control: DataChannel? = null
++
++    fun sendEvent(json: String): Boolean = !ended.get() && control?.send(
++        DataChannel.Buffer(java.nio.ByteBuffer.wrap(json.toByteArray()), false)) == true
++
++    fun energy(receive: (Double) -> Unit) {
++        val pc = pcRef.get() ?: return receive(0.0)
++        pc.getStats(org.webrtc.RTCStatsCollectorCallback { report ->
++            receive(report.statsMap.values.filter { it.type == "inbound-rtp" && it.members["kind"] == "audio" }
++                .sumOf { (it.members["totalAudioEnergy"] as? Number)?.toDouble() ?: 0.0 })
++        })
++    }
++
++    private fun error(msg: String, cause: Exception? = null) {
++        main.post {
++            if (!ended.get()) {
++                failure = cause ?: IllegalStateException(msg)
++                try { onError?.invoke(msg) } finally { stop() }
++            }
++        }
++    }
++
++    // Signal over HTTP on workers. Serialize all native ownership changes and
++    // disposal on the main thread, never inside a WebRTC observer.
+     @SuppressLint("MissingPermission")
+     fun start() {
+-        if (ended.get() || pcRef.get() != null) return
+-        if (ContextCompat.checkSelfPermission(androidContext, Manifest.permission.RECORD_AUDIO)
+-            != PackageManager.PERMISSION_GRANTED
+-        ) {
+-            error("grant the microphone permission — the voice lane needs the mic")
++        check(android.os.Looper.myLooper() == main.looper)
++        if (ended.get() || state != State.IDLE) return
++        if (capture && ContextCompat.checkSelfPermission(androidContext, Manifest.permission.RECORD_AUDIO)
++            != PackageManager.PERMISSION_GRANTED) {
++            error("Microphone permission required")
+             return
+         }
+@@ -129,65 +176,69 @@
+         Thread {
+             try {
+-                val engine = session.lane.engine()
+-                val ice = engine.voiceIceServers()
+-                if (ice.isEmpty()) throw DuckEngine.DuckException(0, "voice-no-ice")
+-                if (ended.get()) return@Thread
+-
+-                val factory = buildFactory()
+-                factoryRef.set(factory)
+-                val pc = buildPeer(factory, ice)
+-                pcRef.set(pc)
+-
+-                // mic out — the same capture profile duck.ai's own client uses
+-                val constraints = MediaConstraints().apply {
+-                    mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+-                    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+-                    mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
+-                }
+-                val source: AudioSource = factory.createAudioSource(constraints)
+-                val mic: AudioTrack = factory.createAudioTrack("duckai-mic", source)
+-                pc.addTrack(mic, listOf("duckai-voice-stream"))
+-
+-                // the control channel duck.ai names exactly this
+-                pc.createDataChannel("duckai-voice-session", DataChannel.Init())
+-                routeSpeaker(true)
+-
+-                pc.createOffer(object : SdpObserver {
+-                    override fun onCreateSuccess(desc: SessionDescription) {
+-                        if (ended.get()) return
+-                        pc.setLocalDescription(object : SdpObserver {
+-                            override fun onCreateSuccess(p0: SessionDescription?) {}
+-                            override fun onSetSuccess() { exchange(pc, desc.description) }
+-                            override fun onCreateFailure(p0: String?) { error("offer fail: $p0") }
+-                            override fun onSetFailure(p0: String?) { error("local sdp fail: $p0") }
+-                        }, desc)
+-                    }
+-                    override fun onSetSuccess() {}
+-                    override fun onCreateFailure(f: String?) { error("offer fail: $f") }
+-                    override fun onSetFailure(f: String?) {}
+-                }, MediaConstraints())
+-            } catch (e: Exception) {
+-                if (!ended.get()) error(humanError(e))
+-            }
++                val ice = session.lane.engine().voiceIceServers()
++                main.post {
++                    if (!ended.get()) try { open(ice) }
++                    catch (e: Exception) { error("Voice setup failed", e) }
++                    catch (_: LinkageError) { error("Voice unavailable") }
++                }
++            } catch (e: Exception) { error("Voice relay unavailable", e) }
+         }.apply { name = "duck-voice-connect" }.start()
+     }
+
+-    /** Hang up: mic down, speaker down, everything disposed. */
++    private fun open(ice: List<DuckEngine.VoiceIceServer>) {
++        val factory = buildFactory()
++        factoryRef.set(factory)
++        val pc = buildPeer(factory, ice)
++        pcRef.set(pc)
++        if (!capture) pc.setAudioRecording(false)
++        if (!playout) pc.setAudioPlayout(false)
++        val constraints = MediaConstraints().apply {
++            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
++            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
++            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
++        }
++        val source = factory.createAudioSource(constraints)
++        audioSource = source
++        val track = factory.createAudioTrack("duckai-mic", source)
++        mic = track
++        track.setEnabled(capture && !muted)
++        pc.addTrack(track, listOf("duckai-voice-stream"))
++        control = requireNotNull(pc.createDataChannel(CHANNEL, DataChannel.Init())).also { wire(it) }
++        if (!hostManaged) routeSpeaker(true)
++        pc.createOffer(object : SdpObserver {
++            override fun onCreateSuccess(desc: SessionDescription) {
++                main.post {
++                    if (ended.get()) return@post
++                    pc.setLocalDescription(object : SdpObserver {
++                        override fun onCreateSuccess(p0: SessionDescription?) {}
++                        override fun onSetSuccess() { if (!ended.get()) exchange(pc, desc.description) }
++                        override fun onCreateFailure(p0: String?) { error("Offer failed") }
++                        override fun onSetFailure(p0: String?) { error("Local SDP failed") }
++                    }, desc)
++                }
++            }
++            override fun onSetSuccess() {}
++            override fun onCreateFailure(f: String?) { error("Offer failed") }
++            override fun onSetFailure(f: String?) { error("Local SDP failed") }
++        }, MediaConstraints())
++    }
++
+     fun stop() {
+-        if (ended.compareAndSet(false, true)) {
+-            hangUp()
+-        }
+-    }
+-
+-    private fun hangUp() {
+-        try { flushPendingTurn() } catch (_: Exception) {}
+-        try { pcRef.getAndSet(null)?.close() } catch (_: Exception) {}
+-        try { factoryRef.getAndSet(null)?.dispose() } catch (_: Exception) {}
+-        try { admRef.getAndSet(null)?.release() } catch (_: Exception) {}
+-        try { routeSpeaker(false) } catch (_: Exception) {}
+-        main.post { if (state != State.ENDED) setState(State.ENDED) }
+-    }
+-
+-    // ---------- the lane machinery ----------
++        if (android.os.Looper.myLooper() != main.looper) { main.post { stop() }; return }
++        if (!ended.compareAndSet(false, true)) return
++        if (!hostManaged) runCatching { flushPendingTurn() }
++        runCatching { mic?.setEnabled(false) }
++        control?.let { runCatching { it.unregisterObserver() }; runCatching { it.dispose() } }
++        control = null
++        pcRef.getAndSet(null)?.let { runCatching { it.dispose() } }
++        runCatching { mic?.dispose() }
++        mic = null
++        runCatching { audioSource?.dispose() }
++        audioSource = null
++        runCatching { factoryRef.getAndSet(null)?.dispose() }
++        runCatching { admRef.getAndSet(null)?.release() }
++        if (!hostManaged) runCatching { routeSpeaker(false) }
++        setState(State.ENDED)
++    }
+
+     private fun buildFactory(): PeerConnectionFactory {
+@@ -230,6 +281,11 @@
+             override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
+             override fun onConnectionChange(s: PeerConnection.PeerConnectionState?) {
+-                if (s == PeerConnection.PeerConnectionState.CONNECTED && !ended.get()) {
+-                    main.post { setState(State.ACTIVE) }
++                main.post {
++                    if (!ended.get()) when (s) {
++                        PeerConnection.PeerConnectionState.DISCONNECTED -> onNetwork?.invoke(false)
++                        PeerConnection.PeerConnectionState.CONNECTED -> onNetwork?.invoke(true)
++                        PeerConnection.PeerConnectionState.FAILED, PeerConnection.PeerConnectionState.CLOSED -> stop()
++                        else -> Unit
++                    }
+                 }
+             }
+@@ -240,5 +296,5 @@
+             override fun onAddStream(p0: org.webrtc.MediaStream?) {}
+             override fun onRemoveStream(p0: org.webrtc.MediaStream?) {}
+-            override fun onDataChannel(dc: DataChannel?) { dc?.let { wire(it) } }
++            override fun onDataChannel(dc: DataChannel?) { /* the locally created control channel is authoritative */ }
+             override fun onRenegotiationNeeded() {}
+         }) ?: throw DuckEngine.DuckException(0, "voice-pc-null")
+@@ -250,6 +306,9 @@
+             try {
+                 val engine = session.lane.engine()
+-                val answer = engine.voiceSession(offerSdp, voiceId, voiceContextOrNull())
+-                if (ended.get()) return@Thread
++                require(offerSdp.lineSequence().none { it.startsWith("a=candidate:") && " typ relay" !in it })
++                val answer = engine.voiceSession(offerSdp, voiceId, if (hostManaged) contextOverride else voiceContextOrNull())
++                require(answer.startsWith("v=0") && "a=fingerprint:" in answer && acceptAnswer(answer))
++                main.post {
++                if (ended.get()) return@post
+                 pc.setRemoteDescription(object : SdpObserver {
+                     override fun onCreateSuccess(p0: SessionDescription?) {}
+@@ -258,6 +317,7 @@
+                     override fun onSetFailure(f: String?) { error("answer sdp fail: $f") }
+                 }, SessionDescription(SessionDescription.Type.ANSWER, answer))
++                }
+             } catch (e: Exception) {
+-                if (!ended.get()) error(humanError(e))
++                if (!ended.get()) error(humanError(e), e)
+             }
+         }.apply { name = "duck-voice-exchange" }.start()
+@@ -304,8 +364,12 @@
+             override fun onBufferedAmountChange(p0: Long) {}
+             override fun onStateChange() {
+-                if (dc.state() == DataChannel.State.OPEN && !ended.get()) {
+-                    main.post { if (state != State.ENDED) setState(State.ACTIVE) }
+-                }
+-                if (dc.state() == DataChannel.State.CLOSED) hangUp()
++                main.post {
++                    if (ended.get()) return@post
++                    when (dc.state()) {
++                        DataChannel.State.OPEN -> setState(State.ACTIVE)
++                        DataChannel.State.CLOSED -> stop()
++                        else -> Unit
++                    }
++                }
+             }
+             override fun onMessage(buffer: DataChannel.Buffer) {
+@@ -313,5 +377,11 @@
+                 val data = ByteArray(buffer.data.remaining())
+                 buffer.data.get(data)
+-                handleEvent(String(data, Charsets.UTF_8))
++                val raw = String(data, Charsets.UTF_8)
++                main.post {
++                    if (!ended.get()) {
++                        onEvent?.invoke(raw)
++                        if (!hostManaged) handleEvent(raw)
++                    }
++                }
+             }
+         })

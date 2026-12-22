@@ -28,7 +28,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import app.orubus.exwa.exwaActivity
 import app.orubus.exwa.features.LocalMotion
 import app.orubus.exwa.ui.theme.LocalPal
-import com.orubus.duckai.VoiceChat
+import com.orubus.duckai.DuckEngine
 import kotlinx.coroutines.*
 
 @Suppress("DEPRECATION")
@@ -80,6 +80,9 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
     val scope=rememberCoroutineScope()
     val complete by rememberUpdatedState(exchange)
     var phase by remember{mutableStateOf(LivePhase.Ready)}
+    val slot=app.orubus.exwa.Accounts.slot
+    val voices=remember(slot){context.getSharedPreferences("orubus-voice-$slot",android.content.Context.MODE_PRIVATE)}
+    var persona by remember(slot){mutableIntStateOf(voices.getInt("persona",1).coerceIn(1,4))}
     var share by remember{mutableStateOf(false)}
     var muted by remember{mutableStateOf(false)}
     var loud by remember{mutableStateOf(false)}
@@ -161,7 +164,7 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
                 val sink=LiveOutput(audio){if(ticket==epoch)end("Audio interrupted. Tap to reconnect.")}
                 output=sink
                 loud=try{sink.start()}catch(_:Exception){end("Audio is in use. Finish the other call first.");return@launch}
-                withTimeout(55000){session.connect(readReply,history.takeIf{share})}
+                withTimeout(55000){session.connect(readReply,history.takeIf{share},persona)}
                 var last=0.0
                 var disconnected=0
                 while(isActive && ticket==epoch){
@@ -174,7 +177,7 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
                 }
             }catch(_:TimeoutCancellationException){if(ticket==epoch)end("Voice timed out. Tap to reconnect.")}
             catch(e:CancellationException){throw e}
-            catch(e:VoiceChat.Rejected){
+            catch(e:DuckEngine.DuckException){
                 if(ticket==epoch)end(when(e.status){
                     401,403,418->"The voice service declined this session. No audio was sent."
                     429->"Voice usage limit reached. Try again later."
@@ -241,6 +244,15 @@ internal fun OrubusVoice(exit:()->Unit,readReply:String?=null,history:org.json.J
                 else->transcript
             }},
                 Modifier.padding(16.dp),color=palette.textDim,textAlign=TextAlign.Center)
+        }
+        if(!active && reader==null){
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally)){
+                for(index in 1..4) FilterChip(selected=index==persona,onClick={
+                    persona=index
+                    voices.edit().putInt("persona",index).apply()
+                },label={Text("Voice $index")})
+            }
         }
         if(!active && readReply==null && history!=null){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
