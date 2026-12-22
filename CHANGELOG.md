@@ -5,6 +5,11 @@ each tag produces is signed and pinned by sha256 in `site/ota/latest.json`.
 Patches (bug fixes only) add a fourth number — see the Versioning section in
 CONTRIBUTING.md.
 
+## 0.3.34 — Resonance
+
+- Integrate the Duck AI 0.5.0 Android SDK and its live WebRTC voice mode, with per-account voice selection.
+- Include the playback, call controls, messaging and Status changes since Sonar. See [release notes](RELEASE.md).
+
 ## 0.3.24.1 — Opaline
 
 - Wake the Status queue on enqueue, manual retry and reconnect. Retain privacy and account checks.

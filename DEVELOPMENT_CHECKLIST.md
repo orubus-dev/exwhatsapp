@@ -1,3 +1,13 @@
+# EXWA 0.3.34 · Build 74 · Resonance
+
+- [x] Replace both old 0.2.0 archives and the separately compiled event parser with one Android SDK built from Duck AI v0.5.0, commit `83c5bc5`. See [integration details](third_party/duck-ai/README.md).
+- [x] Use the plugin's actual VoiceChat lifecycle, WebRTC media, data channel and per-account voice selection. Keep conversation history opt-in. Read Aloud runs with recording disabled.
+- [x] Pass 82 selected SDK tests, compile EXWA and the isolated fixture, and run Android lint with 0 errors and 54 warnings.
+- [x] Check the live provider on the API 36 emulator with synthetic inputs. After an initial service failure, a retest passed text, image generation, vision, voice channel, incoming audio energy, voice with context and a separate read-aloud run. No personal media or microphone input was used.
+- [ ] Repeat with the Samsung microphone and speaker. Confirmation on older builds does not verify this SDK.
+- [x] Pass silent peer audio negotiation and synthetic video RTP in a dedicated run.
+- [ ] Recheck full emulator loopback. With host audio disabled, the general fixture returned 179 passes and timed out waiting for the separate peer call test. Its synthetic 4K camera path was unavailable.
+
 # EXWA Lab 0.3.33 · Build 73
 
 This combined build keeps version code 73 at the user's request. Identify the combined Lab APK by SHA-256 `cfc21e7a2fb253102371851e3f1b2a7fdca512ddb9b2fb708164e4bf97582991`.
