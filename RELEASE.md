@@ -1,6 +1,6 @@
-# EXWA 0.3.35 — Lifeline
+# EXWA 0.3.36 — Lifeline
 
-Update the package already installed on your phone. Use exwa-0.3.35.apk for app.orubus.exwa and exwa2-0.3.35.apk for app.orubus.whatsapp. Keep EXWA installed and allow extra time and free space for the first start of each account.
+Update the package already installed on your phone. Use exwa-0.3.36.apk for app.orubus.exwa and exwa2-0.3.36.apk for app.orubus.whatsapp. Keep EXWA installed and allow extra time and free space for the first start of each account.
 
 - SQLite 3.55.0 and separate notification reads reduce exposure to database locking problems.
 - First start checks a copy of the prior database, including pending transactions. If damaged, EXWA tries to rebuild readable records with fresh indexes. It retains the originals in private storage. Unreadable data may be lost.
