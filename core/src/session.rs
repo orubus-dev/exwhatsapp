@@ -3876,6 +3876,45 @@ mod relay_handoff_tests {
             "Historic message from WhatsApp"
         );
         drop(db);
+
+        // A recents transfer can arrive newest first, on another identifier
+        // for an existing thread, and overlap both the initial sync and itself.
+        use std::io::Write;
+        let phone="2348012345678@s.whatsapp.net";
+        let owner=history_owner(&shared).unwrap();
+        let mut latest=historical_wmi.clone();
+        latest.message_timestamp=Some(1_700_007_200);
+        latest.key.as_mut().unwrap().id=Some("RECENT-2".into());
+        latest.message.as_mut().unwrap().conversation=Some("New on the primary".into());
+        let batch=proto::HistorySync {
+            sync_type:Some(9),
+            conversations:vec![proto::HistorySyncConversation {
+                id:Some("1234@lid".into()),
+                pn_jid:Some(phone.into()),
+                messages:[latest,historical_wmi].into_iter().map(|message|
+                    proto::HistorySyncMsg{message:Some(message),..Default::default()}).collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut zip=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::fast());
+        zip.write_all(&batch.encode_to_vec()).unwrap();
+        let note=proto::HistorySyncNotification{
+            initial_hist_bootstrap_inline_payload:Some(zip.finish().unwrap()),sync_type:Some(9),
+            ..Default::default()
+        };
+        assert!(rt.block_on(process_history(shared.clone(),"wrong",&note)).is_err());
+        assert!(db_of(&shared).message_by_id("RECENT-2").unwrap().is_none());
+        for _ in 0..2 {
+            rt.block_on(process_history(shared.clone(),&owner,&note)).unwrap();
+        }
+        let db=db_of(&shared);
+        assert!(db.list_chat_row("1234@lid").is_none());
+        let chat=db.list_chat_row(phone).unwrap();
+        assert_eq!(chat.ts,1_700_007_200_000);
+        assert_eq!(chat.last_message,"New on the primary");
+        assert_eq!(db.recent_messages(phone,20).unwrap().len(),2);
+        drop(db);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
