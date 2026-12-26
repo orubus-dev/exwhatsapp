@@ -6,12 +6,12 @@ import android.net.Uri
 import android.media.MediaMetadataRetriever as Retriever
 import android.os.Build
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.*
 import androidx.media3.transformer.*
 import app.orubus.exwa.data.Uploads
 import app.orubus.exwa.features.UploadEncoding
+import app.orubus.exwa.features.exportUpload
 import app.orubus.exwa.features.usesSoftwareVideo
 import java.io.File
 import kotlin.math.*
@@ -213,31 +213,7 @@ internal suspend fun renderMovie(ctx:Context,uri:Uri,video:Boolean,edit:UploadEd
                 .setRemoveVideo(true).build()
             sequences+=EditedMediaItemSequence.Builder(audio).setIsLooping(true).build()
         }
-        val composition=Composition.Builder(sequences).apply{if(software)setTransmuxVideo(true)}.build()
-        withContext(Dispatchers.Main){
-            val result=CompletableDeferred<Unit>()
-            val engine=Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .apply{if(!software)setEncoderFactory(settings.encoder(ctx))}
-                .addListener(object:Transformer.Listener{
-                    override fun onCompleted(composition:Composition,exportResult:ExportResult){
-                        if(exportResult.videoFrameCount>0)result.complete(Unit) else result.completeExceptionally(IllegalStateException("No video frames"))
-                    }
-                    override fun onError(composition:Composition,exportResult:ExportResult,exportException:ExportException){
-                        result.completeExceptionally(exportException)
-                    }
-                }).build()
-            try{
-                engine.start(composition,dest.path)
-                val holder=ProgressHolder()
-                withTimeout(900000){
-                    while(!result.isCompleted){
-                        if(engine.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE)progress(holder.progress)
-                        delay(250)
-                    }
-                    result.await()
-                }
-            }finally{if(!result.isCompleted)engine.cancel()}
-        }
+        exportUpload(ctx,uri,dest,sequences,settings,progress,alreadyEncoded=software,video=video)
         check(dest.length()>0)
     }finally{overlay?.recycle();still?.delete();softFile?.delete()}
 }

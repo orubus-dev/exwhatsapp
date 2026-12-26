@@ -26,7 +26,9 @@ internal object VideoUpload {
             val formats=(0 until extractor.trackCount).map(extractor::getTrackFormat)
             val video=formats.first{it.getString(MediaFormat.KEY_MIME)?.startsWith("video/")==true}
             val audio=formats.filter{it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true}
-            val compatible=video.getString(MediaFormat.KEY_MIME)==MediaFormat.MIMETYPE_VIDEO_AVC &&
+            val transfer=if(video.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) video.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else null
+            val hdr=transfer==MediaFormat.COLOR_TRANSFER_HLG || transfer==MediaFormat.COLOR_TRANSFER_ST2084
+            val compatible=!hdr && video.getString(MediaFormat.KEY_MIME)==MediaFormat.MIMETYPE_VIDEO_AVC &&
                 audio.all{it.getString(MediaFormat.KEY_MIME)==MediaFormat.MIMETYPE_AUDIO_AAC} &&
                 maxOf(video.getInteger(MediaFormat.KEY_WIDTH),video.getInteger(MediaFormat.KEY_HEIGHT))<=1920 &&
                 (!video.containsKey(MediaFormat.KEY_PROFILE) || video.getInteger(MediaFormat.KEY_PROFILE) in setOf(1,2,4,8,65536,524288))
@@ -93,9 +95,14 @@ internal object VideoUpload {
     }
 
     private suspend fun describe(file:File,p:JSONObject,input:Tracks,output:Tracks){
-        require(output.compatible && (!input.sound || output.sound) &&
-            kotlin.math.abs(input.duration-output.duration)<=maxOf(1000L,input.duration/100)){
-            "Choose another video or send the original as a document."
+        require(output.compatible) {
+            "Choose another video or send as a document. The encoder couldn’t produce a compatible H.264 video."
+        }
+        require(!input.sound || output.sound) {
+            "Choose another video or send as a document. Optimization lost the audio track."
+        }
+        require(kotlin.math.abs(input.duration-output.duration)<=maxOf(1000L,input.duration/100)) {
+            "Choose another video or send as a document. Optimization changed the length of the clip."
         }
         Uploads.checkRoom(file,file.length())
         fastStart(file)

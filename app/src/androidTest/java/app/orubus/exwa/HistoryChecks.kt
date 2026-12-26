@@ -66,6 +66,7 @@ class HistoryChecks : Instrumentation() {
     private var counts = false
     private var opticsOnly=false
     private var surfaceChecks=false
+    private var videoUploadOnly=false
     private var chatPositionOnly=false
     private var notePlaybackOnly=false
     private var silentPeers=false
@@ -74,6 +75,7 @@ class HistoryChecks : Instrumentation() {
     private var voiceOnly=false
     private var aiChecks=false
     override fun onCreate(arguments: Bundle?) {
+        videoUploadOnly=arguments?.getString("videoUpload")=="synthetic"
         chatPositionOnly=arguments?.getString("chatPosition")=="synthetic"
         notePlaybackOnly=arguments?.getString("voiceNotes")=="background"
         silentPeers=arguments?.getString("loopback")=="silent"
@@ -1843,6 +1845,12 @@ class HistoryChecks : Instrumentation() {
     override fun onStart() {
         val out = Bundle()
         try {
+            if(videoUploadOnly){
+                check(targetContext.packageName.endsWith(".checks64"))
+                runBlocking { checkVideoUpload(out) }
+                finish(Activity.RESULT_OK,out)
+                return
+            }
             if(chatPositionOnly){
                 check(targetContext.packageName.endsWith(".checks64"))
                 runBlocking { statusGapChecks(out) }

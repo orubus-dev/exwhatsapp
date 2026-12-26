@@ -15,7 +15,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.*
-import androidx.media3.transformer.Composition
 import app.orubus.exwa.ui.screens.notice
 import java.io.File
 import kotlinx.coroutines.*
@@ -48,37 +47,9 @@ internal suspend fun convertVideo(ctx:Context,source:Uri,output:File,hd:Boolean,
         withTimeout(15*60_000L){softwareVideo(ctx,source,output,width,height,bitrate,progress=progress)}
         return@withContext
     }
-    val encoder=settings.encoder(ctx)
-    val outcome=CompletableDeferred<Unit>()
-    val transformer=Transformer.Builder(ctx)
-        .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
-        .setEncoderFactory(encoder)
-        .addListener(object:Transformer.Listener {
-            override fun onCompleted(composition:Composition,exportResult:ExportResult) {
-                if(exportResult.videoFrameCount>0) outcome.complete(Unit)
-                else outcome.completeExceptionally(IllegalArgumentException("No video"))
-            }
-            override fun onError(composition:Composition,exportResult:ExportResult,exportException:ExportException){
-                outcome.completeExceptionally(exportException)
-            }
-        }).build()
     val edit=EditedMediaItem.Builder(MediaItem.fromUri(source))
         .setEffects(Effects(emptyList(),listOf(Presentation.createForWidthAndHeight(width,height,Presentation.LAYOUT_SCALE_TO_FIT)))).build()
-    try {
-        transformer.start(edit,output.path)
-        val holder=ProgressHolder()
-        withTimeout(15*60_000L) {
-            while(!outcome.isCompleted) {
-                if(transformer.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE) progress(holder.progress)
-                check(output.length()<=512L*1024*1024)
-                delay(250)
-            }
-            outcome.await()
-        }
-        check(output.length() in 1L..512L*1024*1024)
-    } finally {
-        if(!outcome.isCompleted)transformer.cancel()
-    }
+    exportUpload(ctx,source,output,listOf(EditedMediaItemSequence.Builder(edit).build()),settings,progress)
 }
 
 @Composable

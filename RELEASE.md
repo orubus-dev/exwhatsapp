@@ -1,7 +1,8 @@
-# EXWA 0.3.42 — Compass
+# EXWA 0.3.43 — Prism
 
-- Open caught-up conversations at the latest message, even after scrolling back through older messages.
-- Resume partially read chats at the first remaining unread message. Keep tall unread messages clear of the header.
-- Resolve jumps to older replies against the updated list after loading more history.
+- Convert HDR camera clips to H.264 MP4 with SDR color for compatible playback. This applies to regular video sends and edited uploads.
+- Try alternative conversion paths when the device lacks hardware tone mapping. Check audio, duration and file compatibility before sending.
+- Keep original files unchanged. Sending as a document preserves the original HDR file.
+- Includes the Compass fix for chats reopening at an old message. Caught-up chats open at the newest message, while partially read chats resume at the first remaining unread message.
 
-Install over your current EXWA app. No account relinking or message import is needed for this change.
+Install over your existing EXWA app. No relinking or history import is needed.
