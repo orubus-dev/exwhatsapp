@@ -628,6 +628,55 @@ pub(super) async fn deliver_pending(
         .map_err(|_| "Send unconfirmed".to_string())?
 }
 
+fn primary(creds:&Creds)->Result<String,String>{
+    let me=creds.me.as_ref().ok_or("Not linked")?;
+    let lid=strip_device(&me.lid);
+    let peer=if lid.ends_with("@lid") && valid_member(&lid){lid}else{strip_device(&me.id)};
+    if !valid_member(&peer) || device_of(&me.id)==0{return Err("Missing primary device".into());}
+    Ok(peer)
+}
+
+fn full_history(id:&str)->Result<Vec<u8>,String>{
+    use waproto::{protobuf::{Message as Pb,MessageField},whatsapp as wa};
+    let mut meta=wa::message::FullHistorySyncOnDemandRequestMetadata::default();
+    meta.request_id=Some(id.to_owned());
+    let mut req=wa::message::peer_data_operation_request_message::FullHistorySyncOnDemandRequest::default();
+    req.request_metadata=MessageField::some(meta);
+    let mut op=wa::message::PeerDataOperationRequestMessage::default();
+    op.peer_data_operation_request_type=Some(wa::message::PeerDataOperationRequestType::FULL_HISTORY_SYNC_ON_DEMAND);
+    op.full_history_sync_on_demand_request=MessageField::some(req);
+    let mut pm=wa::message::ProtocolMessage::default();
+    pm.r#type=Some(wa::message::protocol_message::Type::PEER_DATA_OPERATION_REQUEST_MESSAGE);
+    pm.peer_data_operation_request_message=MessageField::some(op);
+    let mut msg=wa::Message::default();
+    msg.protocol_message=MessageField::some(pm);
+    msg.try_encode_to_vec().map_err(|_|"History request encoding failed".into())
+}
+
+pub(super) async fn request_history(shared:&Arc<Shared>)->Result<serde_json::Value,String>{
+    let tx=wait_session(shared,5).await.ok_or("Offline")?;
+    let creds=load_creds(shared);
+    let peer=primary(&creds)?;
+    let mut bundles=HashMap::new();
+    let missing=signal::load_session(&db_of(shared),&peer,0).is_none();
+    if missing {
+        let keys=send_iq(shared,keys_request(std::slice::from_ref(&peer))).await?;
+        let user=keys.child("list").ok_or("Missing keys")?.children().iter()
+            .find(|n|n.tag=="user" && n.attr("jid").is_some_and(|j|device_id(j,device_of(j))==peer))
+            .ok_or("Primary unavailable")?;
+        let bundle=parse_key_bundle(user).filter(valid_bundle).ok_or("Unverified primary")?;
+        bundles.insert(peer.clone(),bundle);
+    }
+    let plan=Plan{group:peer.clone(),peers:BTreeSet::from([peer]),mode:"history-peer".into(),
+        identities:HashMap::new(),bundles,message:proto::Message::default(),id:crate::pipeline::generate_message_id()};
+    let (reply,rx)=oneshot::channel();
+    tx.send(Cmd::SendEncrypted{plan:Box::new(plan),reply}).map_err(|_|"Offline")?;
+    let ack=tokio::time::timeout(std::time::Duration::from_secs(15),rx).await.map_err(|_|"No confirmation")?.map_err(|_|"Disconnected")??;
+    if ack.attr("error").is_some() || ack.child("error").is_some(){return Err("History request rejected".into());}
+    info!("history request acknowledged");
+    Ok(serde_json::json!({"requested":true}))
+}
+
 impl Plan {
     // Match whatsapp-rust's status addon path. Resolve and encrypt as a direct
     // send to the author. Only the outer reaction stanza uses the status JID.
@@ -661,6 +710,13 @@ impl Plan {
     // sender key per message prevents access by former members and avoids
     // relying on a stale list of devices that received earlier keys.
     pub(super) fn seal(self, db: &crate::store::Store, creds: &Creds) -> Result<Node, String> {
+        if self.mode=="history-peer" {
+            if primary(creds)?!=self.group || self.peers.len()!=1 || !self.peers.contains(&self.group) || !self.identities.is_empty(){
+                return Err("Invalid primary".into());
+            }
+            let body=full_history(&self.id)?;
+            return self.seal_payload(db,creds,Some(body));
+        }
         self.seal_payload(db,creds,None)
     }
 
@@ -728,7 +784,7 @@ impl Plan {
             let mine = base == strip_device(&me.id) || base == strip_device(&me.lid);
             let content = if grouped {
                 &packet
-            } else if mine {
+            } else if mine && self.mode!="history-peer" {
                 &own
             } else {
                 &direct
@@ -773,7 +829,12 @@ impl Plan {
             enc.content = NodeContent::Bytes(signal::encrypt_group_message(&mut key, &direct));
             payload.push(enc);
         }
-        payload.push(children("participants", vec![], nodes));
+        if self.mode=="history-peer" {
+            payload.push(Node::new("meta",vec![("appdata","default")]));
+            payload.push(nodes[0].child("enc").ok_or("No peer envelope")?.clone());
+        } else {
+            payload.push(children("participants", vec![], nodes));
+        }
         if fresh {
             if !identity_ready(creds) {return Err("Repair link".into());}
             let mut signed = Node::new("device-identity", vec![]);
@@ -806,6 +867,10 @@ impl Plan {
                 },
             ),
         ];
+        if self.mode=="history-peer" {
+            attrs.push(("category","peer"));
+            attrs.push(("push_priority","high"));
+        }
         match self.message.protocol_message.as_ref().and_then(|p| p.ptype) {
             Some(0) => attrs.push(("edit", "7")),
             Some(14) => attrs.push(("edit", "1")),
@@ -1321,4 +1386,13 @@ fn quoted_attachment(m:&crate::store::MessageRow)->Option<proto::Message>{
         out.image_message=Some(proto::ImageMessage{caption,jpeg_thumbnail:jpeg,..Default::default()});
     }
     Some(out)
+}
+
+#[test]
+fn history_request_is_a_peer_operation(){
+    use waproto::{protobuf::Message as Pb, whatsapp as wa};
+    let data=full_history("backfill").unwrap();
+    let m=wa::Message::decode_from_slice(&data).unwrap();
+    assert!(m.conversation.is_none());
+    assert_eq!(m.protocol_message.peer_data_operation_request_message.full_history_sync_on_demand_request.request_metadata.request_id.as_deref(),Some("backfill"));
 }

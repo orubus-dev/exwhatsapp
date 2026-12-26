@@ -1013,6 +1013,7 @@ dependencies = [
  "ureq 2.12.1",
  "wacore",
  "wacore-binary",
+ "waproto",
  "whatsapp-rust",
  "x25519-dalek",
 ]

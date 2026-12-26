@@ -13,8 +13,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "app.orubus.exwa.HistoryChecks"
         targetSdk = 35
-        versionCode = 76
-        versionName = "0.3.36"
+        versionCode = 77
+        versionName = "0.3.37"
         manifestPlaceholders["appLabel"] = "exwa"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

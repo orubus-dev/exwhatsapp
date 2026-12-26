@@ -49,6 +49,7 @@ fn rebuild(src: &Connection, stage: &Path) -> Result<usize> {
         "status_views",
         "pending_photos",
         "edit_history",
+        "sync_queue",
         "status_targets",
     ] {
         let cols = |db: &Connection| -> rusqlite::Result<Vec<String>> {

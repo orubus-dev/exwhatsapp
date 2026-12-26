@@ -88,6 +88,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS message_timers(id TEXT PRIMARY KEY, chat TEXT NOT NULL, due INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS timers_due ON message_timers(due);
             CREATE TRIGGER IF NOT EXISTS drop_timer AFTER DELETE ON messages BEGIN DELETE FROM message_timers WHERE id=OLD.id; END;
+            CREATE TABLE IF NOT EXISTS sync_queue(owner TEXT NOT NULL, chunk TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(owner,chunk));
             CREATE TABLE IF NOT EXISTS prefs (k TEXT PRIMARY KEY, v TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS identity (k INTEGER PRIMARY KEY CHECK (k = 1), data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions (jid TEXT PRIMARY KEY, data BLOB NOT NULL);",
@@ -295,6 +296,36 @@ impl Store {
             "INSERT INTO chats (jid,name,ts) VALUES (?1,?2,?3) ON CONFLICT(jid) DO NOTHING",
             params![jid,name,ts],
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn enqueue_history(&self,owner:&str,key:&str,bytes:&[u8])->rusqlite::Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO sync_queue VALUES(?,?,?)",params![owner,key,bytes])?;
+        Ok(())
+    }
+
+    pub(crate) fn history_keys(&self,owner:&str)->rusqlite::Result<Vec<String>>{
+        let mut q=self.conn.prepare("SELECT chunk FROM sync_queue WHERE owner=? ORDER BY rowid")?;
+        let rows=q.query_map([owner],|r|r.get(0))?;
+        rows.collect()
+    }
+
+    pub(crate) fn history_payload(&self,owner:&str,key:&str)->rusqlite::Result<Vec<u8>>{
+        self.conn.query_row("SELECT payload FROM sync_queue WHERE owner=? AND chunk=?",params![owner,key],|r|r.get(0))
+    }
+
+    pub(crate) fn finish_history(&self,owner:&str,key:&str)->rusqlite::Result<()>{
+        self.conn.execute("DELETE FROM sync_queue WHERE owner=? AND chunk=?",params![owner,key])?;
+        Ok(())
+    }
+
+    pub(crate) fn merge_history_chat(&self,c:&ChatRow)->rusqlite::Result<()>{
+        self.conn.execute("INSERT INTO chats(jid,name,last_message,ts,unread,muted,pinned,archived)
+            VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(jid) DO UPDATE SET
+            name=CASE WHEN chats.name='' THEN excluded.name ELSE chats.name END,
+            last_message=CASE WHEN excluded.ts>chats.ts THEN excluded.last_message ELSE chats.last_message END,
+            ts=max(chats.ts,excluded.ts)",
+            params![c.jid,c.name,c.last_message,c.ts,c.unread,c.muted,c.pinned,c.archived])?;
         Ok(())
     }
 
@@ -1180,4 +1211,24 @@ fn retained_discard_requires_original_timestamp_and_inactive_post() {
     row.deleted=true;
     db.insert_message(&row).unwrap();
     assert!(!db.discard_retained_status("1",19).unwrap());
+}
+
+#[test]
+fn history_restart_and_ordering()->rusqlite::Result<()> {
+    let db=Store::open(":memory:")?;
+    db.enqueue_history("a","1",b"x")?;
+    db.enqueue_history("a","1",b"y")?;
+    assert_eq!(db.history_payload("a","1")?,b"x");
+    assert!(db.history_keys("b")?.is_empty());
+    db.finish_history("b","1")?;
+    assert_eq!(db.history_keys("a")?.len(),1);
+    db.finish_history("a","1")?;
+    assert!(db.history_keys("a")?.is_empty());
+    let mut c=ChatRow{jid:"j".into(),name:"Saved".into(),last_message:"new".into(),ts:100,unread:0,muted:true,pinned:true,archived:false,favorite:false};
+    db.merge_history_chat(&c)?;
+    c.ts=2;c.last_message="old".into();c.muted=false;c.unread=7;
+    db.merge_history_chat(&c)?;
+    let x=db.list_chat_row("j").unwrap();
+    assert!(x.muted && x.unread==0 && x.ts==100 && x.last_message=="new");
+    Ok(())
 }

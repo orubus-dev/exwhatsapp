@@ -354,7 +354,7 @@ async fn connect_cycle(shared: &Arc<Shared>) -> Result<(), String> {
                                 match send_node(&mut io, &mut transport, &node).await {
                                     Ok(()) => {
                                         pending.retain(|_, waiter| !waiter.is_closed());
-                                        if node.attr("edit").is_none() && node.attr("type")!=Some("reaction") {
+                                        if node.attr("category")!=Some("peer") && node.attr("edit").is_none() && node.attr("type")!=Some("reaction") {
                                             db_of(shared).submitting(id);
                                         }
                                         info!("outgoing: submitted");
@@ -644,6 +644,7 @@ async fn handle_node(
             #[cfg(feature="native-calls")]
             calls::start(shared,creds);
             shared.connected.store(true, Ordering::SeqCst);
+            if let Some(owner)=creds.phone_jid(){ resume_history(shared,owner); }
             info!("CB:success — connection fully open");
             shared.emit("connection.state", json!({ "state": "open" }));
             // passive active + prekeys so the account is a valid receiver
@@ -1865,11 +1866,11 @@ fn import_relay_history(
             if chat.name.is_empty() {
                 chat.name = names.get(&jid).cloned().unwrap_or_default();
             }
-            let _ = db.upsert_chat(&chat);
-            imported_chats += 1;
+            if db.merge_history_chat(&chat).is_ok(){imported_chats += 1;}
         }
 
         for row in &message_rows {
+            if matches!(db.message_by_id(&row.id),Ok(Some(_))) {continue;}
             if db.insert_message(row).is_ok() {
                 imported_messages += 1;
             }
@@ -3185,6 +3186,10 @@ async fn process_decrypted(
         // bootstrap open, and a freshly linked device sits on "No chats yet"
         // forever even though the chunks arrived.
         let hid = msg_id.clone();
+        let owner=creds.phone_jid().ok_or("Unlinked history")?;
+        let key=if hid.is_empty(){crate::pipeline::generate_message_id()}else{hid.clone()};
+        db_of(shared).enqueue_history(&owner,&key,&hist.encode_to_vec()).map_err(|_|"History checkpoint failed")?;
+        resume_history(shared,owner);
         if !hid.is_empty() {
             if let Some(me) = creds.phone_jid() {
                 let me = crate::pipeline::strip_device(&me);
@@ -3197,11 +3202,6 @@ async fn process_decrypted(
                 info!("hist_sync receipt sent for chunk {}", hist.chunk_order.unwrap_or(0));
             }
         }
-        let notif = hist.clone();
-        let shared2 = Arc::clone(shared);
-        tokio::spawn(async move {
-            process_history(shared2, &notif).await;
-        });
         // mark the triggering message processed
         return Ok(());
     }
@@ -3427,17 +3427,45 @@ async fn download_and_store_media(
 }
 
 /// History sync chunk → chats + messages in the store.
-async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotification) {
+fn history_owner(shared:&Arc<Shared>)->Option<String>{
+    let raw=db_of(shared).load_pref("creds").ok()?;
+    serde_json::from_str::<Creds>(&raw).ok()?.phone_jid()
+}
+
+fn resume_history(shared:&Arc<Shared>,owner:String){
+    static LOCK:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
+    let shared=Arc::clone(shared);
+    tokio::spawn(async move{
+        for delay in [0,5,30,120,600] {
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            let _guard=LOCK.lock().await;
+            let Ok(keys)=db_of(&shared).history_keys(&owner) else{continue};
+            let mut incomplete=false;
+            for key in keys {
+                if !shared.connected.load(Ordering::SeqCst) || history_owner(&shared).as_ref()!=Some(&owner){return;}
+                let Ok(bytes)=db_of(&shared).history_payload(&owner,&key) else{incomplete=true;continue};
+                let Ok(notif)=proto::HistorySyncNotification::decode(bytes.as_slice()) else{incomplete=true;continue};
+                if process_history(Arc::clone(&shared),&owner,&notif).await.is_err() ||
+                    db_of(&shared).finish_history(&owner,&key).is_err(){incomplete=true;}
+            }
+            if !incomplete{return;}
+        }
+    });
+}
+
+async fn process_history(shared: Arc<Shared>, owner:&str, notif: &proto::HistorySyncNotification) -> rusqlite::Result<()> {
     match crate::pipeline::download_history_chunk(notif).await {
         Ok(sync) => {
+            if history_owner(&shared).as_deref()!=Some(owner){return Err(rusqlite::Error::InvalidQuery);}
+            let mut complete=true;
             let mut chat_count = 0usize;
             let mut msg_count = 0usize;
             if import_history_extras(&db_of(&shared), &sync).is_err() {
-                warn!("sync: could not store contact and sticker metadata");
+                complete=false; warn!("sync: could not store contact and sticker metadata");
             }
             match import_status_history(&db_of(&shared), &sync, crate::pipeline::now_millis()) {
                 Ok(n) => msg_count += n,
-                Err(_) => warn!("sync: could not store Status updates"),
+                Err(_) => {complete=false; warn!("sync: could not store Status updates");},
             }
             for pair in &sync.phone_mappings {
                 if let (Some(lid), Some(pn)) = (&pair.lid_jid, &pair.pn_jid) {
@@ -3454,21 +3482,10 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                     .clone()
                     .or_else(|| conv.name.clone())
                     .unwrap_or_default();
-                let last = conv
-                    .messages
-                    .last()
-                    .and_then(|m| m.message.as_ref())
-                    .map(|m| {
-                        crate::pipeline::extract_message(&m.message.clone().unwrap_or_default()).body
-                    })
-                    .unwrap_or_default();
-                let ts = conv
-                    .messages
-                    .last()
-                    .and_then(|m| m.message.as_ref())
-                    .and_then(|m| m.message_timestamp)
-                    .unwrap_or(0) as i64
-                    * 1000;
+                let latest=conv.messages.iter().filter_map(|x|x.message.as_ref())
+                    .max_by_key(|w|w.message_timestamp.unwrap_or_default());
+                let last=latest.and_then(|w|w.message.as_ref()).map(|m|crate::pipeline::extract_message(m).body).unwrap_or_default();
+                let ts=latest.and_then(|w|w.message_timestamp).unwrap_or_default().saturating_mul(1000) as i64;
                 let mut chat_row = crate::store::ChatRow {
                     jid: cid.clone(),
                     name: name.clone(),
@@ -3491,7 +3508,7 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                         chat_row.archived=previous.archived || conv.archived==Some(true);
                         chat_row.muted=previous.muted;
                     }
-                    db.upsert_chat(&chat_row).ok();
+                    db.merge_history_chat(&chat_row)?;
                 }
                 chat_count += 1;
 
@@ -3520,7 +3537,7 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                         id: id.clone(),
                         chat_id: cid.clone(),
                         from_me: fm,
-                        ts: if mts > 0 { mts } else { crate::pipeline::now_millis() },
+                        ts: mts.max(0),
                         body: ext.body.clone(),
                         kind: kind.clone(),
                         deleted: false,
@@ -3535,7 +3552,8 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                         reactions: String::new(),
                     };
                     let db = db_of(&shared);
-                    db.insert_message(&row).ok();
+                    if db.message_by_id(&id)?.is_some(){continue;}
+                    db.insert_message(&row)?;
                     if is_status_chat && fm {sync_views(&db,&id,&w,crate::pipeline::now_millis()).ok();}
                     msg_count += 1;
                 }
@@ -3546,11 +3564,12 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
                 if let (Some(jid), Some(name)) = (&pn.user_jid, &pn.pushname) {
                     if !name.is_empty() {
                         let db = db_of(&shared);
-                        db.save_pref(&format!("contact:{jid}"), name).ok();
+                        db.save_pref(&format!("contact:{jid}"), name)?;
                     }
                 }
             }
 
+            if !complete{return Err(rusqlite::Error::InvalidQuery);}
             info!("history chunk: {chat_count} chats, {msg_count} messages (progress {})", notif.progress.unwrap_or(0));
             shared.emit("history.progress", json!({
                 "progress": notif.progress.unwrap_or(0),
@@ -3561,10 +3580,12 @@ async fn process_history(shared: Arc<Shared>, notif: &proto::HistorySyncNotifica
             shared.emit("chats.updated", json!({ "source": "history" }));
         }
         Err(e) => {
-            warn!("history chunk failed: {e}");
+            warn!("history chunk download deferred");
             shared.emit("history.progress", json!({ "progress": -1, "error": e }));
+            return Err(rusqlite::Error::InvalidQuery);
         }
     }
+    Ok(())
 }
 
 fn status_views(db:&crate::store::Store,node:&proto::Node,now:i64,own:&[String])->rusqlite::Result<bool>{
@@ -4005,3 +4026,8 @@ fn video_metadata_does_not_expose_once(){
 mod blocks;
 pub(crate) use blocks::blocklist;
 pub(crate) use group::registration;
+
+
+pub async fn request_history(shared:&Arc<Shared>)->Result<serde_json::Value,String>{
+    group::request_history(shared).await
+}

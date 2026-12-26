@@ -125,6 +125,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
             crate::session::request_pairing_code(shared, phone).await
         }
 
+        "history.request" => crate::session::request_history(shared).await,
         "pair.status" => Ok(crate::session::pair_status(shared).await),
 
         // adopt a session created on the relay (exwa.pages.dev/link): the

@@ -214,7 +214,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         // run the correlated message and preference lookups for the entire inbox.
         val source=if(firstScreen)"""(SELECT * FROM chats
             WHERE jid<>'status@broadcast' AND EXISTS (SELECT 1 FROM messages WHERE chat_id=chats.jid)
-            ORDER BY archived,pinned DESC,ts DESC,jid LIMIT 10)""" else "chats"
+            ORDER BY archived,pinned DESC,(SELECT ts FROM messages WHERE chat_id=chats.jid AND $VISIBLE ORDER BY ts DESC,rowid DESC LIMIT 1) DESC,jid LIMIT 10)""" else "chats"
         val sql = """
             SELECT c.jid, coalesce(nullif(trim(c.name),''), n.v, ''), c.ts,
                    c.unread,c.muted,c.pinned,c.archived,c.favorite,
@@ -269,7 +269,7 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         val ids=senders+paired.values
         db.fetch("contact:",ids-imported.keys,imported)
         db.fetch("address:",ids-address.keys,address)
-        val names=if(firstScreen)emptyMap() else savedNames(rows.mapNotNull{it.phone}.toSet()+paired.values.mapNotNull(::number))
+        val names=savedNames(rows.mapNotNull{it.phone}.toSet()+paired.values.mapNotNull(::number))
         val bySender=paired.mapValues{(id,pair)->
             val phone=number(pair)
             val book=sequenceOf(address[id],address[pair]).filterNotNull().firstOrNull(::usefulName)

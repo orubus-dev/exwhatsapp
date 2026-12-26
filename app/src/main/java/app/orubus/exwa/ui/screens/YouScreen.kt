@@ -104,6 +104,7 @@ import org.json.JSONObject
  */
 @Composable
 fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat: (String) -> Unit, privateChats:()->Unit, nested:(Boolean)->Unit={}, onPhoto:(String)->Unit={},openResult:(String,String)->Unit, onBack: () -> Unit) {
+    var requestingHistory by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -621,6 +622,21 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                 CardRow(Icons.Filled.Lock,"Hidden chats",onClick=privateChats)
                 Divider()
                 CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "search" }
+                Divider()
+                CardRow(Icons.Filled.ChatBubble, if(requestingHistory) "Requesting history…" else "Recover missing messages") {
+                    if(!requestingHistory) {
+                        requestingHistory=true
+                        scope.launch {
+                            try {
+                                val sent=CoreBus.request("history.request").optBoolean("ok")
+                                android.widget.Toast.makeText(ctx,if(sent) "Request sent. Check your primary phone for approval." else "Request failed. Check both phones are online.",android.widget.Toast.LENGTH_LONG).show()
+                            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                            catch(_:Exception){
+                                android.widget.Toast.makeText(ctx,"No confirmation. Check your primary phone.",android.widget.Toast.LENGTH_LONG).show()
+                            } finally { requestingHistory=false }
+                        }
+                    }
+                }
                 Divider()
                 CardRow(Icons.Filled.Palette, "Appearance", expandable = expanded == "appearance") {
                     expanded = if (expanded == "appearance") null else "appearance"
