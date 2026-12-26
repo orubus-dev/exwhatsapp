@@ -141,7 +141,7 @@ open class ExEngineService : Service() {
                     if (port > 0) {
                         val report=Accounts.files(this@ExEngineService).resolve("migration75.report")
                         if(report.isFile)runCatching {
-                            android.util.Log.i("ExwaRecovery", "Slot "+Accounts.slot+" "+report.readText().take(64))
+                            android.util.Log.i("ExwaRecovery", "Prior migration, slot "+Accounts.slot+" "+report.readText().take(64))
                         }
                         break
                     }

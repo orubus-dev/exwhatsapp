@@ -65,11 +65,8 @@ class HistoryReader(private val context: Context, private val file: File = Accou
         }
     }
 
-    private suspend fun <T> read(block: (SQLiteDatabase) -> T): T = withContext(Dispatchers.IO) {
-        val flags = SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
-        // Do not let Android's default corruption handler remove another process's store.
-        SQLiteDatabase.openDatabase(file.path, null, flags) { }.use(block)
-    }
+    private suspend fun <T> read(block: (SQLiteDatabase) -> T): T =
+        HistoryAccess.read(file, block)
 
     // Match only phone numbers explicitly shared by WhatsApp. A LID is never a phone number.
     private data class Saved(val name: String, val photo: String?)

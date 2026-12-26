@@ -1,7 +1,6 @@
 package app.orubus.exwa.call
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.util.AtomicFile
@@ -45,9 +44,7 @@ internal data class CallWire(val kind:String,val id:String,val video:Boolean,val
             if(!phone.matches(Regex("[1-9][0-9]{6,14}@s\\.whatsapp\\.net")))return false
             return withContext(Dispatchers.IO){
                 runCatching {
-                    val path=Accounts.historyFile(ctx).path
-                    val flags=SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
-                    SQLiteDatabase.openDatabase(path,null,flags){}.use { db ->
+                    app.orubus.exwa.data.HistoryAccess.read(Accounts.historyFile(ctx)) { db ->
                         db.rawQuery("SELECT v FROM prefs WHERE k=? LIMIT 2",arrayOf("number:"+lid)).use { c ->
                             c.moveToFirst() && c.getString(0)==phone && !c.moveToNext()
                         }
