@@ -2071,9 +2071,8 @@ private fun Stamp(msg:Message,onOut:Color,cp:ChatPal,onMedia:Boolean=false){
             color = if (onMedia) Color.White else if (mine) onOut.copy(alpha = 0.72f)
                     else cp.textDim
         )
-        if(msg.id.startsWith("local-export-")) {
-            Text(" · Imported",fontSize=10.sp,color=if(mine)onOut else cp.textDim)
-        } else if (mine) {
+        // Exports carry the time and direction but no delivery receipts.
+        if (mine && !msg.id.startsWith("local-export-")) {
             Spacer(Modifier.width(3.dp))
             Icon(
                 if(msg.status=="pending")Icons.Filled.Schedule else if (msg.status in setOf("delivered","read","played")) Icons.Filled.DoneAll else Icons.Filled.Check,
