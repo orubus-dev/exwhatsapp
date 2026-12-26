@@ -389,3 +389,34 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 }
+
+#[test]
+fn recovery_queue_survives_reopen_and_verified_snapshot() {
+    let dir=std::env::temp_dir().join(format!("recovery-queue-{}-{}",std::process::id(),crate::pipeline::now_millis()));
+    fs::create_dir(&dir).unwrap();
+    let path=dir.join("exwa75.db");
+    let open=||Store::open(path.to_str().unwrap()).unwrap();
+    {
+        let db=open();
+        db.save_pref("creds","fixture").unwrap();
+        for n in 0..48 {
+            db.enqueue_history("one",&n.to_string(),&vec![n;256*1024]).unwrap();
+        }
+        db.enqueue_history("two","35",b"other account").unwrap();
+        for n in 0..35 { db.finish_history("one",&n.to_string()).unwrap(); }
+    }
+    {
+        let db=open();
+        assert_eq!(db.history_keys("one").unwrap().len(),13);
+        assert_eq!(db.history_payload("one","35").unwrap(),vec![35;256*1024]);
+        assert_eq!(db.history_payload("two","35").unwrap(),b"other account");
+        snapshot(&path).unwrap();
+        for n in 35..48 { db.finish_history("one",&n.to_string()).unwrap(); }
+    }
+    assert!(open().history_keys("one").unwrap().is_empty());
+    let backup=Connection::open_with_flags(dir.join("verified75.db"),OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert!(valid(&backup).unwrap());
+    assert_eq!(backup.query_row("SELECT COUNT(*) FROM sync_queue WHERE owner='one'",[],|r|r.get::<_,i64>(0)).unwrap(),13);
+    drop(backup);
+    fs::remove_dir_all(dir).unwrap();
+}
