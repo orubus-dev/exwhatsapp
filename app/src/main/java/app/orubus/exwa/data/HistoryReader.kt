@@ -567,17 +567,16 @@ class HistoryReader(private val context: Context, private val file: File = Accou
             arrayOf(chat)).use { if(it.moveToLast()) UnreadBoundary(it.getString(0), it.count) else null }
     }
 
-    // Start at an indexed bookmark instead of replaying every page between it
+    // Start at the first unread row instead of replaying every page between it
     // and the latest conversation. rowid is the tie breaker for equal timestamps.
     internal data class ReadingPage(val start:Anchor,val messages:List<Message>,val next:Anchor?)
-    internal suspend fun readingPage(chat:String,saved:String?,unread:String?,after:Anchor?=null):ReadingPage?=read{db->
-        fun find(id:String?,bookmark:Boolean):Anchor?{
+    internal suspend fun readingPage(chat:String,unread:String?,after:Anchor?=null):ReadingPage?=read{db->
+        fun find(id:String?):Anchor?{
             if(id.isNullOrEmpty())return null
-            val live=if(bookmark)" AND deleted=0" else ""
-            return db.rawQuery("SELECT ts,rowid FROM messages WHERE chat_id=? AND id=? AND $VISIBLE$live LIMIT 1",
+            return db.rawQuery("SELECT ts,rowid FROM messages WHERE chat_id=? AND id=? AND $VISIBLE LIMIT 1",
                 arrayOf(chat,id)).use {c-> if(c.moveToFirst())Anchor(c.getLong(0),c.getLong(1)) else null}
         }
-        val start=after ?: find(saved,true) ?: find(unread,false) ?:return@read null
+        val start=after ?: find(unread) ?:return@read null
         val compare=if(after==null)">=" else ">"
         val args=arrayOf(chat,start.timestamp.toString(),start.timestamp.toString(),start.row.toString())
         val query="""SELECT id,chat_id,from_me,ts,body,kind,deleted,view_once,status,meta,sender,edited,reactions,rowid,

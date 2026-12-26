@@ -66,6 +66,7 @@ class HistoryChecks : Instrumentation() {
     private var counts = false
     private var opticsOnly=false
     private var surfaceChecks=false
+    private var chatPositionOnly=false
     private var notePlaybackOnly=false
     private var silentPeers=false
     private var studioChecks=false
@@ -73,6 +74,7 @@ class HistoryChecks : Instrumentation() {
     private var voiceOnly=false
     private var aiChecks=false
     override fun onCreate(arguments: Bundle?) {
+        chatPositionOnly=arguments?.getString("chatPosition")=="synthetic"
         notePlaybackOnly=arguments?.getString("voiceNotes")=="background"
         silentPeers=arguments?.getString("loopback")=="silent"
         opticsOnly=arguments?.getString("surfaces")=="optics"
@@ -1841,6 +1843,12 @@ class HistoryChecks : Instrumentation() {
     override fun onStart() {
         val out = Bundle()
         try {
+            if(chatPositionOnly){
+                check(targetContext.packageName.endsWith(".checks64"))
+                runBlocking { statusGapChecks(out) }
+                finish(Activity.RESULT_OK,out)
+                return
+            }
             if(notePlaybackOnly){
                 check(targetContext.packageName.endsWith(".checks64"))
                 checkBackgroundNotePlayback(out)

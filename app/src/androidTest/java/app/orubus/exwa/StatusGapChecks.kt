@@ -73,16 +73,27 @@ internal suspend fun Instrumentation.statusGapChecks(out:Bundle){
             }finally{db.endTransaction()}
             val boundary=requireNotNull(reader.unreadBoundary(room))
             check(boundary.id=="gap-0" && boundary.count==2200)
-            val page=requireNotNull(reader.readingPage(room,"missing",boundary.id))
+            val page=requireNotNull(reader.readingPage(room,boundary.id))
             check(page.messages.size==80 && page.messages.first().id==boundary.id)
-            check(reader.readingPage(room,"gap-13",boundary.id)?.messages?.first()?.id=="gap-13")
-            check(reader.readingPage(room,"a",boundary.id)?.messages?.first()?.id=="gap-0")
-            db.execSQL("UPDATE messages SET deleted=1 WHERE id='gap-13'")
-            check(reader.readingPage(room,"gap-13",boundary.id)?.messages?.first()?.id=="gap-0")
+            check(reader.readingPage(room,"a")==null) // different chat
+            check(reader.readingPage(room,"missing")==null)
+            db.execSQL("UPDATE messages SET status='read' WHERE chat_id=? AND rowid<(SELECT rowid FROM messages WHERE id='gap-13')",arrayOf(room))
+            db.execSQL("UPDATE chats SET unread=2187 WHERE jid=?",arrayOf(room))
+            val resumed=checkNotNull(reader.unreadBoundary(room))
+            check(resumed.id=="gap-13" && resumed.count==2187)
+            check(reader.readingPage(room,resumed.id)?.messages?.first()?.id=="gap-13")
+            // Even if historical deliveries still show 'sent', a zero badge
+            // must take us to the latest page. No scroll bookmark can win.
+            db.execSQL("UPDATE chats SET unread=0 WHERE jid=?",arrayOf(room))
+            check(reader.unreadBoundary(room)==null && reader.readingPage(room,null)==null)
+            check(reader.page(room).messages.last().id=="gap-2199")
+            db.execSQL("UPDATE chats SET unread=1 WHERE jid=?",arrayOf(room))
+            check(reader.unreadBoundary(room)?.id=="gap-2199")
+            out.putString("chatReentry","passed")
             val keys=page.messages.mapTo(mutableListOf()){it.id}
             var cursor=page.next
             while(cursor!=null){
-                val more=requireNotNull(reader.readingPage(room,null,null,cursor))
+                val more=requireNotNull(reader.readingPage(room,null,cursor))
                 check(more.messages.isNotEmpty() && more.messages.size<=80 && more.next!=cursor)
                 keys+=more.messages.map{it.id}
                 cursor=more.next

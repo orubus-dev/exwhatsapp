@@ -70,7 +70,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -491,7 +491,9 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
         }
     }
 
-    val listState = rememberLazyListState()
+    // An index in a reversed list changes as new messages arrive. Recompute the
+    // entry point from the current inbox on each open, including after recreation.
+    val listState = remember(chatId) { LazyListState() }
     suspend fun refreshAuthors() {
         if (!chatId.endsWith("@g.us")) return
         try {
@@ -531,11 +533,11 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     var nextReadingPage by remember(chatId){mutableStateOf<HistoryReader.Anchor?>(null)}
     var recentIds by remember(chatId){mutableStateOf<Set<String>>(emptySet())}
     var pageError by remember(chatId){mutableStateOf(false)}
-    suspend fun seekReading(saved:String?,first:String?,after:HistoryReader.Anchor?=null):String?{
+    suspend fun seekReading(first:String?,after:HistoryReader.Anchor?=null):String?{
         mutex.lock()
         try {
             if(after!=null && nextReadingPage!=after)return null
-            val part=history.readingPage(chatId,saved,first,after) ?:return null
+            val part=history.readingPage(chatId,first,after) ?:return null
             val target=part.messages.firstOrNull()?.id
             if(after==null){
                 if(target==null || messages.any{it.id==target})return target
@@ -557,7 +559,6 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
     }
     var positioned by remember(chatId){mutableStateOf(false)}
     var unreadBoundary by remember(chatId){mutableStateOf<app.orubus.exwa.data.HistoryReader.UnreadBoundary?>(null)}
-    val positions=remember(ctx){ctx.getSharedPreferences(app.orubus.exwa.Accounts.scoped("reading_positions"),0)}
     LaunchedEffect(positioned,failed){if(positioned || failed)pageReady()}
     VisibleReads(chatId,prefs,listState,indexed,positioned && !obscured && !finding && !tools && !info && !attachments &&
         viewingMedia==null && !pack && selected==null && library.isEmpty() && forwarding==null && multiForward.isEmpty() && !rename)
@@ -830,23 +831,29 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 if(jump==null) {
                     val boundary=try{history.unreadBoundary(chatId)}catch(_:android.database.sqlite.SQLiteException){null}
                     unreadBoundary=boundary
-                    val first=boundary?.id
-                    val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){positions.getString(chatId,null)}
-                    val savedId=saved?.substringAfter(':',"")?.takeIf{it.isNotBlank()}
-                    val target=when{
-                        savedId!=null && messages.any{it.id==savedId && !it.deleted}->savedId
-                        savedId==null && first!=null && messages.any{it.id==first}->first
-                        savedId!=null || first!=null->seekReading(savedId,first) ?:first
-                        else->null
-                    }
-                    if(target!=null) {
+                    // VisibleReads persists progress per message. An old search,
+                    // quote or scroll into history must never override that progress.
+                    val first = boundary?.id
+                    if (first != null && messages.none { it.id == first }) seekReading(first)
+                    if (first == null) {
+                        listState.scrollToItem(0)
+                    } else {
+                        // The first unread can be outside the initial 80 rows.
+                        // Resolve its ID after the extra page and any outbox changes.
                         androidx.compose.runtime.withFrameNanos {}
-                        val index=latestTimeline.indexOfFirst{it.id==target}
-                        val fallback=latestTimeline.indexOfFirst{it.id==first}
-                        if(index>=0 || fallback>=0){
-                            val offset=if(index>=0 && savedId==target) saved?.substringBefore(':')?.toIntOrNull() ?: 0
-                                else -listState.layoutInfo.viewportSize.height*2/3
-                            listState.scrollToItem(1+(if(index>=0)index else fallback),offset)
+                        val index = latestTimeline.indexOfFirst { it.id == first }
+                        if (index < 0) listState.scrollToItem(0)
+                        else {
+                            val row = index + 1 // item zero is the bottom spacer
+                            listState.scrollToItem(row)
+                            val layout = listState.layoutInfo
+                            val height = layout.viewportEndOffset - layout.afterContentPadding
+                            val size = layout.visibleItemsInfo.firstOrNull { it.index == row }?.size
+                            if (size != null && height > 0) {
+                                // Reverse layout measures from the bottom. Keep the
+                                // top of a tall unread bubble below the chat header.
+                                listState.scrollToItem(row, size - height)
+                            }
                         }
                     }
                     positioned=true
@@ -861,23 +868,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                     if(gapIndex>=0)snapshotFlow{listState.layoutInfo.visibleItemsInfo.any{
                         kotlin.math.abs(it.index-(gapIndex+1))<=16
                     }}.first{it}
-                    seekReading(null,null,nextPage)
-                }
-            }
-            if(positioned) {
-                fun savePosition(){
-                    val i=listState.firstVisibleItemIndex
-                    if(listState.layoutInfo.totalItemsCount<=1)return
-                    val id=listState.layoutInfo.visibleItemsInfo.firstOrNull{it.index==i}?.key as? String
-                    if(i==0)positions.edit().remove(chatId).apply()
-                    else if(id!=null && id in indexed)
-                        positions.edit().putString(chatId,listState.firstVisibleItemScrollOffset.toString()+":"+id).apply()
-                }
-                val saveLatest by rememberUpdatedState({savePosition()})
-                DisposableEffect(chatId){onDispose { saveLatest() }}
-                LaunchedEffect(chatId) {
-                    snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex }
-                        .collect { if(!it.first)saveLatest() }
+                    seekReading(null,nextPage)
                 }
             }
             LaunchedEffect(jump,firstLoad) {
@@ -890,7 +881,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                 if(index<0) ctx.notice("Message unavailable in recent synced history.")
                 else {
                     androidx.compose.runtime.withFrameNanos { }
-                    val current=timeline.indexOfFirst {it.id==requested}
+                    val current=latestTimeline.indexOfFirst {it.id==requested}
                     listState.scrollToItem(1+(if(current>=0)current else index),-listState.layoutInfo.viewportSize.height/3)
                     highlight=requested
                 }
