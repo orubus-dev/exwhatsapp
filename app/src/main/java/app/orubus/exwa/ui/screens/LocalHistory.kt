@@ -25,14 +25,14 @@ internal fun LocalImportButton(prefs:ExwaPrefs){
     var uri by remember { mutableStateOf<Uri?>(null) }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ uri=it }
     TextButton(onClick={picker.launch(arrayOf("text/plain","application/zip","application/x-zip-compressed"))}){
-        Text("Import local chat text")
+        Text("Import local chat")
     }
     uri?.let{LocalHistory(it,prefs){uri=null}}
 }
 
 private data class Book(val owner:String,val targets:List<ForwardTarget>)
-private suspend fun importLines(owner:String,chat:String,lines:List<ExportTranscript.Line>,myName:String):Int {
-    val counts=HashMap<ExportTranscript.Line,Int>()
+private suspend fun importLines(owner:String,chat:String,lines:List<ExportTranscript.Line>,myName:String,files:Map<String,JSONObject>):Int {
+    val counts=HashMap<Any,Int>()
     var rows=JSONArray()
     var size=0
     var added=0
@@ -46,11 +46,19 @@ private suspend fun importLines(owner:String,chat:String,lines:List<ExportTransc
         size=0
     }
     for(line in lines){
-        val n=(counts[line]?:0)+1
-        counts[line]=n
+        val file=line.attachment?.let{files[it]}
+        if(line.attachment!=null && file==null)continue
+        val kind=file?.getString("kind")
+        val key:Any=if(kind==null)line else Triple(line.time,line.author,kind)
+        val n=(counts[key]?:0)+1
+        counts[key]=n
+        val body=line.body.ifBlank{when(kind){
+            "ptt"->"Voice message";"audio"->"Audio";"image"->"Photo";"video"->"Video";"sticker"->"Sticker";else->line.attachment?:"Document"
+        }}
         if(rows.length()>=100 || size+line.body.length>50000)commit()
         rows.put(JSONObject().put("mine",line.author==myName).put("ts",line.time)
-            .put("body",line.body).put("occurrence",n))
+            .put("body",body).put("occurrence",n)
+            .put("attachment",file?.let{JSONObject(it.toString()).put("caption",line.body)}))
         size+=line.body.length
     }
     commit()
@@ -58,7 +66,7 @@ private suspend fun importLines(owner:String,chat:String,lines:List<ExportTransc
 }
 
 @Composable
-internal fun LocalHistory(uri:Uri,prefs:ExwaPrefs,close:()->Unit){
+internal fun LocalHistory(uri:Uri,prefs:ExwaPrefs,extras:List<Uri> = emptyList(),close:()->Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val slot=remember{Accounts.slot}
@@ -93,15 +101,17 @@ internal fun LocalHistory(uri:Uri,prefs:ExwaPrefs,close:()->Unit){
                 withContext(Dispatchers.Main){book=Book(owner,all);preview=parsed}
             }
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){result="Couldn’t open this export. Choose a WhatsApp text export without media from the last 30 days."}
+        catch(_:Exception){result="Couldn’t open this export. Choose a WhatsApp export from the last 30 days."}
     }
     val names=remember(preview){preview?.lines?.map{it.author}?.distinct().orEmpty()}
     val lines=preview?.lines.orEmpty()
+    val attachments=remember(lines){lines.count{it.attachment!=null}}
+    var onlyFiles by remember(attachments){mutableStateOf(attachments>0)}
     val current=book
     val chosen=target
     val self=mine
     val ready=current!=null && chosen!=null && self!=null && names.size in 1..2 && preview?.ambiguous==false
-    AlertDialog(onDismissRequest={if(!running)close()},title={Text("Import chat text")},
+    AlertDialog(onDismissRequest={if(!running)close()},title={Text("Import chat history")},
         text={Column(Modifier.fillMaxWidth().heightIn(max=430.dp).verticalScroll(rememberScrollState()),
             verticalArrangement=Arrangement.spacedBy(6.dp)){
             when{
@@ -112,11 +122,15 @@ internal fun LocalHistory(uri:Uri,prefs:ExwaPrefs,close:()->Unit){
                     TextButton(onClick={order=true}){Text("Day / month / year")}
                     TextButton(onClick={order=false}){Text("Month / day / year")}
                 }
-                names.size !in 1..2->Text("Use a direct chat with text from the last 30 days. Group exports and media aren’t supported.")
+                names.size !in 1..2->Text("Use a direct chat with text from the last 30 days. Group exports aren’t supported.")
                 else->{
                     Text("Account $slot · …"+current?.owner?.takeLast(4))
-                    Text("Last 30 days · "+lines.size+" texts through "+DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(lines.last().time)))
-                    Text("Local copies only. Nothing will be sent. Choose your name in this export.")
+                    Text("Last 30 days · "+lines.size+" entries through "+DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(lines.last().time)))
+                    if(attachments>0){
+                        Text("$attachments media references")
+                        TextButton(onClick={onlyFiles=!onlyFiles}){Text(if(onlyFiles)"Media only · Change" else "Text and media · Change")}
+                    }
+                    Text("On this phone only. Choose your name.")
                     (names+if(names.size==1)listOf("")else emptyList()).forEach{author->
                         TextButton(onClick={mine=author}){
                             Text((if(author==mine)"✓ " else "")+author.ifBlank{"All messages are incoming"})
@@ -142,8 +156,14 @@ internal fun LocalHistory(uri:Uri,prefs:ExwaPrefs,close:()->Unit){
                     scope.launch{
                         try{
                             check(Accounts.slot==slot)
-                            val count=withContext(Dispatchers.IO){importLines(current.owner,chosen.id,lines,self)}
-                            result="Added $count local texts to "+chosen.name+". Existing matches were skipped."
+                            result=withContext(Dispatchers.IO){
+                                val media=ExportAttachments.recover(ctx,uri,extras,lines)
+                                val records=if(onlyFiles)lines.filter{it.attachment!=null}else lines
+                                val count=importLines(current.owner,chosen.id,records,self,media.files)
+                                val missing=media.requested-media.files.size
+                                "Added $count items to "+chosen.name+". Existing matches skipped."+
+                                    if(missing>0)" $missing files unavailable in this export." else ""
+                            }
                         }catch(_:Exception){result="Import interrupted. Reopen this export to resume. Saved copies will be skipped."}
                         finally{running=false}
                     }

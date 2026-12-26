@@ -318,28 +318,29 @@ internal fun ForwardStickers(files:List<File>,cancel:()->Unit,done:()->Unit){
 
 @Composable
 internal fun ReviewIncomingShare(share:app.orubus.exwa.IncomingShare,prefs:ExwaPrefs,close:()->Unit){
-    val source=share.streams.singleOrNull()
-    if(source!=null && source.authority?.substringAfterLast('@')?.startsWith("com.whatsapp.")==true){
-        val resolver=LocalContext.current.contentResolver
-        val export by produceState<Boolean?>(null,source){
-            value=withContext(Dispatchers.IO){
-                runCatching{
-                    val name=resolver.query(source,arrayOf("_display_name"),null,null,null)?.use{
-                        if(it.moveToFirst())it.getString(0)else null
-                    } ?: source.lastPathSegment.orEmpty()
-                    name.endsWith(".txt",true) || name.endsWith(".zip",true) ||
-                        resolver.getType(source) in setOf("text/plain","application/zip")
-                }.getOrDefault(false)
+    val context=LocalContext.current
+    if(share.streams.isNotEmpty() && share.streams.all{it.authority?.substringAfterLast('@')?.startsWith("com.whatsapp.")==true}){
+        var checked by remember(share){mutableStateOf(false)}
+        var candidate by remember(share){mutableStateOf<Uri?>(null)}
+        LaunchedEffect(share){
+            candidate=withContext(Dispatchers.IO){
+                share.streams.take(512).firstOrNull{uri->
+                    val name=displayFile(context,uri)
+                    name.startsWith("WhatsApp Chat with ",true) || name.endsWith(".zip",true) ||
+                        name.endsWith(".txt",true) || runCatching{context.contentResolver.getType(uri)}.getOrNull() in setOf("text/plain","application/zip")
+                }
             }
+            checked=true
         }
-        if(export==null)return
-        if(export==true){
+        if(!checked)return
+        val source=candidate
+        if(source!=null){
             var ordinary by remember{mutableStateOf(false)}
             var local by remember{mutableStateOf(false)}
             if(!ordinary){
-                if(local)LocalHistory(source,prefs,close)
+                if(local)LocalHistory(source,prefs,share.streams-source,close)
                 else AlertDialog(onDismissRequest=close,title={Text("WhatsApp file")},
-                    text={Text("Import an exported conversation as local text, or review this file as an attachment.")},
+                    text={Text("Import an exported conversation with available media, or review this file as an attachment.")},
                     confirmButton={TextButton(onClick={local=true}){Text("Import locally")}},
                     dismissButton={TextButton(onClick={ordinary=true}){Text("Review file")}})
                 return

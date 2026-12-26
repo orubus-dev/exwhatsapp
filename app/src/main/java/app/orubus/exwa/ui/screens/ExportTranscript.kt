@@ -7,7 +7,7 @@ import java.util.zip.ZipInputStream
 /** Reads Android and bracketed WhatsApp transcripts in the phone's local time.
  * Retain only recent text. A date that has two plausible readings needs review. */
 internal object ExportTranscript {
-    data class Line(val time:Long,val author:String,val body:String)
+    data class Line(val time:Long,val author:String,val body:String,val attachment:String?=null)
     data class Preview(val lines:List<Line>,val dayFirst:Boolean,val ambiguous:Boolean)
     private val stamp=Regex("""^\[?(\d{1,2})[./-](\d{1,2})[./-](\d{2,4}),?\s+(\d{1,2}):(\d\d)(?::\d\d)?\s*([ap]\.?\s?m\.?)?(?:\]\s*|\s+-\s+)(.*)$""",RegexOption.IGNORE_CASE)
     private val omitted=Regex("""^(?:<media omitted>|(?:image|audio|video|document|sticker|contact card|gif|media) omitted|(?:you deleted|this message was deleted)(?: this message)?\.?|.*<attached: .*>|.*\(file attached\))$""",RegexOption.IGNORE_CASE)
@@ -47,7 +47,17 @@ internal object ExportTranscript {
         fun flush(){
             if(author.isEmpty() || body.length>16384)return
             val value=body.toString().trim()
-            if(value.isNotEmpty() && !omitted.matches(value)){
+            val first=value.substringBefore('\n').trim()
+            val file=when{
+                first.endsWith("(file attached)",true)->first.dropLast(15).trim()
+                first.startsWith("<attached: ",true) && first.endsWith(">")->first.drop(11).dropLast(1).trim()
+                else->null
+            }
+            if(file!=null){
+                require(result.size<50000)
+                if(file.isNotEmpty() && '/' !in file && 92.toChar() !in file)
+                    result.add(Line(time,author,value.substringAfter('\n',"").trim(),file))
+            }else if(value.isNotEmpty() && !omitted.matches(value)){
                 require(result.size<50000)
                 result.add(Line(time,author,value))
             }

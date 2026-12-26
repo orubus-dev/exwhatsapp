@@ -463,6 +463,7 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     if let Some(im) = &m.image_message {
         e.kind = "image".into();
         e.body = im.caption.clone().unwrap_or_default();
+        if let Some(hash)=&im.file_sha256 {e.meta["digest"]=json!(hex::encode(hash));}
         e.meta["mimetype"] = json!(im.mimetype.clone().unwrap_or_default());
         e.meta["fileLength"]=json!(im.file_length.unwrap_or_default());
         e.meta["mediaKey"] = json!(b64(&im.media_key.clone().unwrap_or_default()));
@@ -473,6 +474,7 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     if let Some(v) = &m.video_message {
         e.kind = "video".into();
         e.body = v.caption.clone().unwrap_or_default();
+        if let Some(hash)=&v.file_sha256 {e.meta["digest"]=json!(hex::encode(hash));}
         e.meta["mimetype"] = json!(v.mimetype.clone().unwrap_or_default());
         e.meta["fileLength"]=json!(v.file_length.unwrap_or_default());
         e.meta["mediaKey"] = json!(b64(&v.media_key.clone().unwrap_or_default()));
@@ -492,6 +494,7 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
     }
     if let Some(a) = &m.audio_message {
         e.kind = if a.ptt.unwrap_or(false) { "ptt" } else { "audio" }.into();
+        if let Some(hash)=&a.file_sha256 {e.meta["digest"]=json!(hex::encode(hash));}
         e.meta["mimetype"] = json!(a.mimetype.clone().unwrap_or_default());
         e.meta["fileLength"]=json!(a.file_length.unwrap_or_default());
         e.meta["seconds"] = json!(a.seconds.unwrap_or(0));
@@ -508,6 +511,7 @@ pub fn extract_message(m: &proto::Message) -> Extracted {
         if let Some(text)=caption { e.meta["caption"]=json!(text); }
         if let Some(pages)=d.page_count.filter(|v|*v>0) {e.meta["pages"]=json!(pages);}
         preview_meta(&mut e,d.jpeg_thumbnail.as_ref(),None,None);
+        if let Some(hash)=&d.file_sha256 {e.meta["digest"]=json!(hex::encode(hash));}
         e.meta["mimetype"] = json!(d.mimetype.clone().unwrap_or_default());
         e.meta["fileName"] = json!(name);
         e.meta["fileLength"] = json!(d.file_length.unwrap_or(0));

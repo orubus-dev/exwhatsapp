@@ -127,7 +127,7 @@ async fn handle(shared: &Arc<Shared>, method: &str, params: &Value) -> Result<Va
 
         "history.importText" => {
             let added=shared.db.lock().map_err(|_|"Store unavailable")?
-                .import_text(&params,crate::pipeline::now_millis()).map_err(|_|"Check account and export")?;
+                .import_rows(&params,crate::pipeline::now_millis(),Some(&shared.config.media_path)).map_err(|_|"Check account and export")?;
             if added>0 { shared.emit("chats.updated",json!({"source":"local-history"})); }
             Ok(json!({"added":added}))
         }

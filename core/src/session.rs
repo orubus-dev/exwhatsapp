@@ -37,6 +37,7 @@ pub(crate) mod about;
 pub(crate) mod calls;
 pub(crate) mod create;
 mod retry;
+mod catchup;
 mod delivery;
 mod action;
 
@@ -644,7 +645,7 @@ async fn handle_node(
             #[cfg(feature="native-calls")]
             calls::start(shared,creds);
             shared.connected.store(true, Ordering::SeqCst);
-            if let Some(owner)=creds.phone_jid(){ resume_history(shared,owner); }
+            if let Some(owner)=creds.phone_jid(){ catchup::start(shared,owner.clone()); resume_history(shared,owner); }
             info!("CB:success — connection fully open");
             shared.emit("connection.state", json!({ "state": "open" }));
             // passive active + prekeys so the account is a valid receiver
@@ -1688,6 +1689,9 @@ pub async fn import_linked_creds(
         info!("companion replacement saved");
     }
     let (history_chats, history_messages) = import_relay_history(shared, &relay_history);
+    if relay_history["partial"].as_bool()==Some(true){
+        let _=db_of(shared).save_pref(&format!("history:recent:{}",me.id),"0");
+    }
     info!(
         "relay history imported: {history_chats} chats, {history_messages} messages"
     );
@@ -3105,20 +3109,6 @@ async fn process_decrypted(
     let ts = (wmi.message_timestamp.unwrap_or(0) as i64) * 1000;
     let ts = if ts <= 0 { crate::pipeline::now_millis() } else { ts };
 
-    // peer-protocol stanzas (category="peer") must be answered with a
-    // peer_msg receipt — history sync chunks, app-state key shares and
-    // on-demand requests all ride this category; the phone waits for it
-    // before sending anything else (whatsmeow message.go:941)
-    if is_peer && !msg_id.is_empty() {
-        let to = mref.chat_id.clone();
-        let receipt = proto::Node::new("receipt", vec![
-            ("id", msg_id.as_str()),
-            ("to", to.as_str()),
-            ("type", "peer_msg"),
-        ]);
-        let _ = send_node(io, transport, &receipt).await;
-    }
-
     // chat + author resolution (device-sent messages retarget the chat)
     let mut chat_id = mref.chat_id.clone();
     let mut from_me = mref.from_me;
@@ -3166,6 +3156,29 @@ async fn process_decrypted(
     }
 
     let ext = if mref.is_status { crate::pipeline::extract_status(&inner) } else { crate::pipeline::extract_message(&inner) };
+    // Persist incoming history work before acknowledging the peer stanza.
+    if let Some(hist)=&ext.proto_history {
+        if !mref.from_me || mref.is_group || mref.is_status{return Ok(())}
+        if !matches!(hist.sync_type,Some(7|8)){
+            let owner=creds.phone_jid().ok_or("Unlinked history")?;
+            let key=if msg_id.is_empty(){crate::pipeline::generate_message_id()}else{msg_id.clone()};
+            db_of(shared).enqueue_history(&owner,&key,&hist.encode_to_vec()).map_err(|_|"History checkpoint failed")?;
+        }
+    }
+    // peer-protocol stanzas (category="peer") must be answered with a
+    // peer_msg receipt — history sync chunks, app-state key shares and
+    // on-demand requests all ride this category; the phone waits for it
+    // before sending anything else (whatsmeow message.go:941)
+    if is_peer && !msg_id.is_empty() {
+        let to = mref.chat_id.clone();
+        let receipt = proto::Node::new("receipt", vec![
+            ("id", msg_id.as_str()),
+            ("to", to.as_str()),
+            ("type", "peer_msg"),
+        ]);
+        let _ = send_node(io, transport, &receipt).await;
+    }
+
     if mref.is_status && from_me && (ext.kind != "reaction" || ext.meta["targetChat"] != "status@broadcast") {
         return Ok(());
     }
@@ -3205,8 +3218,6 @@ async fn process_decrypted(
         // forever even though the chunks arrived.
         let hid = msg_id.clone();
         let owner=creds.phone_jid().ok_or("Unlinked history")?;
-        let key=if hid.is_empty(){crate::pipeline::generate_message_id()}else{hid.clone()};
-        db_of(shared).enqueue_history(&owner,&key,&hist.encode_to_vec()).map_err(|_|"History checkpoint failed")?;
         resume_history(shared,owner);
         if !hid.is_empty() {
             if let Some(me) = creds.phone_jid() {
@@ -3588,6 +3599,9 @@ async fn process_history(shared: Arc<Shared>, owner:&str, notif: &proto::History
             }
 
             if !complete{return Err(rusqlite::Error::InvalidQuery);}
+            if msg_count>0 && matches!(notif.sync_type,Some(3|6)){
+                let _=db_of(&shared).delete_pref(&format!("history:recent:{owner}"));
+            }
             info!("history chunk: {chat_count} chats, {msg_count} messages (progress {})", notif.progress.unwrap_or(0));
             shared.emit("history.progress", json!({
                 "progress": notif.progress.unwrap_or(0),

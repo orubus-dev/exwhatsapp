@@ -6,6 +6,7 @@ use crate::proto::{Node, NodeContent};
 use std::collections::BTreeSet;
 
 pub struct Plan {
+    window:Option<crate::store::inbox::Anchor>,
     group: String,
     mode: String,
     peers: BTreeSet<String>,
@@ -577,6 +578,7 @@ pub(super) async fn deliver_pending(
             return Err("Incomplete status audience".into());
         }
         let plan = Plan {
+            window:None,
             group: group.into(),
             mode,
             peers,
@@ -666,8 +668,16 @@ fn history_payload(id:&str,recent:bool)->Result<Vec<u8>,String>{
 }
 
 pub(super) async fn request_history(shared:&Arc<Shared>,recent:bool)->Result<serde_json::Value,String>{
+    request_peer(shared,recent,None,None).await
+}
+
+pub(super) async fn request_window(shared:&Arc<Shared>,owner:&str,a:crate::store::inbox::Anchor)->Result<serde_json::Value,String>{
+    request_peer(shared,true,Some(owner),Some(a)).await
+}
+async fn request_peer(shared:&Arc<Shared>,recent:bool,owner:Option<&str>,window:Option<crate::store::inbox::Anchor>)->Result<serde_json::Value,String>{
     let tx=wait_session(shared,5).await.ok_or("Offline")?;
     let creds=load_creds(shared);
+    if owner.is_some() && creds.phone_jid().as_deref()!=owner{return Err("Session changed".into())}
     let peer=primary(&creds)?;
     let mut bundles=HashMap::new();
     let missing=signal::load_session(&db_of(shared),&peer,0).is_none();
@@ -679,7 +689,7 @@ pub(super) async fn request_history(shared:&Arc<Shared>,recent:bool)->Result<ser
         let bundle=parse_key_bundle(user).filter(valid_bundle).ok_or("Unverified primary")?;
         bundles.insert(peer.clone(),bundle);
     }
-    let plan=Plan{group:peer.clone(),peers:BTreeSet::from([peer]),mode:if recent{"recent-peer"}else{"history-peer"}.into(),
+    let plan=Plan{window,group:peer.clone(),peers:BTreeSet::from([peer]),mode:if recent{"recent-peer"}else{"history-peer"}.into(),
         identities:HashMap::new(),bundles,message:proto::Message::default(),id:crate::pipeline::generate_message_id()};
     let (reply,rx)=oneshot::channel();
     tx.send(Cmd::SendEncrypted{plan:Box::new(plan),reply}).map_err(|_|"Offline")?;
@@ -728,7 +738,11 @@ impl Plan {
             if primary(creds)?!=self.group || self.peers.len()!=1 || !self.peers.contains(&self.group) || !self.identities.is_empty(){
                 return Err("Invalid primary".into());
             }
-            let body=history_payload(&self.id,self.mode=="recent-peer")?;
+            let body=if let Some(ref a)=self.window {
+                let m=db.message_by_id(&a.id).ok().flatten().ok_or("History cursor unavailable")?;
+                if m.chat_id!=a.chat || m.deleted || m.view_once || m.ts!=a.ts || m.from_me!=a.mine{return Err("History cursor changed".into())}
+                catchup::payload(a)?
+            }else{history_payload(&self.id,self.mode=="recent-peer")?};
             return self.seal_payload(db,creds,Some(body));
         }
         self.seal_payload(db,creds,None)
@@ -740,7 +754,7 @@ impl Plan {
         if !valid_member(&peer) || peers.is_empty() || peers.iter().any(|p|strip_device(p)!=peer) {
             return Err("Invalid call recipients".into())
         }
-        Self{group:peer,peers,bundles,mode:String::new(),identities:HashMap::new(),
+        Self{window:None,group:peer,peers,bundles,mode:String::new(),identities:HashMap::new(),
             message:proto::Message::default(),id:String::new()}.seal_payload(db,creds,Some(body))
     }
 
@@ -1071,6 +1085,7 @@ mod tests {
         let c = owner();
         let db = Store::open(":memory:").unwrap();
         let mut plan = Plan {
+            window:None,
             group: "101@lid".into(),
             mode: String::new(),
             peers: BTreeSet::new(),
@@ -1178,6 +1193,7 @@ mod tests {
         let mut wmi = crate::pipeline::build_text_wmi("12@g.us", "Group reply", 1000);
         apply_quote(&mut wmi, "quote", "101@lid", "Earlier");
         let mut plan = Plan {
+            window:None,
             group: "12@g.us".into(),
             mode: "lid".into(),
             peers: BTreeSet::new(),
