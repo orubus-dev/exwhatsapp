@@ -1,10 +1,10 @@
-# EXWA 0.3.36 — Lifeline
+# EXWA 0.3.39 — Continuity
 
-Update the package already installed on your phone. Use exwa-0.3.36.apk for app.orubus.exwa and exwa2-0.3.36.apk for app.orubus.whatsapp. Keep EXWA installed and allow extra time and free space for the first start of each account.
+Install the APK for the EXWA package already on your phone. Keep the existing installation and linked session.
 
-- SQLite 3.55.0 and separate notification reads reduce exposure to database locking problems.
-- First start checks a copy of the prior database, including pending transactions. If damaged, EXWA tries to rebuild readable records with fresh indexes. It retains the originals in private storage. Unreadable data may be lost.
-- Each running account checks every 30 minutes for a verified snapshot due every six hours. The two newest successful snapshots stay in private app storage. They do not include external media and cannot survive uninstalling or clearing app data. Background contact lookups may lag behind recent changes.
-- Preserve WebRTC JNI initialization classes in signed builds.
+- Reuse the read-only history connection and retry temporary database lock failures.
+- Commit live messages and inbox changes together. Preserve newer previews on delayed delivery.
+- Import recent text from a direct WhatsApp chat using the local import action in settings or by sharing a text export to EXWA. Confirm the account, your name in the export and the destination before importing.
+- Label imported copies and skip matching messages on retry. Matching uses direction, minute and text because exports do not contain original message IDs.
 
-If migration cannot safely finish, keep the installation intact for recovery.
+Imports cover the last 30 days of supported text. They do not restore attachments, group messages, server-side records or delivery receipts. Use the original phone’s date order and time zone. Keep the original WhatsApp history.

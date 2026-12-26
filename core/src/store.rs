@@ -1,6 +1,7 @@
 //! SQLite session store. Lives inside app-private storage; nothing leaves
 //! the device.
 
+mod inbox;
 use crate::proto;
 use rusqlite::{params, Connection};
 use std::sync::atomic::{AtomicU64, Ordering};

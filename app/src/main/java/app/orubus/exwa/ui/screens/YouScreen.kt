@@ -667,6 +667,8 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                 Divider()
                 CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "search" }
                 Divider()
+                LocalImportButton(prefs)
+                Divider()
                 CardRow(Icons.Filled.ChatBubble,"Sync recent chats",subtitle=recoveryNote ?: "Request the latest messages from your primary phone") { requestHistory(true) }
                 Divider()
                 CardRow(Icons.Filled.ChatBubble,"Recover missing messages",subtitle="Request full history where supported") { requestHistory(false) }

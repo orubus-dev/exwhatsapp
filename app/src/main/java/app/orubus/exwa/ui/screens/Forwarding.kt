@@ -318,6 +318,34 @@ internal fun ForwardStickers(files:List<File>,cancel:()->Unit,done:()->Unit){
 
 @Composable
 internal fun ReviewIncomingShare(share:app.orubus.exwa.IncomingShare,prefs:ExwaPrefs,close:()->Unit){
+    val source=share.streams.singleOrNull()
+    if(source!=null && source.authority?.substringAfterLast('@')?.startsWith("com.whatsapp.")==true){
+        val resolver=LocalContext.current.contentResolver
+        val export by produceState<Boolean?>(null,source){
+            value=withContext(Dispatchers.IO){
+                runCatching{
+                    val name=resolver.query(source,arrayOf("_display_name"),null,null,null)?.use{
+                        if(it.moveToFirst())it.getString(0)else null
+                    } ?: source.lastPathSegment.orEmpty()
+                    name.endsWith(".txt",true) || name.endsWith(".zip",true) ||
+                        resolver.getType(source) in setOf("text/plain","application/zip")
+                }.getOrDefault(false)
+            }
+        }
+        if(export==null)return
+        if(export==true){
+            var ordinary by remember{mutableStateOf(false)}
+            var local by remember{mutableStateOf(false)}
+            if(!ordinary){
+                if(local)LocalHistory(source,prefs,close)
+                else AlertDialog(onDismissRequest=close,title={Text("WhatsApp file")},
+                    text={Text("Import an exported conversation as local text, or review this file as an attachment.")},
+                    confirmButton={TextButton(onClick={local=true}){Text("Import locally")}},
+                    dismissButton={TextButton(onClick={ordinary=true}){Text("Review file")}})
+                return
+            }
+        }
+    }
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var busy by remember{mutableStateOf(false)}

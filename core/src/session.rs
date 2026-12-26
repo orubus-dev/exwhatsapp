@@ -3339,12 +3339,12 @@ async fn process_decrypted(
     let (muted, archived, duplicate) = {
         let db = db_of(shared);
         let current = db.list_chat_row(&chat_id);
-        let previous = db.message_by_id(&msg_id).ok().flatten();
+        let previous = db.message_by_id(&msg_id).map_err(|_|"Cannot check message")?;
         let duplicate = previous.is_some();
         let resolved = previous.as_ref().is_some_and(|v|v.kind=="view_once_notice")
             && db.resolve_once_notice(&row).unwrap_or(false);
         if !duplicate {
-            db.insert_message(&row).map_err(|_| "Failed to save message".to_string())?;
+            db.commit_inbox(&row,&chat_row).map_err(|_| "Failed to save message and chat".to_string())?;
         }
         if (!duplicate || resolved) && row.view_once && !from_me && !mref.is_status {
             if let Some((path,key,digest,lifetime))=crate::pipeline::protected_attachment(&inner){
@@ -3353,15 +3353,6 @@ async fn process_decrypted(
                 info!("sync: protected attachment received");
             }else{info!("sync: protected attachment without media");}
             if resolved { shared.emit("chats.updated",json!({"source":"attachment-ready"})); }
-        }
-        if !duplicate {
-            if !from_me && !mref.is_status {
-                db.bump_unread(&chat_id).ok();
-            }
-            upsert_chat_preserving(&db, &chat_row);
-            if mref.is_status {
-                db.set_chat_flags(&chat_id, Some(true), None, None, None).ok();
-            }
         }
         (current.as_ref().is_some_and(|c| c.muted),current.is_some_and(|c| c.archived),duplicate)
     };

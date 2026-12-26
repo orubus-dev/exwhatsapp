@@ -1076,7 +1076,7 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                             if(msg.fromMe)(chat?.name?:"Contact")+" • Status" else "You • Status"
                         }else quoted?.let(names::label)?:"Quoted message"
                         Box(Modifier.fillMaxWidth().background(if(msg.id==hit?.id || msg.id==highlight || msg.id in basket)accent.copy(alpha=.23f) else Color.Transparent,RoundedCornerShape(12.dp))){
-                            SwipeReply(msg, enabled = job==null && editing == null && !sending && !recording, onReply = { startReply(msg) }) {
+                            SwipeReply(msg, enabled = !msg.id.startsWith("local-export-") && job==null && editing == null && !sending && !recording, onReply = { startReply(msg) }) {
                                 if(msg.kind=="call" && !msg.deleted && !msg.viewOnce){
                                     ThreadCallCard(msg,cp,chat,o.on("calls",default=true),
                                         available=!recording && !sending && editing==null && !callNote,
@@ -1096,7 +1096,8 @@ fun ChatScreen(chatId: String, chat: app.orubus.exwa.data.Chat?,
                                             if(storyPreview==null)ctx.notice("Status no longer available")
                                         }else{if(finding)closeFind();jump=quoteId}
                                     },edits={revisionId=msg.id},photo={if(msg.pendingNotice()) noticeId=msg.id else oneTime=msg}, onLongPress = { y ->
-                                        if(job!=null)cancelVisible=!cancelVisible
+                                        if(msg.id.startsWith("local-export-"))ctx.notice("Local text copy · no WhatsApp message ID")
+                                        else if(job!=null)cancelVisible=!cancelVisible
                                         else{if(finding)closeFind();pressY=y;selected = msg;keyboard?.hide()}
                                     }
                                 )
@@ -2070,7 +2071,9 @@ private fun Stamp(msg:Message,onOut:Color,cp:ChatPal,onMedia:Boolean=false){
             color = if (onMedia) Color.White else if (mine) onOut.copy(alpha = 0.72f)
                     else cp.textDim
         )
-        if (mine) {
+        if(msg.id.startsWith("local-export-")) {
+            Text(" · Imported",fontSize=10.sp,color=if(mine)onOut else cp.textDim)
+        } else if (mine) {
             Spacer(Modifier.width(3.dp))
             Icon(
                 if(msg.status=="pending")Icons.Filled.Schedule else if (msg.status in setOf("delivered","read","played")) Icons.Filled.DoneAll else Icons.Filled.Check,
