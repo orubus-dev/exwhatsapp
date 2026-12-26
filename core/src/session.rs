@@ -3144,6 +3144,16 @@ async fn process_decrypted(
         chat_id = db_of(shared).existing_thread(&chat_id);
     }
 
+    if let Some(pm)=inner.protocol_message.as_ref().filter(|pm|pm.ptype==Some(17)) {
+        if mref.from_me && !mref.is_group && !mref.is_status {
+            if let Some(reply)=pm.peer_response.as_deref().and_then(history_response) {
+                info!("history response: {reply}");
+                shared.emit("history.answer",json!({"state":reply}));
+            }
+        }
+        return Ok(());
+    }
+
     // pushname → contact name (history sync + live)
     if let Some(pn) = &wmi.push_name {
         if !pn.is_empty() && !from_me {
@@ -3181,6 +3191,14 @@ async fn process_decrypted(
 
     // history sync notifications ride protocol messages from our own jid
     if let Some(hist) = &ext.proto_history {
+        if !mref.from_me || mref.is_group || mref.is_status {return Ok(());}
+        if matches!(hist.sync_type,Some(7|8)) {
+            let state=if hist.sync_type==Some(7){"no_history"}else{"access_status"};
+            info!("history response: {state}");
+            shared.emit("history.answer",json!({"state":state}));
+            return Ok(());
+        }
+        info!("history notification: type={:?}",hist.sync_type);
         // MANDATORY hist_sync receipt (whatsmeow message.go:913): without it
         // the primary phone never marks the chunk as delivered, keeps the
         // bootstrap open, and a freshly linked device sits on "No chats yet"
@@ -3477,6 +3495,12 @@ async fn process_history(shared: Arc<Shared>, owner:&str, notif: &proto::History
                     Some(c) if !c.is_empty() => c.clone(),
                     _ => continue,
                 };
+                let cid={
+                    let db=db_of(&shared);
+                    if let Some(pn)=&conv.pn_jid {db.remember_number(&cid,pn);}
+                    if let Some(lid)=&conv.lid_jid {db.remember_number(&cid,lid);}
+                    db.existing_thread(&crate::pipeline::strip_device(&cid))
+                };
                 let name = conv
                     .display_name
                     .clone()
@@ -3499,8 +3523,6 @@ async fn process_history(shared: Arc<Shared>, owner:&str, notif: &proto::History
                 };
                 {
                     let db = db_of(&shared);
-                    if let Some(pn) = &conv.pn_jid { db.remember_number(&cid, pn); }
-                    if let Some(lid) = &conv.lid_jid { db.remember_number(&cid, lid); }
                     #[cfg(feature="native-calls")]
                     import_presence_token(&db, conv);
                     // A history replay is not an unarchive or unmute action.
@@ -3528,7 +3550,7 @@ async fn process_history(shared: Arc<Shared>, owner:&str, notif: &proto::History
                         .and_then(|k| k.participant.clone())
                         .or_else(|| w.participant.clone())
                         .unwrap_or_default();
-                    let mts = (w.message_timestamp.unwrap_or(0) as i64) * 1000;
+                    let Some(mts)=w.message_timestamp.and_then(|t|i64::try_from(t).ok()).and_then(|t|t.checked_mul(1000)) else{continue};
                     let body_msg = w.message.clone().unwrap_or_default();
                     let is_status_chat = cid == "status@broadcast";
                     let ext = if is_status_chat { crate::pipeline::extract_status(&body_msg) } else { crate::pipeline::extract_message(&body_msg) };
@@ -3552,7 +3574,12 @@ async fn process_history(shared: Arc<Shared>, owner:&str, notif: &proto::History
                         reactions: String::new(),
                     };
                     let db = db_of(&shared);
-                    if db.message_by_id(&id)?.is_some(){continue;}
+                    if let Some(previous)=db.message_by_id(&id)? {
+                        // Fill an empty historical stub only. Never resurrect deleted or consumed media.
+                        if previous.chat_id!=cid || previous.deleted || previous.edited || previous.view_once ||
+                            previous.kind!="text" || !previous.body.trim().is_empty() || row.view_once ||
+                            (row.kind=="text" && row.body.trim().is_empty()) {continue;}
+                    }
                     db.insert_message(&row)?;
                     if is_status_chat && fm {sync_views(&db,&id,&w,crate::pipeline::now_millis()).ok();}
                     msg_count += 1;
@@ -4028,6 +4055,37 @@ pub(crate) use blocks::blocklist;
 pub(crate) use group::registration;
 
 
-pub async fn request_history(shared:&Arc<Shared>)->Result<serde_json::Value,String>{
-    group::request_history(shared).await
+pub async fn request_history(shared:&Arc<Shared>,recent:bool)->Result<serde_json::Value,String>{
+    group::request_history(shared,recent).await
+}
+
+fn history_response(bytes:&[u8])->Option<&'static str>{
+    use waproto::{protobuf::Message as Pb,whatsapp::message as wa};
+    use wa::peer_data_operation_request_response_message::peer_data_operation_result::FullHistorySyncOnDemandResponseCode as Code;
+    let answer=wa::PeerDataOperationRequestResponseMessage::decode_from_slice(bytes).ok()?;
+    match answer.peer_data_operation_request_type? {
+        wa::PeerDataOperationRequestType::FULL_HISTORY_SYNC_ON_DEMAND=>{
+            let code=answer.peer_data_operation_result.iter().find_map(|item|item.full_history_sync_on_demand_request_response.response_code);
+            Some(match code {
+                Some(Code::REQUEST_SUCCESS)=>"accepted",
+                Some(Code::DECLINED_SHARING_HISTORY)=>"declined",
+                Some(Code::REQUEST_TIME_EXPIRED)=>"expired",
+                Some(Code::ERROR_REQUEST_ON_NON_SMB_PRIMARY)=>"business_only",
+                Some(Code::ERROR_HOSTED_DEVICE_NOT_CONNECTED)=>"offline",
+                _=>"unavailable"
+            })
+        }
+        wa::PeerDataOperationRequestType::RECENT_CONVERSATIONS_ON_DEMAND_REQUEST=>Some("recent_answer"),
+        _=>None
+    }
+}
+
+#[test]
+fn peer_answers_are_not_import_confirmations(){
+    assert_eq!(history_response(&[8,6,26,4,50,2,16,4]),Some("business_only"));
+    assert_eq!(history_response(&[8,6,26,4,50,2,16,2]),Some("declined"));
+    assert_eq!(history_response(&[8,6,26,4,50,2,16,0]),Some("accepted"));
+    assert_eq!(history_response(&[8,15]),Some("recent_answer"));
+    assert_eq!(history_response(&[8,1]),None);
+    assert_eq!(history_response(&[255]),None);
 }

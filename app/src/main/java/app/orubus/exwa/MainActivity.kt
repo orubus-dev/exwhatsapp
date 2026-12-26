@@ -529,7 +529,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
     // bursts of history events and run the reads outside the render thread.
     LaunchedEffect(cacheChecked, naming, refreshTick) {
         if(!cacheChecked || naming==null)return@LaunchedEffect
-        val refreshEvents = setOf("socket.opened", "message.new", "message.update", "message.status",
+        val refreshEvents = setOf("socket.opened", "connection.state", "message.new", "message.update", "message.status",
             "chats.updated", "history.progress")
         CoreBus.events.filter { it.optString("event") in refreshEvents }
             .onStart { emit(JSONObject()) }.conflate().collect {
@@ -542,7 +542,7 @@ private fun LinkedScreens(prefs: ExwaPrefs, uiMode: String) {
                         unavailable=false
                         break
                     }catch(_:android.database.sqlite.SQLiteException){
-                        if(loadedFull || retries>=3){unavailable=true;break}
+                        if(retries>=5){unavailable=true;break}
                         delay(120L shl retries)
                         retries++
                     }

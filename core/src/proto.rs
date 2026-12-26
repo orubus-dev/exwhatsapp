@@ -575,6 +575,8 @@ pub struct HistorySyncNotification {
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ProtocolMessage {
+    #[prost(bytes = "vec", optional, tag = "17")]
+    pub peer_response: Option<Vec<u8>>,
     #[prost(message, optional, tag = "1")]
     pub key: Option<MessageKey>,
     #[prost(uint32, optional, tag = "2")]

@@ -108,6 +108,50 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
+    var recoveryNote by remember { mutableStateOf<String?>(null) }
+    var recoveryAttempt by remember { mutableStateOf(0) }
+    fun requestHistory(recent:Boolean) {
+        if(requestingHistory)return
+        requestingHistory=true
+        recoveryAttempt++
+        val attempt=recoveryAttempt
+        recoveryNote="Sending request…"
+        scope.launch {
+            try {
+                val sent=CoreBus.request("history.request",JSONObject().put("recent",recent)).optBoolean("ok")
+                if(recoveryNote=="Sending request…")recoveryNote=if(sent) "Waiting for messages from your primary phone…" else "Request failed. Check that both phones are online."
+                if(sent){
+                    kotlinx.coroutines.delay(30000)
+                    if(attempt==recoveryAttempt && recoveryNote?.startsWith("Waiting")==true)
+                        recoveryNote="No messages received yet. Your primary phone may not support this request."
+                }
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){ if(recoveryNote=="Sending request…")recoveryNote="No confirmation. Check that both phones are online." }
+            finally {requestingHistory=false}
+        }
+    }
+    LaunchedEffect(Unit){
+        CoreBus.events.collect { ev ->
+            if(recoveryAttempt>0) {
+                val data=ev.optJSONObject("data")
+                when(ev.optString("event")){
+                    "history.answer" -> recoveryNote=when(data?.optString("state")){
+                        "business_only" -> "Full transfer requires a supported business account. Try Sync recent chats."
+                        "declined" -> "Your primary phone declined the transfer."
+                        "expired" -> "The transfer request expired."
+                        "no_history" -> "Your primary phone returned no history."
+                        "offline" -> "Your primary phone is offline."
+                        "accepted","access_status","recent_answer" -> "Waiting for messages from your primary phone…"
+                        else -> "Your primary phone could not share this history."
+                    }
+                    "history.progress" -> if(data!=null){
+                        recoveryNote=if(data.optInt("progress")<0) "Transfer interrupted. EXWA will retry." else
+                            "Last batch saved · "+data.optInt("messages")+" new messages"
+                    }
+                }
+            }
+        }
+    }
     val phone by prefs.phone.collectAsStateWithLifecycle(initialValue = "")
     val originalAccent by prefs.accent.collectAsStateWithLifecycle(initialValue = "whatsapp")
     val darkMode by prefs.darkMode.collectAsStateWithLifecycle(initialValue = "dark")
@@ -623,20 +667,9 @@ fun YouScreen(prefs: ExwaPrefs, chats: List<app.orubus.exwa.data.Chat>, openChat
                 Divider()
                 CardRow(Icons.Filled.ChatBubble, "Search chat history") { featureOpen = "search" }
                 Divider()
-                CardRow(Icons.Filled.ChatBubble, if(requestingHistory) "Requesting history…" else "Recover missing messages") {
-                    if(!requestingHistory) {
-                        requestingHistory=true
-                        scope.launch {
-                            try {
-                                val sent=CoreBus.request("history.request").optBoolean("ok")
-                                android.widget.Toast.makeText(ctx,if(sent) "Request sent. Check your primary phone for approval." else "Request failed. Check both phones are online.",android.widget.Toast.LENGTH_LONG).show()
-                            } catch(e:kotlinx.coroutines.CancellationException){throw e}
-                            catch(_:Exception){
-                                android.widget.Toast.makeText(ctx,"No confirmation. Check your primary phone.",android.widget.Toast.LENGTH_LONG).show()
-                            } finally { requestingHistory=false }
-                        }
-                    }
-                }
+                CardRow(Icons.Filled.ChatBubble,"Sync recent chats",subtitle=recoveryNote ?: "Request the latest messages from your primary phone") { requestHistory(true) }
+                Divider()
+                CardRow(Icons.Filled.ChatBubble,"Recover missing messages",subtitle="Request full history where supported") { requestHistory(false) }
                 Divider()
                 CardRow(Icons.Filled.Palette, "Appearance", expandable = expanded == "appearance") {
                     expanded = if (expanded == "appearance") null else "appearance"

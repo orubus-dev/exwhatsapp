@@ -636,15 +636,27 @@ fn primary(creds:&Creds)->Result<String,String>{
     Ok(peer)
 }
 
-fn full_history(id:&str)->Result<Vec<u8>,String>{
+fn history_payload(id:&str,recent:bool)->Result<Vec<u8>,String>{
     use waproto::{protobuf::{Message as Pb,MessageField},whatsapp as wa};
-    let mut meta=wa::message::FullHistorySyncOnDemandRequestMetadata::default();
-    meta.request_id=Some(id.to_owned());
-    let mut req=wa::message::peer_data_operation_request_message::FullHistorySyncOnDemandRequest::default();
-    req.request_metadata=MessageField::some(meta);
     let mut op=wa::message::PeerDataOperationRequestMessage::default();
-    op.peer_data_operation_request_type=Some(wa::message::PeerDataOperationRequestType::FULL_HISTORY_SYNC_ON_DEMAND);
-    op.full_history_sync_on_demand_request=MessageField::some(req);
+    if recent {
+        let mut req=wa::message::peer_data_operation_request_message::RecentConversationsOnDemandRequest::default();
+        req.conversation_count=Some(50);
+        req.messages_per_conversation=Some(100);
+        op.peer_data_operation_request_type=Some(wa::message::PeerDataOperationRequestType::RECENT_CONVERSATIONS_ON_DEMAND_REQUEST);
+        op.recent_conversations_on_demand_request=MessageField::some(req);
+    } else {
+        let mut meta=wa::message::FullHistorySyncOnDemandRequestMetadata::default();
+        meta.request_id=Some(id.to_owned());
+        let mut req=wa::message::peer_data_operation_request_message::FullHistorySyncOnDemandRequest::default();
+        req.request_metadata=MessageField::some(meta);
+        let mut config=wa::device_props::HistorySyncConfig::default();
+        config.storage_quota_mb=Some(10240);
+        config.inline_initial_payload_in_e2_ee_msg=Some(true);
+        req.history_sync_config=MessageField::some(config);
+        op.peer_data_operation_request_type=Some(wa::message::PeerDataOperationRequestType::FULL_HISTORY_SYNC_ON_DEMAND);
+        op.full_history_sync_on_demand_request=MessageField::some(req);
+    }
     let mut pm=wa::message::ProtocolMessage::default();
     pm.r#type=Some(wa::message::protocol_message::Type::PEER_DATA_OPERATION_REQUEST_MESSAGE);
     pm.peer_data_operation_request_message=MessageField::some(op);
@@ -653,7 +665,7 @@ fn full_history(id:&str)->Result<Vec<u8>,String>{
     msg.try_encode_to_vec().map_err(|_|"History request encoding failed".into())
 }
 
-pub(super) async fn request_history(shared:&Arc<Shared>)->Result<serde_json::Value,String>{
+pub(super) async fn request_history(shared:&Arc<Shared>,recent:bool)->Result<serde_json::Value,String>{
     let tx=wait_session(shared,5).await.ok_or("Offline")?;
     let creds=load_creds(shared);
     let peer=primary(&creds)?;
@@ -667,7 +679,7 @@ pub(super) async fn request_history(shared:&Arc<Shared>)->Result<serde_json::Val
         let bundle=parse_key_bundle(user).filter(valid_bundle).ok_or("Unverified primary")?;
         bundles.insert(peer.clone(),bundle);
     }
-    let plan=Plan{group:peer.clone(),peers:BTreeSet::from([peer]),mode:"history-peer".into(),
+    let plan=Plan{group:peer.clone(),peers:BTreeSet::from([peer]),mode:if recent{"recent-peer"}else{"history-peer"}.into(),
         identities:HashMap::new(),bundles,message:proto::Message::default(),id:crate::pipeline::generate_message_id()};
     let (reply,rx)=oneshot::channel();
     tx.send(Cmd::SendEncrypted{plan:Box::new(plan),reply}).map_err(|_|"Offline")?;
@@ -678,6 +690,8 @@ pub(super) async fn request_history(shared:&Arc<Shared>)->Result<serde_json::Val
 }
 
 impl Plan {
+    fn history_peer(&self)->bool{matches!(self.mode.as_str(),"history-peer"|"recent-peer")}
+
     // Match whatsapp-rust's status addon path. Resolve and encrypt as a direct
     // send to the author. Only the outer reaction stanza uses the status JID.
     fn stanza_destination(&self, creds: &Creds) -> Result<&str, String> {
@@ -710,11 +724,11 @@ impl Plan {
     // sender key per message prevents access by former members and avoids
     // relying on a stale list of devices that received earlier keys.
     pub(super) fn seal(self, db: &crate::store::Store, creds: &Creds) -> Result<Node, String> {
-        if self.mode=="history-peer" {
+        if self.history_peer() {
             if primary(creds)?!=self.group || self.peers.len()!=1 || !self.peers.contains(&self.group) || !self.identities.is_empty(){
                 return Err("Invalid primary".into());
             }
-            let body=full_history(&self.id)?;
+            let body=history_payload(&self.id,self.mode=="recent-peer")?;
             return self.seal_payload(db,creds,Some(body));
         }
         self.seal_payload(db,creds,None)
@@ -784,7 +798,7 @@ impl Plan {
             let mine = base == strip_device(&me.id) || base == strip_device(&me.lid);
             let content = if grouped {
                 &packet
-            } else if mine && self.mode!="history-peer" {
+            } else if mine && !self.history_peer() {
                 &own
             } else {
                 &direct
@@ -829,7 +843,7 @@ impl Plan {
             enc.content = NodeContent::Bytes(signal::encrypt_group_message(&mut key, &direct));
             payload.push(enc);
         }
-        if self.mode=="history-peer" {
+        if self.history_peer() {
             payload.push(Node::new("meta",vec![("appdata","default")]));
             payload.push(nodes[0].child("enc").ok_or("No peer envelope")?.clone());
         } else {
@@ -867,7 +881,7 @@ impl Plan {
                 },
             ),
         ];
-        if self.mode=="history-peer" {
+        if self.history_peer() {
             attrs.push(("category","peer"));
             attrs.push(("push_priority","high"));
         }
@@ -1391,7 +1405,12 @@ fn quoted_attachment(m:&crate::store::MessageRow)->Option<proto::Message>{
 #[test]
 fn history_request_is_a_peer_operation(){
     use waproto::{protobuf::Message as Pb, whatsapp as wa};
-    let data=full_history("backfill").unwrap();
+    let recent=wa::Message::decode_from_slice(&history_payload("recent",true).unwrap()).unwrap();
+    let request=&recent.protocol_message.peer_data_operation_request_message;
+    assert_eq!(request.recent_conversations_on_demand_request.conversation_count,Some(50));
+    assert_eq!(request.recent_conversations_on_demand_request.messages_per_conversation,Some(100));
+    assert!(request.full_history_sync_on_demand_request.as_option().is_none());
+    let data=history_payload("backfill",false).unwrap();
     let m=wa::Message::decode_from_slice(&data).unwrap();
     assert!(m.conversation.is_none());
     assert_eq!(m.protocol_message.peer_data_operation_request_message.full_history_sync_on_demand_request.request_metadata.request_id.as_deref(),Some("backfill"));
