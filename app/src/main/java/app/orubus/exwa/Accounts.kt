@@ -44,10 +44,17 @@ object Accounts {
         "$base:account3","$base:engine3"->3
         else->error("Unknown account process")
     }
+    private var engineProcess=false
+    // Android SQLite must never open the writer's file in the native writer
+    // process. Closing an unrelated descriptor can release process-wide locks.
+    fun historyFile(ctx:Context):File = files(ctx).resolve(
+        if(engineProcess)"verified75.db" else "exwa75.db"
+    )
     fun init(ctx:Context) {
         val process=if(android.os.Build.VERSION.SDK_INT>=28)Application.getProcessName()
         else ctx.getSystemService(android.app.ActivityManager::class.java).runningAppProcesses
             .first{it.pid==android.os.Process.myPid()}.processName
+        engineProcess=process.startsWith(ctx.packageName+":engine")
         slot=slotOf(process,ctx.packageName)
     }
     fun root(base:File,id:Int=slot):File {

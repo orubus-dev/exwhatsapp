@@ -45,7 +45,7 @@ internal data class CallWire(val kind:String,val id:String,val video:Boolean,val
             if(!phone.matches(Regex("[1-9][0-9]{6,14}@s\\.whatsapp\\.net")))return false
             return withContext(Dispatchers.IO){
                 runCatching {
-                    val path=Accounts.files(ctx).resolve("exwa.db").path
+                    val path=Accounts.historyFile(ctx).path
                     val flags=SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
                     SQLiteDatabase.openDatabase(path,null,flags){}.use { db ->
                         db.rawQuery("SELECT v FROM prefs WHERE k=? LIMIT 2",arrayOf("number:"+lid)).use { c ->

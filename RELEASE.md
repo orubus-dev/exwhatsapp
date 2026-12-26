@@ -1,22 +1,10 @@
-# EXWA 0.3.34 — Resonance
+# EXWA 0.3.35 — Lifeline
 
-**Choose the package already on your phone.** Use `exwa-0.3.34.apk` for `app.orubus.exwa` or `exwa2-0.3.34.apk` for `app.orubus.whatsapp`. Lab uses a separate package and signing identity. Keep it installed to preserve its accounts.
+Update the package already installed on your phone. Use exwa-0.3.35.apk for app.orubus.exwa and exwa2-0.3.35.apk for app.orubus.whatsapp. Keep EXWA installed and allow extra time and free space for the first start of each account.
 
-## Orubus Voice
+- SQLite 3.55.0 and separate notification reads reduce exposure to database locking problems.
+- First start checks a copy of the prior database, including pending transactions. If damaged, EXWA tries to rebuild readable records with fresh indexes. It retains the originals in private storage. Unreadable data may be lost.
+- Each running account checks every 30 minutes for a verified snapshot due every six hours. The two newest successful snapshots stay in private app storage. They do not include external media and cannot survive uninstalling or clearing app data. Background contact lookups may lag behind recent changes.
+- Preserve WebRTC JNI initialization classes in signed builds.
 
-- Open Orubus, tap the voice control and select Voice 1 through Voice 4. EXWA remembers your choice for each account.
-- Live calls use the Duck AI 0.5.0 SDK's WebRTC audio. Mute, switch audio outputs or end the call in Orubus. The provider may use a default voice if it rejects the selected options.
-- Sharing the last six text exchanges is optional. Read Aloud keeps the microphone off.
-- The same SDK handles text, web search, image creation and photo questions. These features need an internet connection and remain subject to service availability and usage limits.
-
-## Messaging, Status and calls
-
-- Seek by dragging in the lower half of a video status. Drag right to move forward and left to go back. Use the upper half to move between posts.
-- Choose whether to preload statuses on Wi-Fi or mobile data. Compatible status and chat videos can start before the whole download finishes.
-- Play consecutive voice notes in the background and keep your playback speed. Archived chats stay quiet.
-- Use the revised call controls, profile About, status likes and chat reaction badges.
-- For view-once notices that arrive without media, use **Open in WhatsApp** with the receiving account selected. EXWA cannot reconstruct a missing attachment.
-
-## Limits
-
-The phone, network and receiving client determine call quality. Full HD targets 1080p at 30 fps. The 4K option affects capture on compatible hardware. It does not transmit native 4K.
+If migration cannot safely finish, keep the installation intact for recovery.

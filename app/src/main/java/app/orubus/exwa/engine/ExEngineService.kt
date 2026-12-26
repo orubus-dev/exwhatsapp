@@ -138,7 +138,13 @@ open class ExEngineService : Service() {
                         "engine.start attempt=$attempt port=$port " +
                             "took=${android.os.SystemClock.elapsedRealtime() - t0}ms"
                     )
-                    if (port > 0) break
+                    if (port > 0) {
+                        val report=Accounts.files(this@ExEngineService).resolve("migration75.report")
+                        if(report.isFile)runCatching {
+                            android.util.Log.i("ExwaRecovery", "Slot "+Accounts.slot+" "+report.readText().take(64))
+                        }
+                        break
+                    }
                     kotlinx.coroutines.delay(700L * (attempt + 1))
                 }
 
@@ -212,7 +218,7 @@ open class ExEngineService : Service() {
     private fun configJson(waVersion: IntArray?): String {
         val cfg = JSONObject()
             .put("ipcKey", ipcKey)
-            .put("dbPath", Accounts.files(this).resolve("exwa.db").absolutePath)
+            .put("dbPath", Accounts.files(this).resolve("exwa75.db").absolutePath)
             .put("mediaPath", Accounts.files(this).resolve("media").apply { mkdirs() }.absolutePath)
             .put("logsPath", Accounts.files(this).resolve("logs").apply { mkdirs() }.absolutePath)
         waVersion?.let {

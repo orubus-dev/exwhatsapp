@@ -17,7 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The engine owns every write. Read the indexed history in short, read-only snapshots. */
-class HistoryReader(private val context: Context, private val file: File = Accounts.files(context).resolve("exwa.db")) {
+class HistoryReader(private val context: Context, private val file: File = Accounts.historyFile(context)) {
     companion object {
         private const val VISIBLE = "(kind <> 'text' OR trim(body, char(9,10,13,32,160)) <> '' OR deleted <> 0 OR view_once <> 0)"
         private const val PAGE = 80

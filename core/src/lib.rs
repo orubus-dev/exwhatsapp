@@ -19,6 +19,7 @@ pub mod session;
 pub mod signal;
 pub mod status;
 pub mod store;
+mod recovery;
 
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -212,6 +213,7 @@ pub fn start(cfg: EngineConfig) -> i32 {
     // erasing the credentials and auto-logging the user out on the next
     // launch. Retry briefly, then fail closed without touching the files.
     let db = {
+        if let Err(e)=recovery::prepare(&cfg.db_path){log::error!("Recovery deferred: {e}");return -1;}
         let mut opened = None;
         for attempt in 0..3 {
             match store::Store::open(&cfg.db_path) {
@@ -258,6 +260,7 @@ pub fn start(cfg: EngineConfig) -> i32 {
     }
 
     set_shared(Arc::clone(&shared));
+    recovery::schedule(shared.config.db_path.clone());
 
     let port = runtime.block_on(async {
         // local API server (UI + bridges)

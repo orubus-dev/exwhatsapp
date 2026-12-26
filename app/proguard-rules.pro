@@ -1,4 +1,6 @@
 # exwa release build rules
+# WebRTC loads JNI Zero by name during JNI_OnLoad, before Kotlin can catch errors.
+-keep class org.jni_zero.** { *; }
 -keep class org.webrtc.** { *; }
 -keep class org.vosk.** { *; }
 -keep class com.sun.jna.** { *; }
